@@ -751,8 +751,10 @@ async fn every_managed_agent_delivers_supervision_through_real_mcp() {
         let worker = ().serve(spawn(&terminal, program)).await.unwrap();
         let tools = worker.list_tools(None).await.unwrap();
         let bootstrap_description = tools.tools.iter().find(|tool| tool.name == "warp_project_bootstrap").unwrap().description.as_deref().unwrap();
-        assert!(bootstrap_description.contains("shared-contract"), "{program}: discovery inherits memory references");
+        assert!(!bootstrap_description.contains("shared-contract"), "{program}: history stays on demand");
         assert!(!bootstrap_description.contains("Reusable fixture context"));
+        let search = tool!(worker, "warp_memory_search", json!({"query":"shared-contract"}));
+        assert_eq!(search["project_memory"][0]["reference"], reference, "{program}");
         let bootstrap = tool!(worker, "warp_project_bootstrap", json!({}));
         assert_eq!(bootstrap["memory"][0]["current"]["resource"]["reference"], reference);
         let peers = tool!(issuer, "warp_agent_list", json!({}));

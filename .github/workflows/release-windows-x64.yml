@@ -129,7 +129,8 @@ jobs:
           $version = '36.2'
           $archive = Join-Path $env:RUNNER_TEMP "protoc-$version-win64.zip"
           $installRoot = Join-Path $env:RUNNER_TEMP ("protoc-$version-" + [guid]::NewGuid().ToString('N'))
-          Invoke-WebRequest "https://github.com/protocolbuffers/protobuf/releases/download/v$version/protoc-$version-win64.zip" -OutFile $archive
+          $download = "https://github.com/protocolbuffers/protobuf/releases/download/v$version/protoc-$version-win64.zip"
+          Invoke-WebRequest "${download}?run=$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT" -OutFile $archive
           $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($actual -ne 'f0c128dc0d8492eceece83bb459a4c0e316764b929ffbf1aa416357fd644edd3') { throw 'Protobuf compiler checksum mismatch' }
           Expand-Archive -LiteralPath $archive -DestinationPath $installRoot
