@@ -831,6 +831,7 @@ impl Projects {
                         | Operation::ProjectBootstrap { .. }
                         | Operation::ProjectMemoryUpdate { .. }
                         | Operation::MemoryBrief {}
+                        | Operation::MemorySkill {}
                         | Operation::MemorySearch { .. }
                         | Operation::MemoryGet { .. }
                         | Operation::SupervisionIndex { .. }

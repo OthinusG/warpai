@@ -233,21 +233,27 @@ impl Store {
         Ok(json!({"thread":thread,"attempts":task.attempts,"handoff_ref":task.handoff_ref,"handoff_inputs":task.handoff_inputs,"history_tool":"warp_task_history"}))
     }
 
-    pub(super) fn memory_brief(&self, actor: &Agent) -> Result<Value> {
+    pub(crate) fn memory_brief(&self, project: &str) -> Result<Value> {
         let notes = crate::memory_library::open(self.memory_library.as_deref())?
-            .map(|mut library| crate::memory_library::brief(&mut library, &actor.project))
+            .map(|mut library| crate::memory_library::brief(&mut library, project))
             .transpose()?.unwrap_or_default();
-        Ok(json!({"project":actor.project,"notes":notes,"search_tool":"warp_memory_search"}))
+        Ok(json!({"project":project,"notes":notes,"search_tool":"warp_memory_search"}))
     }
 
-    pub(super) fn memory_search(&self, actor: &Agent, query: Option<&str>) -> Result<Value> {
+    pub(super) fn memory_search(
+        &self, actor: &Agent, query: Option<&str>, scope: crate::memory_library::SearchScope,
+    ) -> Result<Value> {
         use crate::{context::ContextContent, memory_library as library};
         if let Some(query) = query {
             crate::search_query(query)?;
         }
         let query = query.unwrap_or_default().trim().to_lowercase();
         let mut project_hits = Vec::new();
-        for entry in self.memory_entries(&actor.project)?.into_iter().rev() {
+        let entries = match scope {
+            library::SearchScope::Global => Vec::new(),
+            _ => self.memory_entries(&actor.project)?,
+        };
+        for entry in entries.into_iter().rev() {
             let Some(snapshot) = entry.current else { continue };
             if !self.context_visible(actor, &snapshot.resource)? {
                 continue;
@@ -283,7 +289,7 @@ impl Store {
         }
         let curated = library::open(self.memory_library.as_deref())
             .and_then(|connection| connection.map(|mut connection| {
-                library::search(&mut connection, &actor.project, &query)
+                library::search(&mut connection, &actor.project, &query, scope)
             }).transpose());
         let library_available = curated.is_ok();
         Ok(json!({"project_memory":project_hits,"curated_memory":curated.ok().flatten().unwrap_or_default(),
@@ -505,7 +511,7 @@ mod tests {
                 &remember(Some(new.clone()), Some(&task), Some(1), 1),
             )
             .unwrap();
-        let search = Operation::MemorySearch { query: Some("updated contract".into()) };
+        let search = Operation::MemorySearch { query: Some("updated contract".into()), scope: None };
         assert_eq!(store.execute(&worker, "worker-run", &search).unwrap()["project_memory"], json!([]));
         let pending = store.project_bootstrap(&worker, None, None).unwrap();
         assert_eq!(
@@ -545,6 +551,11 @@ mod tests {
             store.execute(&issuer, "issuer-run", &search).unwrap()["project_memory"][0]["reference"],
             json!(new)
         );
+        let global = Operation::MemorySearch {
+            query: Some("updated contract".into()),
+            scope: Some(crate::memory_library::SearchScope::Global),
+        };
+        assert_eq!(store.execute(&issuer, "issuer-run", &global).unwrap()["project_memory"], json!([]));
         review(&store, &issuer, &task, 2, false);
         assert_eq!(store.execute(&worker, "worker-run", &search).unwrap()["project_memory"], json!([]));
         assert!(

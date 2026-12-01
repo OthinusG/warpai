@@ -222,9 +222,12 @@ pub enum Operation {
         limit: Option<u32>,
     },
     MemoryBrief {},
+    MemorySkill {},
     MemorySearch {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         query: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<memory_library::SearchScope>,
     },
     MemoryGet {
         scope: memory_library::MemoryScope,

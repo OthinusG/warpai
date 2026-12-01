@@ -37,9 +37,33 @@ fn import_shares_global_notes_and_preserves_the_previous_library_on_error() {
         ["Communicate in Chinese.", "Use Rust."]
     );
 
-    let own = search(&mut connection, "/project", "sqlite 记忆").unwrap();
+    let own = search(
+        &mut connection,
+        "/project",
+        "sqlite 记忆",
+        SearchScope::Both,
+    )
+    .unwrap();
     assert_eq!(own.len(), 3);
-    let foreign = search(&mut connection, "/other", "sqlite 记忆").unwrap();
+    let project = search(
+        &mut connection,
+        "/project",
+        "sqlite 记忆",
+        SearchScope::Project,
+    )
+    .unwrap();
+    assert_eq!(project.len(), 2);
+    assert!(project.iter().all(|note| note["scope"] == "project"));
+    let global = search(
+        &mut connection,
+        "/project",
+        "sqlite 记忆",
+        SearchScope::Global,
+    )
+    .unwrap();
+    assert_eq!(global.len(), 1);
+    assert_eq!(global[0]["scope"], "global");
+    let foreign = search(&mut connection, "/other", "sqlite 记忆", SearchScope::Both).unwrap();
     assert_eq!(foreign.len(), 1);
     assert_eq!(foreign[0]["scope"], "global");
     let hit = own.iter().find(|hit| hit["key"] == "project").unwrap();

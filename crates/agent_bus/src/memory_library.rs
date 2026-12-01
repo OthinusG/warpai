@@ -16,6 +16,8 @@ use std::{
 };
 
 pub(crate) const FEATURE: &str = "shared_memory_v1";
+pub(crate) const SCOPED_FEATURE: &str = "shared_memory_v2";
+pub(crate) const SKILL: &str = include_str!("../skills/warpai-ember/SKILL.md");
 pub(crate) const SEARCH_LIMIT: usize = 8;
 const MAX_BRIEF_BYTES: usize = 750;
 const MAX_BRIEF_NOTES: usize = 5;
@@ -26,6 +28,15 @@ const MAX_IMPORT_BYTES: usize = 1024 * 1024;
 pub enum MemoryScope {
     Global,
     Project,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchScope {
+    Project,
+    Global,
+    #[default]
+    Both,
 }
 
 #[derive(Deserialize)]
@@ -219,13 +230,19 @@ pub(crate) fn search(
     connection: &mut SqliteConnection,
     project: &str,
     query: &str,
+    scope: SearchScope,
 ) -> Result<Vec<Value>> {
     let rows = diesel::sql_query(
         "SELECT project, key, title, body, digest FROM curated_memory
-         WHERE project IN ('', ?) AND instr(search_text, ?) > 0
+         WHERE (project = ? OR project = ?) AND instr(search_text, ?) > 0
          ORDER BY (project = ''), position LIMIT ?",
     )
-    .bind::<Text, _>(project)
+    .bind::<diesel::sql_types::Nullable<Text>, _>(
+        (!matches!(scope, SearchScope::Project)).then_some(""),
+    )
+    .bind::<diesel::sql_types::Nullable<Text>, _>(
+        (!matches!(scope, SearchScope::Global)).then_some(project),
+    )
     .bind::<Text, _>(query)
     .bind::<Integer, _>(SEARCH_LIMIT as i32)
     .load::<NoteRow>(connection)?;

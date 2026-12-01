@@ -165,10 +165,15 @@ Delete 需要确认当前任务版本，保护仍在执行、执行不确定、�
 
 ## 共享记忆
 
-MCP 工具发现会提供最多 5 条、合计不超过 750 个 UTF-8 字节的固定记忆。
-延迟发现工具的客户端可显式调用 `warp_memory_brief`。用
-`warp_memory_search` 按需查找决策和历史经验，再通过 `warp_context_get`
-读取项目记录，或用 `warp_memory_get` 读取用户发布的条目。任务经验可以通过
+Warpai 在 MCP 初始化时主动发送最多 5 条、合计不超过 750 个 UTF-8 字节的
+固定记忆。把服务端指令或工具说明纳入首轮上下文的客户端可以直接读取。
+延迟加载两者或开启新对话时沿用旧连接的客户端，可以显式调用
+`warp_memory_brief` 刷新。
+
+要保存或调用记忆，通过现有 MCP 调用 `warp_memory_skill` 加载 Warpai Ember。普通记忆默认保存
+到当前项目。全局记忆由 Skill 起草，用户确认后发布。调用 `warp_memory_search`
+时，可以通过 `scope` 选择 `project`、`global` 或 `both`（默认），再通过
+`warp_context_get` 或 `warp_memory_get` 按需读取正文。任务经验可以通过
 `warp_project_memory_update` 提案，在评审通过后进入项目检索。
 
 用户通过 TOML 文件发布记忆。每条包含 `key`、`title`、`body`。

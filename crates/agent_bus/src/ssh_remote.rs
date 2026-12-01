@@ -551,6 +551,7 @@ impl HostClient {
                 TaskCommand::SshSetup(_) => Some("native_mcp_setup"),
                 TaskCommand::Operator(Operation::ExecutionThreadGet { .. }) => Some("execution_threads"),
                 TaskCommand::Operator(Operation::ProjectBootstrap { .. } | Operation::ProjectMemoryUpdate { .. }) => Some("project_memory"),
+                TaskCommand::Operator(Operation::MemorySkill {} | Operation::MemorySearch { scope: Some(_), .. }) => Some(crate::memory_library::SCOPED_FEATURE),
                 TaskCommand::Operator(Operation::MemoryBrief {} | Operation::MemorySearch { .. } | Operation::MemoryGet { .. }) => Some(crate::memory_library::FEATURE),
                 TaskCommand::Operator(Operation::SupervisionIndex { .. }) => Some("project_supervision"),
                 TaskCommand::Operator(Operation::TaskFollowupReconcile { .. }) => Some("followup_reconcile"),

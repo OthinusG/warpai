@@ -1032,9 +1032,12 @@ impl Broker {
             !self.shared.stopped.load(Ordering::Acquire),
             coordinator_unavailable("Broker stopped")
         );
+        let startup = request.run.is_none() && request.native_activity.is_none()
+            && matches!(request.operation, Operation::MemoryBrief {});
+        let allow_unregistered = startup || matches!(request.operation, Operation::AgentRegister { .. });
         {
             let state = self.store()?;
-            authenticate(&state, request, matches!(request.operation, Operation::AgentRegister { .. }))?;
+            authenticate(&state, request, allow_unregistered)?;
         }
         let directory_root = request.directory.as_ref().map(|directory| {
             ensure!(Path::new(directory).is_absolute(), invalid_input("Native workspace must be absolute"));
@@ -1045,41 +1048,37 @@ impl Broker {
             .state
             .lock()
             .map_err(|_| coordinator_unavailable("Broker unavailable"))?;
-        authenticate(
-            &state,
-            request,
-            matches!(request.operation, Operation::AgentRegister { .. }),
-        )?;
-        if let Some(directory) = &request.directory {
-            ensure!(
-                Path::new(directory).is_absolute(),
-                invalid_input("Native workspace must be absolute")
-            );
+        let live = authenticate(&state, request, allow_unregistered)?;
+        let mut selected_project = None;
+        if let Some((directory, canonical_project)) = &directory_root {
             let binding = state.terminals.get(&request.terminal).unwrap();
             let project = if let Some((root, _)) = &binding.physical_root {
-                ensure!(directory_root.as_ref().unwrap().0.starts_with(root),
+                ensure!(directory.starts_with(root),
                     scope_denied("Native directory does not match the selected project"));
-                if binding.workspace.is_some() { directory_root.as_ref().unwrap().1.clone() }
+                if binding.workspace.is_some() { canonical_project.clone() }
                 else { root.to_str().ok_or_else(|| invalid_input("Project path must be UTF-8"))?.to_owned() }
-            } else { directory_root.as_ref().unwrap().1.clone() };
-            let workspace = binding.workspace.clone();
-            if let Some(workspace) = &workspace {
+            } else { canonical_project.clone() };
+            if let Some(workspace) = &binding.workspace {
                 ensure!(project == workspace.root, scope_denied("Native directory does not match the selected workspace"));
+            } else {
+                selected_project = Some(project);
             }
-            let live = state
-                .terminals
-                .get_mut(&request.terminal)
-                .unwrap()
-                .live
-                .as_mut()
-                .unwrap();
-            if workspace.is_some() {
-                // The captured shared domain is immutable, including before first discovery.
-            } else if live.agent.is_some() {
-                ensure!(
-                    live.project == project,
-                    invalid_state("Native workspace changed; start a fresh managed CLI session")
-                );
+        }
+        if startup {
+            ensure!(selected_project.as_ref().is_none_or(|project| project == &live.project),
+                scope_denied("Startup memory requires the active native project"));
+            if let Some(actor) = &live.agent {
+                state.store.authorize_orchestration(actor, &live.run, &request.operation)?;
+            }
+            let mut brief = state.store.memory_brief(&live.project)?;
+            brief["run"] = json!(live.run);
+            return Ok(brief);
+        }
+        if let Some(project) = selected_project {
+            let live = state.terminals.get_mut(&request.terminal).unwrap().live.as_mut().unwrap();
+            if live.agent.is_some() {
+                ensure!(live.project == project,
+                    invalid_state("Native workspace changed; start a fresh managed CLI session"));
             } else {
                 live.project = project;
             }
@@ -1758,7 +1757,7 @@ impl Broker {
 }
 fn registration_result(agent: &Agent, run: &str) -> Value {
     let features: Vec<_> = LOCAL_FEATURES.iter().copied()
-        .chain(std::iter::once(crate::memory_library::FEATURE)).collect();
+        .chain([crate::memory_library::FEATURE, crate::memory_library::SCOPED_FEATURE]).collect();
     json!({"agent": agent, "run": run, "protocol_major": PROTOCOL_MAJOR,
         "protocol_minor": 0, "features": features})
 }
@@ -1790,7 +1789,7 @@ fn task_runtime(state: &State, task: &Task) -> (bool, bool) {
             && !live.is_some_and(|live| task.executing_run.as_deref() == Some(live.run.as_str())),
     )
 }
-fn authenticate<'a>(state: &'a State, request: &Request, registration: bool) -> Result<&'a Live> {
+fn authenticate<'a>(state: &'a State, request: &Request, allow_unregistered: bool) -> Result<&'a Live> {
     ensure!(request.protocol_major == PROTOCOL_MAJOR,
         crate::domain("protocol_incompatible", "Install the matching Warpai application and communication companion", false, None));
     let binding = state
@@ -1811,7 +1810,7 @@ fn authenticate<'a>(state: &'a State, request: &Request, registration: bool) -> 
         .live
         .as_ref()
         .ok_or_else(|| binding_inactive("No managed agent owns this terminal"))?;
-    if !registration || request.run.is_some() {
+    if !allow_unregistered || request.run.is_some() {
         ensure!(
             request.run.as_deref() == Some(&live.run),
             unauthorized("Expired agent run; register again")

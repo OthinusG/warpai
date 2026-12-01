@@ -114,13 +114,20 @@ without flattening briefs into ordinary message text. See
 
 ## Shared memory
 
-Tool discovery carries a fixed brief of up to five owner-selected notes and
-750 UTF-8 bytes combined. For clients that defer discovery, call
-`warp_memory_brief` explicitly. Use `warp_memory_search` for decisions and
-historical knowledge, `warp_context_get` for project findings, and
-`warp_memory_get` for owner-published notes. Search results include the exact
-reference or digest needed to open the result. Accepted task findings can enter
-project search through `warp_project_memory_update`.
+Warpai sends the fixed brief with its MCP initialization instructions. Clients
+that include server instructions in model context receive up to five owner-selected
+notes and 750 UTF-8 bytes combined before their first tool call.
+Tool discovery supplies the same brief for clients that load tool descriptions
+upfront. Use `warp_memory_brief` to refresh the notes if a client defers both
+channels or reuses its connection for a new conversation.
+
+Load the Warpai Ember skill with `warp_memory_skill` through Warpai's existing
+MCP connection for requests to remember or recall. Ordinary saves go to the current project. For account-wide
+saves, the skill drafts an entry for owner publication. Search by
+`warp_memory_search` with `scope: project`, `scope: global`, or `scope: both`
+(the default). Open only needed hits with `warp_context_get` for project findings
+or `warp_memory_get` for curated notes. Accepted task findings can enter project
+search through `warp_project_memory_update`.
 
 The owner publishes the library from a TOML file kept outside repositories.
 Each note has a key, title and body. Omit `project` to share across the current
@@ -150,7 +157,8 @@ The companion chooses its own account data location. Each import replaces the
 curated library as a single transaction. Use `note = []` to explicitly clear it.
 Keep the TOML source for later edits. Only include content suitable for sharing
 with the participating Agent's configured model provider. Shared memory
-requires the `shared_memory_v1` capability.
+requires the `shared_memory_v1` capability. Initialization briefs, Warpai
+Ember, and scoped search require a Warpai bridge and broker with `shared_memory_v2`.
 
 ## CLI command recognition
 

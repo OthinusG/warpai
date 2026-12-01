@@ -2109,8 +2109,11 @@ impl Store {
         self.authorize(actor)?;
         self.authorize_orchestration(actor, run, operation)?;
         match operation {
-            Operation::MemoryBrief {} => return self.memory_brief(actor),
-            Operation::MemorySearch { query } => return self.memory_search(actor, query.as_deref()),
+            Operation::MemoryBrief {} => return self.memory_brief(&actor.project),
+            Operation::MemorySkill {} => return Ok(json!({"skill":crate::memory_library::SKILL})),
+            Operation::MemorySearch { query, scope } => {
+                return self.memory_search(actor, query.as_deref(), scope.unwrap_or_default());
+            }
             Operation::MemoryGet { scope, key, digest } => {
                 let mut library = crate::memory_library::open(self.memory_library.as_deref())?
                     .ok_or_else(crate::memory_library::unavailable)?;

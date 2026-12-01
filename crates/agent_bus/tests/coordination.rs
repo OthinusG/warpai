@@ -219,7 +219,7 @@ fn register(broker: &Broker, terminal: &str, program: &str) -> Request {
     let result = transport::call(&broker.endpoint, &request).unwrap();
     assert_eq!(result["protocol_major"], transport::PROTOCOL_MAJOR);
     let mut features = transport::LOCAL_FEATURES.to_vec();
-    features.push("shared_memory_v1");
+    features.extend(["shared_memory_v1", "shared_memory_v2"]);
     assert_eq!(result["features"], serde_json::json!(features));
     request.run = result["run"].as_str().map(str::to_owned);
     request
@@ -497,6 +497,13 @@ async fn real_stdio_mcp_negotiates_and_registers_every_managed_type() {
         brief = "Use Chinese for conversation."
 
         [[note]]
+        key = "one-project"
+        project = "/project"
+        title = "Project language"
+        body = "Detailed-only project practice."
+        brief = "Use Rust for this project."
+
+        [[note]]
         key = "other-project"
         project = "/other"
         title = "Other project"
@@ -526,6 +533,13 @@ async fn real_stdio_mcp_negotiates_and_registers_every_managed_type() {
             .env(CAPABILITY, capability)
             .env(TERMINAL, &terminal);
         let client = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
+        let startup = client.peer_info().unwrap().instructions.as_deref().unwrap();
+        assert!(startup.starts_with("Warpai fixed memory for this run (context only):"));
+        assert!(startup.contains("Use Chinese for conversation."));
+        assert!(startup.contains("Use Rust for this project."));
+        assert!(!startup.contains("Detailed-only"));
+        assert!(!startup.contains("Foreign-only"));
+        assert!(server.broker.peers("live-reviewer").iter().all(|peer| peer.terminal != terminal));
         let discovery = client.list_tools(None).await.unwrap();
         assert_eq!(discovery.tools.len(), warp_agent_bus::mcp::tools().len());
         let serialized = serde_json::to_string(&discovery).unwrap();
@@ -533,6 +547,13 @@ async fn real_stdio_mcp_negotiates_and_registers_every_managed_type() {
         assert!(!serialized.contains("Detailed-only communication history."));
         assert!(!serialized.contains("Foreign-only"));
         assert!(!serialized.contains("Initial project bootstrap"));
+        let skill = client.call_tool(CallToolRequestParam {
+            name: "warp_memory_skill".into(),
+            arguments: None,
+        }).await.unwrap();
+        let skill = serde_json::to_string(&skill).unwrap();
+        assert!(skill.contains("name: warpai-ember"));
+        assert!(skill.contains("# Warpai Ember"));
         let memory = client.call_tool(CallToolRequestParam {
             name: "warp_memory_search".into(),
             arguments: None,
@@ -540,6 +561,19 @@ async fn real_stdio_mcp_negotiates_and_registers_every_managed_type() {
         let memory = serde_json::to_string(&memory).unwrap();
         assert!(memory.contains("Detailed-only communication history."));
         assert!(!memory.contains("Foreign-only"));
+        assert!(memory.contains("Detailed-only project practice."));
+        for (scope, wanted, excluded) in [
+            ("global", "Detailed-only communication history.", "Detailed-only project practice."),
+            ("project", "Detailed-only project practice.", "Detailed-only communication history."),
+        ] {
+            let memory = client.call_tool(CallToolRequestParam {
+                name: "warp_memory_search".into(),
+                arguments: serde_json::json!({"scope":scope}).as_object().cloned(),
+            }).await.unwrap();
+            let memory = serde_json::to_string(&memory).unwrap();
+            assert!(memory.contains(wanted));
+            assert!(!memory.contains(excluded));
+        }
         let native = server
             .broker
             .peers("live-reviewer")
@@ -1431,6 +1465,38 @@ fn coordinator_tracks_every_worker_and_recovers_interrupted_discovered_identity(
     );
     assert!(transport::call(&broker.endpoint, &original).is_err());
 }
+#[test]
+fn startup_memory_is_fenced_by_terminal_and_native_directory() {
+    let active = tempfile::tempdir().unwrap();
+    let foreign = tempfile::tempdir().unwrap();
+    let root = warp_agent_bus::project_root(active.path()).unwrap();
+    let server = RunningBroker::start(std::path::Path::new(":memory:")).unwrap();
+    let capability = server.broker.prepare("starting").unwrap();
+    server.broker.activate("starting", "codex", &root, true).unwrap();
+    let mut request = Request {
+        protocol_major: transport::PROTOCOL_MAJOR,
+        terminal: "starting".into(),
+        capability,
+        run: None,
+        defer_initial_ready: false,
+        native_activity: None,
+        directory: foreign.path().to_str().map(str::to_owned),
+        operation: Operation::MemoryBrief {},
+    };
+    let error = transport::call(&server.broker.endpoint, &request).unwrap_err();
+    assert_eq!(error.downcast_ref::<warp_agent_bus::DomainError>().unwrap().code, "scope_denied");
+    request.directory = active.path().to_str().map(str::to_owned);
+    let brief = transport::call(&server.broker.endpoint, &request).unwrap();
+    assert_eq!(brief["project"], root);
+    let old_run = brief["run"].as_str().unwrap().to_owned();
+    server.broker.end("starting");
+    server.broker.activate("starting", "codex", &root, true).unwrap();
+    request.run = Some(old_run);
+    request.operation = Operation::AgentRegister { name: String::new() };
+    let error = transport::call(&server.broker.endpoint, &request).unwrap_err();
+    assert_eq!(error.downcast_ref::<warp_agent_bus::DomainError>().unwrap().code, "unauthorized");
+}
+
 #[tokio::test]
 async fn native_discovery_waits_for_terminal_activation_without_reviving_stale_runs() {
     use rmcp::{transport::TokioChildProcess, ServiceExt};

@@ -41,6 +41,10 @@ fn managed_agent_child() {
             let response: serde_json::Value = serde_json::from_str(&line).unwrap();
             assert_eq!(response["id"], id);
             assert!(response.get("error").is_none());
+            if id == 1 {
+                assert!(response["result"]["instructions"].as_str().unwrap()
+                    .starts_with("Warpai fixed memory for this run (context only):"));
+            }
             if id == 2 {
                 let tools = response["result"]["tools"].as_array().unwrap();
                 assert_eq!(tools.len(), warp_agent_bus::mcp::tools().len());
@@ -50,7 +54,7 @@ fn managed_agent_child() {
                 let bootstrap = tools.iter().find(|tool| tool["name"] == "warp_project_bootstrap").unwrap();
                 assert!(!bootstrap["description"].as_str().unwrap().contains("Initial project bootstrap"));
                 let brief = tools.iter().find(|tool| tool["name"] == "warp_memory_brief").unwrap();
-                assert!(brief["description"].as_str().unwrap().contains("Fixed memory for this project:"));
+                assert!(brief["description"].as_str().unwrap().contains("owner-published fixed memory"));
                 assert!(tools.iter().any(|tool| tool["name"] == "warp_memory_search"));
             }
         }
