@@ -1543,10 +1543,6 @@ impl TypedActionView for CollaborationPanel {
     type Action = Action;
     fn handle_action(&mut self, action: &Action, ctx: &mut ViewContext<Self>) {
         match action {
-            Action::Memory(action) => {
-                self.handle_memory(action, ctx);
-                return;
-            }
             Action::CopyAgentName(name) => {
                 ctx.clipboard().write(warpui::clipboard::ClipboardContent::plain_text(name.clone()));
                 return;
@@ -1565,6 +1561,10 @@ impl TypedActionView for CollaborationPanel {
         }
         if !self.preview {
             match action {
+                Action::Memory(action) => {
+                    self.handle_memory(action, ctx);
+                    return;
+                }
                 Action::ToggleTrackTask => {
                     if let Some(form) = self.form.as_mut().filter(|form| !form.submitting && form.submitted_fields.is_none()) {
                         form.track_task = !form.track_task;
