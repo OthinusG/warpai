@@ -141,6 +141,7 @@ impl WorkspaceBinding {
 /// Single-threaded behind the broker mutex; RefCell keeps short diesel borrows from leaking into APIs.
 pub struct Store {
     connection: RefCell<SqliteConnection>,
+    memory_library: Option<std::path::PathBuf>,
 }
 
 impl Store {
@@ -160,10 +161,16 @@ impl Store {
         connection.batch_execute("PRAGMA busy_timeout=5000;")?;
         let store = Self {
             connection: RefCell::new(connection),
+            memory_library: None,
         };
         store.prepare_schema(path)?;
         store.cleanup_requests()?;
         Ok(store)
+    }
+
+    pub(crate) fn with_memory_library(mut self, path: Option<std::path::PathBuf>) -> Self {
+        self.memory_library = path;
+        self
     }
 
     fn prepare_schema(&self, path: &str) -> Result<()> {
@@ -2101,6 +2108,16 @@ impl Store {
     fn execute_inner(&self, actor: &Agent, run: &str, operation: &Operation) -> Result<Value> {
         self.authorize(actor)?;
         self.authorize_orchestration(actor, run, operation)?;
+        match operation {
+            Operation::MemoryBrief {} => return self.memory_brief(actor),
+            Operation::MemorySearch { query } => return self.memory_search(actor, query.as_deref()),
+            Operation::MemoryGet { scope, key, digest } => {
+                let mut library = crate::memory_library::open(self.memory_library.as_deref())?
+                    .ok_or_else(crate::memory_library::unavailable)?;
+                return crate::memory_library::get(&mut library, &actor.project, *scope, key, digest);
+            }
+            _ => {}
+        }
         self.sweep(&actor.project)?;
         match operation {
             Operation::ExecutionThreadGet { task_id } => return self.execution_thread(actor, task_id),

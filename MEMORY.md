@@ -58,6 +58,10 @@ Updated 2026-11-17. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
 
 ## Project, worktree and Agent ownership
 
+- Shared memory: specs/2.0.0/TECH.md. Discovery carries at most five owner-pinned
+  notes within 750 UTF-8 bytes. Pull project findings and curated account notes
+  through memory search. Desktop, SSH and WSL keep separate account libraries.
+
 - Task handoff contract: specs/agent-communication-v2/HANDOFF.md; immutable pins grant no execution or source-task access.
   1.9.0 plan: specs/1.9.0/TODO.md; process-mapping audit: specs/1.9.0/PROCESS-REVIEW.md.
   R2 prompt: AGENT-EXECUTION-1.9.0-R2.md; assume round one provisionally complete, work only the delta.

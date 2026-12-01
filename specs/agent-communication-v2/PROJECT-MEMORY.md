@@ -10,9 +10,9 @@ Message threads remain conversation history, not execution ownership. No second
 session manager, worker spawning, transcript capture or vendor conversation-ID
 emulation is introduced. Ordinary Project has no permanent Coordinator.
 
-Every native MCP participant receives a compact project bootstrap index during
-tool discovery and can refresh/page it through a tool. It includes current project
-memory references and its assigned execution threads, never resource bodies.
+Native MCP participants explicitly request or page the project bootstrap index.
+It includes current project memory references and assigned execution threads.
+Tool discovery uses the separate [fixed memory brief](../2.0.0/TECH.md).
 Agents fetch only needed immutable resources. A bootstrap does not start tasks,
 acknowledge messages, grant file access or restore an old run's authority.
 
@@ -33,8 +33,7 @@ immutable history and already-pinned task context remain readable.
   Attempt certainty is reported, not manufactured; legacy attempts have no binding.
 - `project_bootstrap(cursor?, limit?)` pages indexed memory slots and compact
   assigned thread summaries, plus published resource summaries with a separate
-  context_list cursor. Tool discovery injects its first page in the bootstrap
-  tool description; subsequent reads refresh it. The caller's native identity is
+  context_list cursor. The caller's native identity is
   authenticated by the existing Bridge/Broker. Verified native bindings register independently of deferred tools/list;
   discovery never grants idle or task execution.
 - `project_memory_update(key, reference?, source_task?, task_revision?, expected_version,
@@ -60,8 +59,8 @@ immutable history and already-pinned task context remain readable.
    project isolation and persistence after Store restart.
 3. Verify proposals remain absent from effective memory before review, promote
    on acceptance, preserve prior memory on rejection and retire on changed review.
-4. Verify bootstrap reaches managed/custom native MCP tool discovery and refresh,
-   contains references rather than payloads, and preserves readiness/ack fences.
+4. Verify explicit bootstrap carries references, while managed/custom native MCP
+   discovery carries only the fixed memory brief and preserves readiness/ack fences.
 5. Verify shared local/SSH/WSL transport contracts on GitHub. Rust compilation and
    tests run in cloud; local syntax, diff and script checks precede dispatch.
 

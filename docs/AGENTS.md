@@ -112,6 +112,46 @@ Companion 6.1.0 and `handoff_briefs_v1` capability. Unsupported requests are rej
 without flattening briefs into ordinary message text. See
 [remote installation](REMOTE-INSTALLATION.md) and [WSL installation](WSL-INSTALLATION.md).
 
+## Shared memory
+
+Tool discovery carries a fixed brief of up to five owner-selected notes and
+750 UTF-8 bytes combined. For clients that defer discovery, call
+`warp_memory_brief` explicitly. Use `warp_memory_search` for decisions and
+historical knowledge, `warp_context_get` for project findings, and
+`warp_memory_get` for owner-published notes. Search results include the exact
+reference or digest needed to open the result. Accepted task findings can enter
+project search through `warp_project_memory_update`.
+
+The owner publishes the library from a TOML file kept outside repositories.
+Each note has a key, title and body. Omit `project` to share across the current
+account's projects. Set it to the project ID returned by `warp_memory_brief`
+to share only with that project. Add `brief` to explicitly pin a short,
+single-line note.
+
+```toml
+[[note]]
+key = "communication"
+title = "Communication preference"
+body = "Use Chinese for conversation and English for code."
+brief = "Communicate in Chinese. Write code in English."
+```
+
+Run the installed `warpai-agent` from the app bundle or installation directory.
+Pass the current Warpai profile's state directory. The standard desktop
+location is `~/.config/warpai/state`.
+
+```sh
+warpai-agent memory-import ~/.config/warpai/state /path/to/memory.toml
+```
+
+For SSH or WSL, use the corresponding installed `warpai-companion` or
+`warpai-wsl-companion` on that account with `memory-import /path/to/memory.toml`.
+The companion chooses its own account data location. Each import replaces the
+curated library as a single transaction. Use `note = []` to explicitly clear it.
+Keep the TOML source for later edits. Only include content suitable for sharing
+with the participating Agent's configured model provider. Shared memory
+requires the `shared_memory_v1` capability.
+
 ## CLI command recognition
 
 Known Agent executable names ignore ASCII case, including `CODEX` and `qoderCN`.

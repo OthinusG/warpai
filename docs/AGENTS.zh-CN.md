@@ -163,6 +163,20 @@ SSH 与本地 WSL 的交接需要配套 Companion 6.1.0；普通本地终端无�
 Delete 需要确认当前任务版本，保护仍在执行、执行不确定、含未读消息或被引用的任务。
 审计事件与操作回执保留。删除单条任务与清理整个历史是不同操作。
 
+## 共享记忆
+
+MCP 工具发现会提供最多 5 条、合计不超过 750 个 UTF-8 字节的固定记忆。
+延迟发现工具的客户端可显式调用 `warp_memory_brief`。用
+`warp_memory_search` 按需查找决策和历史经验，再通过 `warp_context_get`
+读取项目记录，或用 `warp_memory_get` 读取用户发布的条目。任务经验可以通过
+`warp_project_memory_update` 提案，在评审通过后进入项目检索。
+
+用户通过 TOML 文件发布记忆。每条包含 `key`、`title`、`body`。
+省略 `project` 即在当前账户的项目间共享，填写 `warp_memory_brief`
+返回的项目 ID 则仅限该项目。添加单行 `brief` 可以将条目置顶。
+桌面、SSH 和 WSL 各自维护账户库。导入会原子替换用户发布的库，请保留
+TOML 源文件以便后续编辑。配置示例和导入命令见[英文指南](AGENTS.md#shared-memory)。
+
 ## 已验证到哪一步
 
 仓库在 2026-10-01 记录了 Codex、Claude Code、QoderCN、Cursor、Antigravity 和 DeepSeek Harness 的真实 CLI 握手与工具发现测试。

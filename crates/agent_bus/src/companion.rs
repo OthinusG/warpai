@@ -125,6 +125,7 @@ impl Companion {
                         "structured_task_messages".into(),
                         "execution_threads".into(),
                         "project_memory".into(),
+                        crate::memory_library::FEATURE.into(),
                         "project_supervision".into(),
                         "handoff_briefs_v1".into(),
                         "followup_reconcile".into(),
@@ -331,6 +332,12 @@ pub(crate) fn data_directory() -> std::io::Result<PathBuf> {
         directory.join(guests::distribution_namespace(&distribution)?)
     };
     Ok(directory)
+}
+
+pub fn import_memory(source: &Path) -> anyhow::Result<usize> {
+    let directory = data_directory()?;
+    identity::private_directory(&directory)?;
+    crate::memory_library::import(&directory, source)
 }
 
 #[cfg(all(feature = "wsl_companion", target_os = "linux"))]

@@ -48,7 +48,10 @@ fn managed_agent_child() {
                     assert!(tools.iter().any(|tool| tool["name"] == name));
                 }
                 let bootstrap = tools.iter().find(|tool| tool["name"] == "warp_project_bootstrap").unwrap();
-                assert!(bootstrap["description"].as_str().unwrap().contains("Initial project bootstrap"));
+                assert!(!bootstrap["description"].as_str().unwrap().contains("Initial project bootstrap"));
+                let brief = tools.iter().find(|tool| tool["name"] == "warp_memory_brief").unwrap();
+                assert!(brief["description"].as_str().unwrap().contains("Fixed memory for this project:"));
+                assert!(tools.iter().any(|tool| tool["name"] == "warp_memory_search"));
             }
         }
         drop(input);

@@ -3,6 +3,7 @@ pub mod setup;
 pub mod context;
 pub mod handoff;
 pub mod project_memory;
+pub mod memory_library;
 pub mod wsl_setup;
 pub mod ssh_setup;
 pub mod installation;
@@ -219,6 +220,16 @@ pub enum Operation {
         cursor: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
+    },
+    MemoryBrief {},
+    MemorySearch {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+    },
+    MemoryGet {
+        scope: memory_library::MemoryScope,
+        key: String,
+        digest: String,
     },
     /// Bounded recovery index over durable facts for this actor's unfinished work.
     SupervisionIndex {

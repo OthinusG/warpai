@@ -129,6 +129,38 @@ mod tests {
     }
 
     #[test]
+    fn companion_project_brokers_share_only_their_account_library() {
+        let account = tempfile::tempdir().unwrap();
+        let other_account = tempfile::tempdir().unwrap();
+        let manifest = account.path().join("memory.toml");
+        std::fs::write(&manifest, r#"
+            [[note]]
+            key = "shared"
+            title = "Account preference"
+            body = "Read this when relevant."
+            brief = "Account preference."
+
+            [[note]]
+            key = "first-only"
+            project = "/first"
+            title = "First project"
+            body = "First project details."
+            brief = "First project preference."
+        "#).unwrap();
+        crate::memory_library::import(account.path(), &manifest).unwrap();
+
+        let projects = Projects::new(account.path());
+        let independent = Projects::new(other_account.path());
+        let brief = |owner: &Projects, project: &str| {
+            owner.broker(&Uuid::new_v4().to_string(), project).unwrap()
+                .operator(project, &Operation::MemoryBrief {}).unwrap()["notes"].clone()
+        };
+        assert_eq!(brief(&projects, "/first"), serde_json::json!(["Account preference.", "First project preference."]));
+        assert_eq!(brief(&projects, "/second"), serde_json::json!(["Account preference."]));
+        assert_eq!(brief(&independent, "/first"), serde_json::json!([]));
+    }
+
+    #[test]
     fn remote_worktrees_participate_automatically_and_switch_coordinator_across_fences() {
         use crate::worktrees::tests::{Fixture, call, id};
         use crate::transport::{Request, CAPABILITY, ENDPOINT, TERMINAL, PROTOCOL_MAJOR};
@@ -673,8 +705,10 @@ impl Projects {
         drop(identity::private_file(&database).map_err(path_error)?);
         // ponytail: reuse one native broker per project/team (64 maximum);
         // share runtimes only if this measured ceiling becomes too costly.
-        let owner =
-            RunningBroker::start(&database).map_err(|_| ManagedErrorCode::ManagedUnavailable)?;
+        let account = self.directory.parent().ok_or(ManagedErrorCode::ManagedUnavailable)?;
+        let memory = crate::memory_library::library_path(account);
+        let owner = RunningBroker::start_with_memory(&database, Some(memory))
+            .map_err(|_| ManagedErrorCode::ManagedUnavailable)?;
         let broker = owner.broker.clone();
         owners.insert(project_id.into(), (root.into(), owner));
         Ok(broker)
@@ -796,6 +830,9 @@ impl Projects {
                         | Operation::ExecutionThreadGet { .. }
                         | Operation::ProjectBootstrap { .. }
                         | Operation::ProjectMemoryUpdate { .. }
+                        | Operation::MemoryBrief {}
+                        | Operation::MemorySearch { .. }
+                        | Operation::MemoryGet { .. }
                         | Operation::SupervisionIndex { .. }
                         | Operation::ContextGet { .. }
                         | Operation::ContextList { .. }

@@ -218,7 +218,9 @@ fn register(broker: &Broker, terminal: &str, program: &str) -> Request {
     };
     let result = transport::call(&broker.endpoint, &request).unwrap();
     assert_eq!(result["protocol_major"], transport::PROTOCOL_MAJOR);
-    assert_eq!(result["features"], serde_json::json!(transport::LOCAL_FEATURES));
+    let mut features = transport::LOCAL_FEATURES.to_vec();
+    features.push("shared_memory_v1");
+    assert_eq!(result["features"], serde_json::json!(features));
     request.run = result["run"].as_str().map(str::to_owned);
     request
 }
@@ -485,7 +487,26 @@ fn socket_wait_handoff_and_expired_run_rejection() {
 async fn real_stdio_mcp_negotiates_and_registers_every_managed_type() {
     use rmcp::{model::CallToolRequestParam, transport::TokioChildProcess, ServiceExt};
     use warp_agent_bus::transport::{CAPABILITY, ENDPOINT, TERMINAL};
-    let server = RunningBroker::start(std::path::Path::new(":memory:")).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let manifest = directory.path().join("memory.toml");
+    std::fs::write(&manifest, r#"
+        [[note]]
+        key = "shared-preference"
+        title = "Communication"
+        body = "Detailed-only communication history."
+        brief = "Use Chinese for conversation."
+
+        [[note]]
+        key = "other-project"
+        project = "/other"
+        title = "Other project"
+        body = "Foreign-only history."
+        brief = "Foreign-only fixed context."
+    "#).unwrap();
+    let import = tokio::process::Command::new(env!("CARGO_BIN_EXE_warpai-agent"))
+        .arg("memory-import").arg(directory.path()).arg(&manifest).output().await.unwrap();
+    assert!(import.status.success(), "{}", String::from_utf8_lossy(&import.stderr));
+    let server = RunningBroker::start(&directory.path().join("bus.sqlite")).unwrap();
     let broker = server.broker.clone();
     let reviewer =
         tokio::task::spawn_blocking(move || register(&broker, "live-reviewer", "claude"))
@@ -505,7 +526,20 @@ async fn real_stdio_mcp_negotiates_and_registers_every_managed_type() {
             .env(CAPABILITY, capability)
             .env(TERMINAL, &terminal);
         let client = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
-        assert_eq!(client.list_tools(None).await.unwrap().tools.len(), warp_agent_bus::mcp::tools().len());
+        let discovery = client.list_tools(None).await.unwrap();
+        assert_eq!(discovery.tools.len(), warp_agent_bus::mcp::tools().len());
+        let serialized = serde_json::to_string(&discovery).unwrap();
+        assert!(serialized.contains("Use Chinese for conversation."));
+        assert!(!serialized.contains("Detailed-only communication history."));
+        assert!(!serialized.contains("Foreign-only"));
+        assert!(!serialized.contains("Initial project bootstrap"));
+        let memory = client.call_tool(CallToolRequestParam {
+            name: "warp_memory_search".into(),
+            arguments: None,
+        }).await.unwrap();
+        let memory = serde_json::to_string(&memory).unwrap();
+        assert!(memory.contains("Detailed-only communication history."));
+        assert!(!memory.contains("Foreign-only"));
         let native = server
             .broker
             .peers("live-reviewer")

@@ -233,6 +233,63 @@ impl Store {
         Ok(json!({"thread":thread,"attempts":task.attempts,"handoff_ref":task.handoff_ref,"handoff_inputs":task.handoff_inputs,"history_tool":"warp_task_history"}))
     }
 
+    pub(super) fn memory_brief(&self, actor: &Agent) -> Result<Value> {
+        let notes = crate::memory_library::open(self.memory_library.as_deref())?
+            .map(|mut library| crate::memory_library::brief(&mut library, &actor.project))
+            .transpose()?.unwrap_or_default();
+        Ok(json!({"project":actor.project,"notes":notes,"search_tool":"warp_memory_search"}))
+    }
+
+    pub(super) fn memory_search(&self, actor: &Agent, query: Option<&str>) -> Result<Value> {
+        use crate::{context::ContextContent, memory_library as library};
+        if let Some(query) = query {
+            crate::search_query(query)?;
+        }
+        let query = query.unwrap_or_default().trim().to_lowercase();
+        let mut project_hits = Vec::new();
+        for entry in self.memory_entries(&actor.project)?.into_iter().rev() {
+            let Some(snapshot) = entry.current else { continue };
+            if !self.context_visible(actor, &snapshot.resource)? {
+                continue;
+            }
+            let resource = match self.context_get(actor, &snapshot.resource.reference) {
+                Ok(resource) => resource,
+                Err(error) if error.downcast_ref::<crate::DomainError>()
+                    .is_some_and(|domain| domain.code == "not_found") => continue,
+                Err(error) => return Err(error),
+            };
+            let body = serde_json::to_string(&resource.content)?;
+            if !entry.key.to_lowercase().contains(&query)
+                && !resource.summary.title.to_lowercase().contains(&query)
+                && !body.to_lowercase().contains(&query)
+            {
+                continue;
+            }
+            let preview = match &resource.content {
+                ContextContent::Analysis { summary, .. } => summary.as_str(),
+                ContextContent::DesignDecision { decision, .. } => decision.as_str(),
+                ContextContent::CodeSnippet { path, .. } => path.as_str(),
+                _ => &body,
+            };
+            project_hits.push(json!({
+                "key":entry.key,"version":entry.version,"reference":resource.summary.reference,
+                "title":resource.summary.title,"author":resource.summary.author,
+                "source_revision":resource.summary.source_revision,"source_task":snapshot.source_task,
+                "source_task_revision":snapshot.source_task_revision,"preview":library::preview(preview)
+            }));
+            if project_hits.len() == library::SEARCH_LIMIT {
+                break;
+            }
+        }
+        let curated = library::open(self.memory_library.as_deref())
+            .and_then(|connection| connection.map(|mut connection| {
+                library::search(&mut connection, &actor.project, &query)
+            }).transpose());
+        let library_available = curated.is_ok();
+        Ok(json!({"project_memory":project_hits,"curated_memory":curated.ok().flatten().unwrap_or_default(),
+            "curated_available":library_available}))
+    }
+
     pub(super) fn project_bootstrap(
         &self,
         actor: &Agent,
@@ -448,6 +505,8 @@ mod tests {
                 &remember(Some(new.clone()), Some(&task), Some(1), 1),
             )
             .unwrap();
+        let search = Operation::MemorySearch { query: Some("updated contract".into()) };
+        assert_eq!(store.execute(&worker, "worker-run", &search).unwrap()["project_memory"], json!([]));
         let pending = store.project_bootstrap(&worker, None, None).unwrap();
         assert_eq!(
             pending["memory"][0]["current"]["resource"]["reference"],
@@ -482,7 +541,12 @@ mod tests {
             accepted["memory"][0]["current"]["resource"]["reference"],
             json!(new)
         );
+        assert_eq!(
+            store.execute(&issuer, "issuer-run", &search).unwrap()["project_memory"][0]["reference"],
+            json!(new)
+        );
         review(&store, &issuer, &task, 2, false);
+        assert_eq!(store.execute(&worker, "worker-run", &search).unwrap()["project_memory"], json!([]));
         assert!(
             store.project_bootstrap(&worker, None, None).unwrap()["memory"][0]["current"].is_null()
         );

@@ -204,11 +204,17 @@ pub struct PanelQuery {
 }
 impl RunningBroker {
     pub fn start(database: &Path) -> Result<Self> {
+        let memory = database.parent().filter(|_| database != Path::new(":memory:"))
+            .map(crate::memory_library::library_path);
+        Self::start_with_memory(database, memory)
+    }
+
+    pub(crate) fn start_with_memory(database: &Path, memory: Option<std::path::PathBuf>) -> Result<Self> {
         let store = Store::open(
             database
                 .to_str()
                 .ok_or_else(|| anyhow!("Database path must be UTF-8"))?,
-        )?;
+        )?.with_memory_library(memory);
         store.clear_worktree_runs()?;
         #[cfg(unix)]
         let runtime_root = std::path::PathBuf::from("/tmp");
@@ -1751,8 +1757,10 @@ impl Broker {
     }
 }
 fn registration_result(agent: &Agent, run: &str) -> Value {
+    let features: Vec<_> = LOCAL_FEATURES.iter().copied()
+        .chain(std::iter::once(crate::memory_library::FEATURE)).collect();
     json!({"agent": agent, "run": run, "protocol_major": PROTOCOL_MAJOR,
-        "protocol_minor": 0, "features": LOCAL_FEATURES})
+        "protocol_minor": 0, "features": features})
 }
 fn dispatched_pools(state: &State) -> HashSet<String> {
     state.terminals.values()

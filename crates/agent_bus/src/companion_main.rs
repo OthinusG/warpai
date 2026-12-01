@@ -36,6 +36,23 @@ pub(crate) async fn run() {
             }
             return;
         }
+        Some("memory-import") => {
+            let result = (|| -> anyhow::Result<usize> {
+                let mut args = std::env::args_os().skip(2);
+                let source = args.next().map(std::path::PathBuf::from)
+                    .ok_or_else(|| anyhow::anyhow!("Missing memory TOML path"))?;
+                anyhow::ensure!(args.next().is_none(), "Unexpected memory import argument");
+                warp_agent_bus::companion::import_memory(&source)
+            })();
+            match result {
+                Ok(count) => println!("Published {count} memory notes"),
+                Err(error) => {
+                    eprintln!("Memory import failed: {error}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
         Some("forward") => {
             let result = match std::env::args().nth(2) {
                 Some(endpoint) if std::env::args_os().len() == 3 => {
