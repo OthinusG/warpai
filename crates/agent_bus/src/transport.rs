@@ -1757,7 +1757,7 @@ impl Broker {
 }
 fn registration_result(agent: &Agent, run: &str) -> Value {
     let features: Vec<_> = LOCAL_FEATURES.iter().copied()
-        .chain([crate::memory_library::FEATURE, crate::memory_library::SCOPED_FEATURE]).collect();
+        .chain([crate::memory_library::FEATURE, crate::memory_library::SCOPED_FEATURE, crate::memory_library::MANAGEMENT_FEATURE]).collect();
     json!({"agent": agent, "run": run, "protocol_major": PROTOCOL_MAJOR,
         "protocol_minor": 0, "features": features})
 }

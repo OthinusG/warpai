@@ -55,6 +55,7 @@ async fn standalone_companion_negotiates_clean_bounded_stdio_and_exits_on_discon
             "project_memory",
             "shared_memory_v1",
             "shared_memory_v2",
+            "memory_management_v1",
             "project_supervision",
             "handoff_briefs_v1",
             "followup_reconcile",

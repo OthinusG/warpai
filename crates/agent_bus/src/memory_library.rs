@@ -16,18 +16,84 @@ use std::{
 };
 
 pub(crate) const FEATURE: &str = "shared_memory_v1";
+pub const MANAGEMENT_FEATURE: &str = "memory_management_v1";
 pub(crate) const SCOPED_FEATURE: &str = "shared_memory_v2";
 pub(crate) const SKILL: &str = include_str!("../skills/warpai-ember/SKILL.md");
 pub(crate) const SEARCH_LIMIT: usize = 8;
+pub(crate) const PAGE_SIZE: usize = 16;
 const MAX_BRIEF_BYTES: usize = 750;
 const MAX_BRIEF_NOTES: usize = 5;
 const MAX_IMPORT_BYTES: usize = 1024 * 1024;
+const MAX_MANAGED_NOTES: i32 = 4096;
 
-#[derive(Clone, Copy, Deserialize, Serialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryScope {
     Global,
     Project,
+}
+
+impl MemoryScope {
+    fn project(self, project: &str) -> &str {
+        match self {
+            Self::Global => "",
+            Self::Project => project,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MemorySource {
+    Finding,
+    Curated,
+}
+
+#[derive(Clone, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryCursor {
+    pub source: MemorySource,
+    pub key: String,
+}
+
+#[derive(Clone, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MemoryTarget {
+    Finding { version: u64 },
+    Curated { digest: String },
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct MemoryItem {
+    pub key: String,
+    pub title: String,
+    pub preview: String,
+    pub pinned: bool,
+    pub target: MemoryTarget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<crate::context::ContextRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_task: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+}
+
+impl MemoryItem {
+    pub(crate) fn cursor(&self) -> MemoryCursor {
+        MemoryCursor {
+            source: match self.target {
+                MemoryTarget::Finding { .. } => MemorySource::Finding,
+                MemoryTarget::Curated { .. } => MemorySource::Curated,
+            },
+            key: self.key.clone(),
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct MemoryPage {
+    pub entries: Vec<MemoryItem>,
+    pub cursor: Option<MemoryCursor>,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, schemars::JsonSchema)]
@@ -100,7 +166,7 @@ pub(crate) fn open(path: Option<&Path>) -> Result<Option<SqliteConnection>> {
     }
 }
 
-fn valid_key(key: &str) -> bool {
+pub(crate) fn valid_key(key: &str) -> bool {
     !key.is_empty()
         && key.len() <= 80
         && key
@@ -157,7 +223,7 @@ fn validate(notes: &[Note]) -> Result<()> {
     Ok(())
 }
 
-/// Import is an explicit OS-account action. No equivalent Agent MCP operation exists.
+/// Replacing the entire library is an explicit OS-account action.
 pub fn import(directory: &Path, source: &Path) -> Result<usize> {
     let mut input = String::new();
     fs::File::open(source)?
@@ -174,34 +240,133 @@ pub fn import(directory: &Path, source: &Path) -> Result<usize> {
     fs::create_dir_all(directory)?;
     let mut connection = connect(&library_path(directory))?;
     connection.immediate_transaction(|connection| {
-        connection.batch_execute(
-            "CREATE TABLE IF NOT EXISTS curated_memory (
-                project TEXT NOT NULL, key TEXT NOT NULL, title TEXT NOT NULL,
-                body TEXT NOT NULL, digest TEXT NOT NULL, search_text TEXT NOT NULL,
-                brief TEXT, position INTEGER NOT NULL, PRIMARY KEY (project, key)
-             );
-             DELETE FROM curated_memory;",
-        )?;
+        ensure_table(connection)?;
+        connection.batch_execute("DELETE FROM curated_memory;")?;
         for (position, note) in input.note.iter().enumerate() {
-            let digest = format!(
-                "{:x}",
-                Sha256::digest(serde_json::to_vec(&(&note.title, &note.body))?)
-            );
-            diesel::sql_query("INSERT INTO curated_memory VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-                .bind::<Text, _>(note.project.as_deref().unwrap_or_default())
-                .bind::<Text, _>(&note.key)
-                .bind::<Text, _>(&note.title)
-                .bind::<Text, _>(&note.body)
-                .bind::<Text, _>(digest)
-                .bind::<Text, _>(
-                    format!("{}\n{}\n{}", note.key, note.title, note.body).to_lowercase(),
-                )
-                .bind::<diesel::sql_types::Nullable<Text>, _>(note.brief.as_deref())
-                .bind::<Integer, _>(position as i32)
-                .execute(connection)?;
+            insert(connection, note, position as i32, None)?;
         }
         Ok(input.note.len())
     })
+}
+
+fn ensure_table(connection: &mut SqliteConnection) -> Result<()> {
+    connection.batch_execute(
+        "CREATE TABLE IF NOT EXISTS curated_memory (
+            project TEXT NOT NULL, key TEXT NOT NULL, title TEXT NOT NULL,
+            body TEXT NOT NULL, digest TEXT NOT NULL, search_text TEXT NOT NULL,
+            brief TEXT, position INTEGER NOT NULL, PRIMARY KEY (project, key)
+         );",
+    )?;
+    Ok(())
+}
+
+fn insert(
+    connection: &mut SqliteConnection, note: &Note, position: i32, generation: Option<uuid::Uuid>,
+) -> Result<String> {
+    let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(
+        &(&note.title, &note.body, &note.brief, generation),
+    )?));
+    diesel::sql_query("INSERT INTO curated_memory VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        .bind::<Text, _>(note.project.as_deref().unwrap_or_default())
+        .bind::<Text, _>(&note.key)
+        .bind::<Text, _>(&note.title)
+        .bind::<Text, _>(&note.body)
+        .bind::<Text, _>(&digest)
+        .bind::<Text, _>(format!("{}\n{}\n{}", note.key, note.title, note.body).to_lowercase())
+        .bind::<diesel::sql_types::Nullable<Text>, _>(note.brief.as_deref())
+        .bind::<Integer, _>(position)
+        .execute(connection)?;
+    Ok(digest)
+}
+
+pub(crate) fn add(
+    path: Option<&Path>, project: &str, scope: MemoryScope, key: &str, title: &str, body: &str,
+) -> Result<Value> {
+    let path = path.ok_or_else(unavailable)?;
+    let note = Note {
+        project: (scope == MemoryScope::Project).then(|| project.into()),
+        key: key.to_owned(),
+        title: title.to_owned(),
+        body: body.to_owned(),
+        brief: None,
+    };
+    validate(std::slice::from_ref(&note))?;
+    let mut connection = connect(path)?;
+    ensure_table(&mut connection)?;
+    #[derive(QueryableByName)]
+    struct Count {
+        #[diesel(sql_type = Integer)]
+        count: i32,
+    }
+    let digest = connection.immediate_transaction(|connection| {
+        let count = diesel::sql_query("SELECT count(*) AS count FROM curated_memory")
+            .get_result::<Count>(connection)?.count;
+        ensure!(count < MAX_MANAGED_NOTES, crate::capacity_exceeded("The memory library has reached its storage limit"));
+        // A reference from before deletion must not match a recreated note with identical text.
+        insert(connection, &note, i32::MAX, Some(uuid::Uuid::new_v4()))
+    }).map_err(|error| {
+        if matches!(error.downcast_ref::<diesel::result::Error>(),
+            Some(diesel::result::Error::DatabaseError(diesel::result::DatabaseErrorKind::UniqueViolation, _)))
+        {
+            crate::domain("memory_exists", "A note already uses this memory key in this scope", false, None)
+        } else {
+            error
+        }
+    })?;
+    Ok(json!({"scope":scope,"key":key,"digest":digest}))
+}
+
+pub(crate) fn list(
+    connection: &mut SqliteConnection, project: &str, scope: MemoryScope, after: &str,
+) -> Result<Vec<MemoryItem>> {
+    #[derive(QueryableByName)]
+    struct ListRow {
+        #[diesel(embed)]
+        note: NoteRow,
+        #[diesel(sql_type = diesel::sql_types::Bool)]
+        pinned: bool,
+    }
+    let rows = diesel::sql_query(
+        "SELECT project, key, title, body, digest, (brief IS NOT NULL) AS pinned
+         FROM curated_memory WHERE project=? AND key>? ORDER BY key LIMIT ?",
+    )
+    .bind::<Text, _>(scope.project(project))
+    .bind::<Text, _>(after)
+    .bind::<Integer, _>(PAGE_SIZE as i32 + 1)
+    .load::<ListRow>(connection)?;
+    Ok(rows.into_iter().map(|row| MemoryItem {
+        key: row.note.key,
+        title: row.note.title,
+        preview: preview(&row.note.body),
+        pinned: row.pinned,
+        target: MemoryTarget::Curated { digest: row.note.digest },
+        reference: None,
+        source_task: None,
+        author: None,
+    }).collect())
+}
+
+pub(crate) fn delete(
+    connection: &mut SqliteConnection, project: &str, scope: MemoryScope,
+    key: &str, digest: &str, operator: bool,
+) -> Result<()> {
+    ensure!(valid_key(key) && valid_digest(digest), crate::invalid_input("Invalid memory reference"));
+    let count = diesel::sql_query(
+        "DELETE FROM curated_memory WHERE project=? AND key=? AND digest=? AND (brief IS NULL OR ?)",
+    )
+    .bind::<Text, _>(scope.project(project))
+    .bind::<Text, _>(key)
+    .bind::<Text, _>(digest)
+    .bind::<diesel::sql_types::Bool, _>(operator)
+    .execute(connection)?;
+    ensure!(count == 1, crate::domain(
+        "memory_delete_refused", "Memory changed, is unavailable, or requires its owner to delete", false, None,
+    ));
+    Ok(())
+}
+
+fn valid_digest(digest: &str) -> bool {
+    digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 pub(crate) fn brief(connection: &mut SqliteConnection, project: &str) -> Result<Vec<String>> {
@@ -235,7 +400,7 @@ pub(crate) fn search(
     let rows = diesel::sql_query(
         "SELECT project, key, title, body, digest FROM curated_memory
          WHERE (project = ? OR project = ?) AND instr(search_text, ?) > 0
-         ORDER BY (project = ''), position LIMIT ?",
+         ORDER BY (project = ''), position, key LIMIT ?",
     )
     .bind::<diesel::sql_types::Nullable<Text>, _>(
         (!matches!(scope, SearchScope::Project)).then_some(""),
@@ -260,13 +425,10 @@ pub(crate) fn get(
     digest: &str,
 ) -> Result<Value> {
     ensure!(
-        valid_key(key) && digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        valid_key(key) && valid_digest(digest),
         crate::invalid_input("Invalid memory reference")
     );
-    let project = match scope {
-        MemoryScope::Global => "",
-        MemoryScope::Project => project,
-    };
+    let project = scope.project(project);
     let row = diesel::sql_query(
         "SELECT project, key, title, body, digest FROM curated_memory WHERE project=? AND key=? AND digest=?",
     )

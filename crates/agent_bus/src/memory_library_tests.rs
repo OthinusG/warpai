@@ -115,3 +115,40 @@ fn brief_bound_includes_json_escaping_and_note_count() {
     assert!(validate_brief(&[&"\"".repeat(374)]).is_err());
     assert!(validate_brief(&["A"; 6]).is_err());
 }
+
+#[test]
+fn managed_notes_require_exact_references_and_protect_pins() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("memory.toml");
+    fs::write(&source, r#"
+        [[note]]
+        key = "fixed"
+        title = "Pinned note"
+        body = "A durable note."
+        brief = "Startup note."
+    "#).unwrap();
+    import(directory.path(), &source).unwrap();
+    let database = library_path(directory.path());
+    let mut connection = open(Some(&database)).unwrap().unwrap();
+    let pin = list(&mut connection, "/one", MemoryScope::Global, "").unwrap().remove(0);
+    assert!(pin.pinned);
+    let MemoryTarget::Curated { digest } = pin.target else { panic!("Curated pin") };
+    assert!(delete(&mut connection, "/one", MemoryScope::Global, "fixed", &digest, false).is_err());
+    assert_eq!(brief(&mut connection, "/one").unwrap(), ["Startup note."]);
+    delete(&mut connection, "/one", MemoryScope::Global, "fixed", &digest, true).unwrap();
+    assert!(brief(&mut connection, "/one").unwrap().is_empty());
+
+    let scope = MemoryScope::Project;
+    let create = || add(Some(&database), "/one", scope, "rules", "Title", "Body");
+    assert!(add(Some(&database), "/one", scope, "bad key", "Title", "Body").is_err());
+    let first = create().unwrap();
+    let digest = first["digest"].as_str().unwrap();
+    assert!(create().is_err());
+    assert!(list(&mut connection, "/other", scope, "").unwrap().is_empty());
+    assert!(get(&mut connection, "/one", scope, "rules", digest).is_ok());
+    delete(&mut connection, "/one", scope, "rules", digest, false).unwrap();
+    let recreated = create().unwrap();
+    assert_ne!(recreated["digest"], digest);
+    assert!(delete(&mut connection, "/one", scope, "rules", digest, false).is_err());
+    assert_eq!(search(&mut connection, "/one", "body", SearchScope::Project).unwrap().len(), 1);
+}

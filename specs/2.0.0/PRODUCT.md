@@ -13,16 +13,32 @@ without a tool call. The same brief is available in the tool description for
 clients that load tools upfront. Clients can explicitly refresh the brief if
 they defer both channels or reuse the connection for a new chat.
 
-The built-in Warpai Ember skill is invoked using the same MCP connection. It routes
-ordinary saves to the current project, offers scoped recall, and drafts
-account-wide entries for owner publication.
+The built-in Warpai Ember skill uses the same MCP connection. It routes
+ordinary saves to the current project and supports scoped recall, listing,
+account-wide publication after user confirmation, and exact deletion.
 
 Search returns a bounded list of summaries and references. Agents open only
 the records they need. Findings from reviewed tasks enter search through the
-existing project memory workflow. The owner edits the published library using a
+existing project memory workflow. The owner can also replace the published library using a
 local import command. Repository documents and session transcripts are outside
 its input boundary.
 
 Acceptance covers bounded discovery, cross-Agent recall, worktree and project
 isolation, review and retirement, account/host isolation, and compatibility
 with older brokers.
+
+## Memory management
+
+The collaboration panel opens a secondary **Memory** page with **Short-term memory** and
+**Long-term memory** tabs for local, SSH, and WSL sessions. Short-term memory
+shows notes and findings in the selected project. Long-term memory shows
+notes shared by projects in the selected
+account on the current host. Users can page through results, open an entry,
+add a note to the selected scope, and confirm deletion of the selected version.
+Show the scope on the form and deletion confirmation. Both scopes persist
+until deleted or replaced by an import.
+
+Ember can list, add, open, and delete entries through MCP. It defaults ordinary
+saves to Project, asks for an explicit scope before deleting, and obtains
+confirmation of the exact entry before a destructive tool call. The existing import command can create fixed startup notes. The native operator
+can remove them in the Memory page.

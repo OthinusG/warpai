@@ -121,15 +121,25 @@ Tool discovery supplies the same brief for clients that load tool descriptions
 upfront. Use `warp_memory_brief` to refresh the notes if a client defers both
 channels or reuses its connection for a new conversation.
 
-Load the Warpai Ember skill with `warp_memory_skill` through Warpai's existing
-MCP connection for requests to remember or recall. Ordinary saves go to the current project. For account-wide
-saves, the skill drafts an entry for owner publication. Search by
-`warp_memory_search` with `scope: project`, `scope: global`, or `scope: both`
-(the default). Open only needed hits with `warp_context_get` for project findings
-or `warp_memory_get` for curated notes. Accepted task findings can enter project
-search through `warp_project_memory_update`.
+Open **Memory** in Agent collaboration to browse, add, or delete notes.
+**Short-term memory** follows the focused local, SSH, or WSL project,
+including its registered worktrees. **Long-term memory** is shared across
+projects on the current host and account. Both scopes persist without an
+expiry time. Confirm deletion of the selected entry in the panel.
 
-The owner publishes the library from a TOML file kept outside repositories.
+Load the bundled Warpai Ember skill by calling `warp_memory_skill` through
+Warpai MCP. Use `warp_memory_list` with an explicit scope and the returned
+cursor, `warp_memory_add` to create a unique key, and `warp_memory_delete`
+with the exact scope, key, and target from the list. Ordinary saves go to the
+project. Confirm account-wide publication and deletion with the user.
+Fixed startup notes require the native Memory page for deletion.
+
+Search with `warp_memory_search` and `scope: project`, `scope: global`,
+or `scope: both` (default). Read project findings with `warp_context_get`
+and published notes with `warp_memory_get`. Accepted task findings enter
+project search through `warp_project_memory_update`.
+
+The owner can also replace the curated library from a TOML file.
 Each note has a key, title and body. Omit `project` to share across the current
 account's projects. Set it to the project ID returned by `warp_memory_brief`
 to share only with that project. Add `brief` to explicitly pin a short,
@@ -155,10 +165,13 @@ For SSH or WSL, use the corresponding installed `warpai-companion` or
 `warpai-wsl-companion` on that account with `memory-import /path/to/memory.toml`.
 The companion chooses its own account data location. Each import replaces the
 curated library as a single transaction. Use `note = []` to explicitly clear it.
-Keep the TOML source for later edits. Only include content suitable for sharing
+Keep the TOML source if you use imports. Include notes added in the panel or
+through MCP in any replacement snapshot you want to retain. Only include content suitable for sharing
 with the participating Agent's configured model provider. Shared memory
 requires the `shared_memory_v1` capability. Initialization briefs, Warpai
 Ember, and scoped search require a Warpai bridge and broker with `shared_memory_v2`.
+Management requires `memory_management_v1`, including a matching Companion
+on SSH and WSL.
 
 ## CLI command recognition
 

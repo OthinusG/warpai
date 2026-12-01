@@ -61,7 +61,11 @@ Updated 2026-11-17. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
 - Shared memory: specs/2.0.0/TECH.md. MCP initialization carries at most five
   owner-pinned notes within 750 UTF-8 bytes, without changing Agent readiness.
   Load the bundled Warpai Ember skill over MCP and scope search to project or global.
-  Desktop, SSH and WSL keep separate account libraries.
+  Desktop, SSH and WSL keep separate account libraries. Native Memory and MCP
+  list/add/exact-delete share `memory_management_v1`; SSH/WSL use the fenced
+  Companion scope. Fixed startup note deletion requires the native operator.
+  UI names are Short-term memory (project) and Long-term memory (global).
+  Both persist; MCP scope names remain `project` and `global`.
 
 - Task handoff contract: specs/agent-communication-v2/HANDOFF.md; immutable pins grant no execution or source-task access.
   1.9.0 plan: specs/1.9.0/TODO.md; process-mapping audit: specs/1.9.0/PROCESS-REVIEW.md.

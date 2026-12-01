@@ -160,6 +160,28 @@ async fn real_wsl_workspace_preserves_files_conflicts_git_and_guest_authority() 
         warp_agent_bus::Operation::ContextGet { handoff_part: None, reference:reference.clone() }
     )) }, 5).await.unwrap();
     assert_eq!(fetched["value"]["content"]["summary"], "Reusable WSL findings");
+    use warp_agent_bus::{memory_library::{MemoryScope, MemoryTarget}, Operation};
+    let manage = |operation| TaskCommand::Scoped {
+        scope: scope.clone(), command: Box::new(TaskCommand::Operator(operation)),
+    };
+    let added = observer.project_tasks(&manage(Operation::MemoryAdd {
+        scope: MemoryScope::Project, key: "managed-note".into(),
+        title: "WSL memory".into(), body: "Project-only fixture.".into(),
+    }), 12).await.unwrap();
+    let digest = added["value"]["digest"].as_str().unwrap().to_owned();
+    let list = manage(Operation::MemoryList { scope: MemoryScope::Project, cursor: None });
+    let memories = observer.project_tasks(&list, 13).await.unwrap();
+    assert!(memories["value"]["entries"].as_array().unwrap().iter()
+        .any(|entry| entry["key"] == "managed-note"));
+    let removed = observer.project_tasks(&manage(Operation::MemoryDelete {
+        scope: MemoryScope::Project, key: "managed-note".into(),
+        target: MemoryTarget::Curated { digest },
+    }), 14).await.unwrap();
+    assert_eq!(removed["value"]["deleted"], true);
+    let memories = observer.project_tasks(&list, 15).await.unwrap();
+    assert!(!memories["value"]["entries"].as_array().unwrap().iter()
+        .any(|entry| entry["key"] == "managed-note"));
+
     let mut foreign = HostClient::connect_wsl(&other_profile, &distribution, "warpai-other").await.unwrap();
     let denied = foreign.project_tasks(&TaskCommand::Operator(warp_agent_bus::Operation::ContextGet { handoff_part: None, reference:reference.clone() }), 5).await.unwrap();
     assert_eq!(denied["error"]["code"], "not_found");

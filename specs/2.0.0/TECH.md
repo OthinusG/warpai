@@ -36,3 +36,32 @@
 - Claude Code 2.1.292 in bare mode sent the fixed brief with its first request
   to an isolated loopback model fixture. The request contained neither the
   unpinned memory body nor the full skill.
+
+## Memory management contract
+
+- Advertise additive capability `memory_management_v1` on the local broker
+  and Companion. Older brokers retain existing Ember/recall tools.
+- `warp_memory_list(scope, cursor?)` returns at most sixteen entries, sorted by
+  source then key. The cursor identifies the final returned source and key.
+  Project combines visible current finding slots and curated project notes.
+  Global reads only the bound host/account library. Return exact references for
+  the existing detail tools and guarded deletion.
+- `warp_memory_add(scope, key, title, body)` inserts an unpinned curated note,
+  with a unique key per scope. Existing entries are never overwritten. Use
+  the existing import validation and SQLite table. Interactive insertions have
+  a 4,096-note account limit. Imports are still explicit
+  full replacements and can overwrite notes added after the snapshot was made.
+- `warp_memory_delete(scope, key, target)` matches a curated digest or exact
+  finding slot version. Retire finding discovery without removing underlying
+  context or history. Refuse hidden, stale, or still-pending finding slots.
+  Only the native operator may delete fixed startup notes. The MCP skill requires
+  direct user confirmation before deleting or writing account-wide content.
+- Desktop uses the existing trusted local operator and scoped Companion
+  command. Stale responses and confirmations are discarded when the project
+  or terminal changes. SSH and WSL must use the focused project and its
+  Companion-owned account library. Keep read pages and text drafts bounded to the existing
+  native panel context.
+- Verify pagination past one page, matching keys in different sources and
+  scopes, project/host isolation, invalid and duplicate inserts, stale deletion,
+  pinned-note protection, and visibility in recall after mutation. Validate
+  both the native action routing and capability-gated MCP discovery.

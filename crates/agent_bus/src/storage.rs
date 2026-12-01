@@ -2114,6 +2114,11 @@ impl Store {
             Operation::MemorySearch { query, scope } => {
                 return self.memory_search(actor, query.as_deref(), scope.unwrap_or_default());
             }
+            Operation::MemoryList { scope, cursor } => return self.memory_list(actor, *scope, cursor.as_ref()),
+            Operation::MemoryAdd { scope, key, title, body } => {
+                return crate::memory_library::add(self.memory_library.as_deref(), &actor.project, *scope, key, title, body);
+            }
+            Operation::MemoryDelete { scope, key, target } => return self.memory_delete(actor, run, *scope, key, target),
             Operation::MemoryGet { scope, key, digest } => {
                 let mut library = crate::memory_library::open(self.memory_library.as_deref())?
                     .ok_or_else(crate::memory_library::unavailable)?;

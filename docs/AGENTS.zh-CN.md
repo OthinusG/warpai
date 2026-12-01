@@ -170,17 +170,26 @@ Warpai 在 MCP 初始化时主动发送最多 5 条、合计不超过 750 个 UT
 延迟加载两者或开启新对话时沿用旧连接的客户端，可以显式调用
 `warp_memory_brief` 刷新。
 
-要保存或调用记忆，通过现有 MCP 调用 `warp_memory_skill` 加载 Warpai Ember。普通记忆默认保存
-到当前项目。全局记忆由 Skill 起草，用户确认后发布。调用 `warp_memory_search`
-时，可以通过 `scope` 选择 `project`、`global` 或 `both`（默认），再通过
-`warp_context_get` 或 `warp_memory_get` 按需读取正文。任务经验可以通过
-`warp_project_memory_update` 提案，在评审通过后进入项目检索。
+在 Agent 协作面板打开「记忆」可以浏览、新增或删除条目。「短期记忆」跟随当前本地、
+SSH 或 WSL 项目及其已注册的工作树。「长期记忆」在当前主机和账户的项目间共享。
+两类记忆均持久保存，无自动过期时间。
+删除前请核对面板显示的作用域和条目。
 
-用户通过 TOML 文件发布记忆。每条包含 `key`、`title`、`body`。
+在 Warpai MCP 中调用 `warp_memory_skill` 加载内置的 Warpai Ember。
+`warp_memory_list` 按作用域分页列出，`warp_memory_add` 新增唯一键，
+`warp_memory_delete` 使用列表返回的作用域、键和精确目标。普通保存默认进入当前
+项目。全局发布和删除前需用户确认。固定启动记忆在桌面「记忆」页删除。
+
+通过 `warp_memory_search` 按 `project`、`global` 或 `both`（默认）检索。
+`warp_context_get` 读取项目经验，`warp_memory_get` 读取发布的记忆。
+任务经验可以通过 `warp_project_memory_update` 提案，经评审后进入项目检索。
+
+用户也可通过 TOML 文件替换发布库。每条包含 `key`、`title`、`body`。
 省略 `project` 即在当前账户的项目间共享，填写 `warp_memory_brief`
 返回的项目 ID 则仅限该项目。添加单行 `brief` 可以将条目置顶。
 桌面、SSH 和 WSL 各自维护账户库。导入会原子替换用户发布的库，请保留
-TOML 源文件以便后续编辑。配置示例和导入命令见[英文指南](AGENTS.md#shared-memory)。
+TOML 源文件以便后续编辑，并把要保留的面板或 MCP 新增条目写入替换快照。
+记忆管理要求 `memory_management_v1`，SSH 和 WSL 需使用配套 Companion。配置示例和导入命令见[英文指南](AGENTS.md#shared-memory)。
 
 ## 已验证到哪一步
 

@@ -234,6 +234,22 @@ pub enum Operation {
         key: String,
         digest: String,
     },
+    MemoryList {
+        scope: memory_library::MemoryScope,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<memory_library::MemoryCursor>,
+    },
+    MemoryAdd {
+        scope: memory_library::MemoryScope,
+        key: String,
+        title: String,
+        body: String,
+    },
+    MemoryDelete {
+        scope: memory_library::MemoryScope,
+        key: String,
+        target: memory_library::MemoryTarget,
+    },
     /// Bounded recovery index over durable facts for this actor's unfinished work.
     SupervisionIndex {
         #[serde(default, skip_serializing_if = "Option::is_none")]

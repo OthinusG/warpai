@@ -296,6 +296,90 @@ impl Store {
             "curated_available":library_available}))
     }
 
+    pub(super) fn memory_list(
+        &self, actor: &Agent, scope: crate::memory_library::MemoryScope,
+        cursor: Option<&crate::memory_library::MemoryCursor>,
+    ) -> Result<Value> {
+        use crate::memory_library::{self as library, MemoryItem, MemoryScope, MemorySource, MemoryTarget};
+        if let Some(cursor) = cursor {
+            ensure!(library::valid_key(&cursor.key)
+                && (scope == MemoryScope::Project || cursor.source == MemorySource::Curated),
+                invalid_input("Invalid memory cursor"));
+        }
+        let mut entries = Vec::new();
+        if scope == MemoryScope::Project && cursor.is_none_or(|cursor| cursor.source == MemorySource::Finding) {
+            let mut findings = self.memory_entries(&actor.project)?;
+            findings.sort_unstable_by(|left, right| left.key.cmp(&right.key));
+            for entry in findings {
+                if cursor.is_some_and(|cursor| entry.key <= cursor.key) {
+                    continue;
+                }
+                let Some(snapshot) = entry.current else { continue };
+                if !self.context_visible(actor, &snapshot.resource)? {
+                    continue;
+                }
+                let resource = match self.context_get(actor, &snapshot.resource.reference) {
+                    Ok(resource) => resource,
+                    Err(error) if error.downcast_ref::<crate::DomainError>()
+                        .is_some_and(|domain| domain.code == "not_found") => continue,
+                    Err(error) => return Err(error),
+                };
+                entries.push(MemoryItem {
+                    key: entry.key,
+                    title: resource.summary.title,
+                    preview: library::preview(&serde_json::to_string(&resource.content)?),
+                    pinned: false,
+                    target: MemoryTarget::Finding { version: entry.version },
+                    reference: Some(resource.summary.reference),
+                    source_task: snapshot.source_task,
+                    author: Some(resource.summary.author),
+                });
+                if entries.len() > library::PAGE_SIZE {
+                    break;
+                }
+            }
+        }
+        if entries.len() <= library::PAGE_SIZE {
+            if let Some(mut connection) = library::open(self.memory_library.as_deref())? {
+                let after = cursor.filter(|cursor| cursor.source == MemorySource::Curated)
+                    .map_or("", |cursor| cursor.key.as_str());
+                entries.extend(library::list(&mut connection, &actor.project, scope, after)?);
+            }
+        }
+        let more = entries.len() > library::PAGE_SIZE;
+        entries.truncate(library::PAGE_SIZE);
+        let cursor = entries.last().filter(|_| more).map(MemoryItem::cursor);
+        Ok(json!(library::MemoryPage { entries, cursor }))
+    }
+
+    pub(super) fn memory_delete(
+        &self, actor: &Agent, run: &str, scope: crate::memory_library::MemoryScope,
+        key: &str, target: &crate::memory_library::MemoryTarget,
+    ) -> Result<Value> {
+        use crate::memory_library::{self as library, MemoryScope, MemoryTarget};
+        ensure!(library::valid_key(key), invalid_input("Invalid memory key"));
+        match target {
+            MemoryTarget::Curated { digest } => {
+                let mut connection = library::open(self.memory_library.as_deref())?
+                    .ok_or_else(library::unavailable)?;
+                library::delete(&mut connection, &actor.project, scope, key, digest,
+                    actor.program == OPERATOR_PROGRAM)?;
+            }
+            MemoryTarget::Finding { version } => self.transaction(|| {
+                ensure!(scope == MemoryScope::Project, invalid_input("Findings have project scope"));
+                let entry: MemoryEntry = self.context_meta(&Self::memory_key(&actor.project, key))?
+                    .ok_or_else(library::unavailable)?;
+                let current = entry.current.as_ref().ok_or_else(library::unavailable)?;
+                ensure!(self.context_visible(actor, &current.resource)?, library::unavailable());
+                ensure!(*version == entry.version, crate::version_conflict("Project memory changed", entry.version));
+                ensure!(entry.proposed.is_none(), invalid_state("Review the pending finding before deleting memory"));
+                self.update_project_memory(actor, run, key, None, None, None, *version)?;
+                Ok(())
+            })?,
+        }
+        Ok(json!({"scope":scope,"key":key,"deleted":true}))
+    }
+
     pub(super) fn project_bootstrap(
         &self,
         actor: &Agent,
@@ -565,6 +649,45 @@ mod tests {
             store.context_get(&worker, &new).unwrap().content.kind(),
             "analysis"
         );
+    }
+
+    #[test]
+    fn management_pages_list_findings_and_notes_once_and_retire_exact_versions() {
+        use crate::memory_library::{self as library, MemoryScope, MemoryTarget};
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(":memory:").unwrap()
+            .with_memory_library(Some(library::library_path(directory.path())));
+        let actor = store.register("local", "codex", "/project", "local").unwrap();
+        let reference = publish(&store, &actor, "A durable finding");
+        let run = |operation| store.execute(&actor, "run", &operation);
+        run(remember(Some(reference.clone()), None, None, 0)).unwrap();
+
+        let scope = MemoryScope::Project;
+        for index in 0..17 {
+            let key = if index == 0 { "architecture".into() } else { format!("note-{index:02}") };
+            run(Operation::MemoryAdd { scope, key, title: "Curated note".into(), body: "Body".into() }).unwrap();
+        }
+        let page = |cursor| -> library::MemoryPage {
+            serde_json::from_value(run(Operation::MemoryList { scope, cursor }).unwrap()).unwrap()
+        };
+        let first = page(None);
+        assert_eq!(first.entries.len(), 16);
+        assert_eq!(first.entries[0].key, "architecture");
+        assert_eq!(first.entries[1].key, "architecture");
+        assert!(matches!(first.entries[0].target, MemoryTarget::Finding { version: 1 }));
+        assert!(matches!(first.entries[1].target, MemoryTarget::Curated { .. }));
+        let remaining = page(first.cursor);
+        assert_eq!(remaining.entries.iter().map(|item| item.key.as_str()).collect::<Vec<_>>(),
+            ["note-15", "note-16"]);
+        assert!(remaining.cursor.is_none());
+
+        let delete = |version| Operation::MemoryDelete {
+            scope, key: "architecture".into(), target: MemoryTarget::Finding { version },
+        };
+        assert!(run(delete(0)).is_err());
+        run(delete(1)).unwrap();
+        assert!(store.context_get(&actor, &reference).is_ok());
+        assert!(matches!(page(None).entries[0].target, MemoryTarget::Curated { .. }));
     }
 
     #[test]

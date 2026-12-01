@@ -127,6 +127,7 @@ impl Companion {
                         "project_memory".into(),
                         crate::memory_library::FEATURE.into(),
                         crate::memory_library::SCOPED_FEATURE.into(),
+                        crate::memory_library::MANAGEMENT_FEATURE.into(),
                         "project_supervision".into(),
                         "handoff_briefs_v1".into(),
                         "followup_reconcile".into(),

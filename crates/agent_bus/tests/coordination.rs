@@ -219,7 +219,7 @@ fn register(broker: &Broker, terminal: &str, program: &str) -> Request {
     let result = transport::call(&broker.endpoint, &request).unwrap();
     assert_eq!(result["protocol_major"], transport::PROTOCOL_MAJOR);
     let mut features = transport::LOCAL_FEATURES.to_vec();
-    features.extend(["shared_memory_v1", "shared_memory_v2"]);
+    features.extend(["shared_memory_v1", "shared_memory_v2", "memory_management_v1"]);
     assert_eq!(result["features"], serde_json::json!(features));
     request.run = result["run"].as_str().map(str::to_owned);
     request
@@ -573,6 +573,36 @@ async fn real_stdio_mcp_negotiates_and_registers_every_managed_type() {
             let memory = serde_json::to_string(&memory).unwrap();
             assert!(memory.contains(wanted));
             assert!(!memory.contains(excluded));
+        }
+        for name in ["warp_memory_list", "warp_memory_add", "warp_memory_delete"] {
+            assert!(discovery.tools.iter().any(|tool| tool.name == name));
+            assert!(skill.contains(name));
+        }
+        if index == 0 {
+            let request = |name: &'static str, args: serde_json::Value| CallToolRequestParam {
+                name: name.into(), arguments: args.as_object().cloned(),
+            };
+            let added = client.call_tool(request("warp_memory_add", serde_json::json!({
+                "scope":"project","key":"native-round-trip","title":"Native MCP","body":"Management fixture"
+            }))).await.unwrap();
+            assert_ne!(added.is_error, Some(true));
+            let listed = client.call_tool(request("warp_memory_list", serde_json::json!({
+                "scope":"project"
+            }))).await.unwrap();
+            assert!(serde_json::to_string(&listed).unwrap().contains("native-round-trip"));
+            let page = server.broker.operator("/project", &Operation::MemoryList {
+                scope: warp_agent_bus::memory_library::MemoryScope::Project, cursor: None,
+            }).unwrap();
+            let target = page["entries"].as_array().unwrap().iter()
+                .find(|item| item["key"] == "native-round-trip").unwrap()["target"].clone();
+            let removed = client.call_tool(request("warp_memory_delete", serde_json::json!({
+                "scope":"project","key":"native-round-trip","target":target,
+            }))).await.unwrap();
+            assert_ne!(removed.is_error, Some(true));
+            let listed = client.call_tool(request("warp_memory_list", serde_json::json!({
+                "scope":"project"
+            }))).await.unwrap();
+            assert!(!serde_json::to_string(&listed).unwrap().contains("native-round-trip"));
         }
         let native = server
             .broker

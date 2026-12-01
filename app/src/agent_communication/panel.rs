@@ -8,6 +8,8 @@ mod controls;
 mod usage;
 #[path = "panel_handoff.rs"]
 mod handoff;
+#[path = "panel_memory.rs"]
+mod memory;
 use serde::Deserialize;
 use std::{
     borrow::Cow,
@@ -468,6 +470,8 @@ pub(crate) struct CollaborationPanel {
     followup_history: Vec<Option<u64>>,
     pending_followup: Option<controls::FollowupTarget>,
     page_buttons: [MouseStateHandle; 14],
+    memory_button: MouseStateHandle,
+    memory: Option<memory::MemoryPanel>,
     generation: u64,
     connected: bool,
     form: Option<controls::Form>,
@@ -496,6 +500,7 @@ pub(crate) struct CollaborationPanel {
 pub(crate) enum Action {
     CopyAgentName(String),
     UsageSettings,
+    Memory(memory::MemoryAction),
     RefreshUsage,
     Mode(bool),
     SelectContext { request: String, value: String },
@@ -597,6 +602,8 @@ impl CollaborationPanel {
             followup_history: vec![None],
             pending_followup: None,
             page_buttons: Default::default(),
+            memory_button: Default::default(),
+            memory: None,
             generation: 0,
             connected: false,
             form: None,
@@ -775,6 +782,7 @@ impl CollaborationPanel {
             return;
         }
         self.visible = visible;
+        self.memory = None;
         self.generation += 1;
         self.connected = false;
         if visible && !self.preview {
@@ -802,6 +810,7 @@ impl CollaborationPanel {
         let enabled = self.communication_enabled(ctx);
         let context = enabled.then(|| self.current_context(ctx)).flatten();
         if context != self.context {
+            self.memory = None;
             self.handoff = None;
             self.handoff_history = None;
             self.handoff_buttons.borrow_mut().clear();
@@ -909,6 +918,7 @@ impl CollaborationPanel {
                         }
                     }
                     if panel.query.scope.as_deref() != Some(snapshot.project.as_str()) {
+                        panel.memory = None;
                         panel.events.clear();
                         panel.query = Default::default();
                         panel.query.worktree = panel.worktree_mode;
@@ -1533,6 +1543,10 @@ impl TypedActionView for CollaborationPanel {
     type Action = Action;
     fn handle_action(&mut self, action: &Action, ctx: &mut ViewContext<Self>) {
         match action {
+            Action::Memory(action) => {
+                self.handle_memory(action, ctx);
+                return;
+            }
             Action::CopyAgentName(name) => {
                 ctx.clipboard().write(warpui::clipboard::ClipboardContent::plain_text(name.clone()));
                 return;
@@ -2042,6 +2056,9 @@ impl View for CollaborationPanel {
         let appearance = Appearance::as_ref(app);
         let builder = appearance.ui_builder();
         let theme = appearance.theme();
+        if let Some(memory) = &self.memory {
+            return self.render_memory(memory, app);
+        }
         let live = self.live_fixture();
         let fixture = if self.preview {
             &self.fixtures[self.selected]
@@ -2174,6 +2191,14 @@ impl View for CollaborationPanel {
                         );
                     }
                 } else {
+                    if self.form.is_none() {
+                        let button = builder.button(ButtonVariant::Secondary, self.memory_button.clone())
+                            .with_text_label(warpui::localization::text("Memory").into());
+                        let button = if self.connected { button } else { button.disabled() };
+                        navigation.add_child(button.build()
+                            .on_click(|ctx, _, _| ctx.dispatch_typed_action(Action::Memory(memory::MemoryAction::Open)))
+                            .finish());
+                    }
                     if let Some(page) = snapshot.followups.as_ref().filter(|_| self.query.followup_task.is_some()) {
                         body.add_child(heading(appearance, warpui::localization::text("Unresolved follow-ups")));
                         {

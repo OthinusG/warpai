@@ -268,6 +268,28 @@ async fn controlled_two_agents(profile: &SshProfile, receiver_profile: &SshProfi
     assert_eq!(bootstrap["memory_reference"], serde_json::to_value(&reference).unwrap());
     let retrieved = ssh_fixture_operation(&mut two, &mut second, Operation::ContextGet { handoff_part: None, reference:reference.clone() }).await;
     assert_eq!(retrieved["context_summary"], "Reusable SSH findings");
+    use warp_agent_bus::memory_library::{MemoryScope, MemoryTarget};
+    let manage = |operation| TaskCommand::Scoped {
+        scope: scope.clone(), command: Box::new(TaskCommand::Operator(operation)),
+    };
+    let added = one.project_tasks(&manage(Operation::MemoryAdd {
+        scope: MemoryScope::Project, key: "managed-note".into(),
+        title: "SSH memory".into(), body: "Project-only fixture.".into(),
+    }), 12).await.unwrap();
+    let digest = added["value"]["digest"].as_str().unwrap().to_owned();
+    let list = manage(Operation::MemoryList { scope: MemoryScope::Project, cursor: None });
+    let memories = one.project_tasks(&list, 13).await.unwrap();
+    assert!(memories["value"]["entries"].as_array().unwrap().iter()
+        .any(|entry| entry["key"] == "managed-note"));
+    let removed = one.project_tasks(&manage(Operation::MemoryDelete {
+        scope: MemoryScope::Project, key: "managed-note".into(),
+        target: MemoryTarget::Curated { digest },
+    }), 14).await.unwrap();
+    assert_eq!(removed["value"]["deleted"], true);
+    let memories = one.project_tasks(&list, 15).await.unwrap();
+    assert!(!memories["value"]["entries"].as_array().unwrap().iter()
+        .any(|entry| entry["key"] == "managed-note"));
+
     let receiver = format!("fixture-{}", second.session_id);
     let instruction = ssh_fixture_operation(
         &mut one,

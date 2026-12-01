@@ -161,6 +161,45 @@ mod tests {
     }
 
     #[test]
+    fn scoped_companion_memory_management_isolates_projects_and_rejects_stale_scopes() {
+        use crate::memory_library::{MemoryScope, MemoryTarget};
+        let account = tempfile::tempdir().unwrap();
+        let projects = Projects::new(account.path());
+        let one = tempfile::tempdir().unwrap();
+        let two = tempfile::tempdir().unwrap();
+        let first = fence();
+        let second = fence();
+        let command = |scope: &ManagedFence, operation| Command::Scoped {
+            scope: scope.project_id.clone(),
+            command: Box::new(Command::Operator(operation)),
+        };
+        let add = |scope| Operation::MemoryAdd {
+            scope, key: "rules".into(), title: "Remote rules".into(), body: "Scoped note.".into(),
+        };
+        let list = |scope| Operation::MemoryList { scope, cursor: None };
+        let project = MemoryScope::Project;
+        let global = MemoryScope::Global;
+        let added = execute(&projects, &first, one.path(), &command(&first, add(project)));
+        let digest = added["value"]["digest"].as_str().unwrap().to_owned();
+        let result = execute(&projects, &first, one.path(), &command(&first, list(project)));
+        assert_eq!(result["value"]["entries"][0]["key"], "rules");
+        let result = execute(&projects, &second, two.path(), &command(&second, list(project)));
+        assert_eq!(result["value"]["entries"], serde_json::json!([]));
+        let result = execute(&projects, &second, two.path(), &command(&first, list(project)));
+        assert_eq!(result["error"]["code"], "scope_denied");
+
+        assert!(execute(&projects, &first, one.path(), &command(&first, add(global)))["error"].is_null());
+        let result = execute(&projects, &second, two.path(), &command(&second, list(global)));
+        assert_eq!(result["value"]["entries"][0]["key"], "rules");
+        let duplicate = execute(&projects, &second, two.path(), &command(&second, add(global)));
+        assert_eq!(duplicate["error"]["code"], "memory_exists");
+        let remove = Operation::MemoryDelete {
+            scope: project, key: "rules".into(), target: MemoryTarget::Curated { digest },
+        };
+        assert_eq!(execute(&projects, &first, one.path(), &command(&first, remove))["value"]["deleted"], true);
+    }
+
+    #[test]
     fn remote_worktrees_participate_automatically_and_switch_coordinator_across_fences() {
         use crate::worktrees::tests::{Fixture, call, id};
         use crate::transport::{Request, CAPABILITY, ENDPOINT, TERMINAL, PROTOCOL_MAJOR};
@@ -589,6 +628,8 @@ pub(crate) fn decode_result(bytes: &[u8]) -> Option<serde_json::Value> {
             | "dependency_cycle"
             | "dependency_blocked"
             | "reservation_conflict"
+            | "memory_exists"
+            | "memory_delete_refused"
             | "storage_full"
             | "binding_inactive"
     ) {
@@ -834,6 +875,9 @@ impl Projects {
                         | Operation::MemorySkill {}
                         | Operation::MemorySearch { .. }
                         | Operation::MemoryGet { .. }
+                        | Operation::MemoryList { .. }
+                        | Operation::MemoryAdd { .. }
+                        | Operation::MemoryDelete { .. }
                         | Operation::SupervisionIndex { .. }
                         | Operation::ContextGet { .. }
                         | Operation::ContextList { .. }
