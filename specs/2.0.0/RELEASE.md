@@ -37,3 +37,20 @@ were built. Preserve both earlier tags and the 2.0.1 draft. Release the
 verified follow-up as 2.0.2. Keep the three collaboration and settings
 layout fixes in the implementation and acceptance records. The public
 release notes carry the previously unreleased product changes.
+
+### Published acceptance
+
+Published Warpai 2.0.2 and Companion 6.2.0 at 2026-12-02T19:36:16Z from
+`90f599322e873c52e5deb455786ffd9223dda1d3`. PR #15 was fast-forwarded into
+`main` after run 46899627667 passed both protocol suites, native application
+checks, and 1,176 UI captures per desktop. The macOS regression probe verified
+that passive callbacks and equivalent scenes do not submit Metal frames, while
+changed scenes and explicit captures still submit.
+
+Formal Actions runs 46915900476 (macOS and Companion, attempt 2), 46935024555
+(Windows), and 46933789821 (Linux x64 and ARM64) succeeded. Independently
+downloaded and hashed all 19 assets and checked all public URLs. Linux manifests
+match the tagged source and glibc 2.31 baseline. The macOS DMG passed read-only
+version, architecture, identity, icon, and strict signature checks. Its SHA-256
+is `32f142495eb12ee904fde3c0b6c715c992fbe738964ef2cd40af91c935654cc1`.
+GPU utilization on the reporter's Mac awaits a comparable sample of 2.0.2.

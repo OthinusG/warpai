@@ -35,11 +35,14 @@ Updated 2026-11-17. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
   requires a pending frame request before acquiring a drawable. Verify the
   replacement candidate before releasing it as 2.0.1. Keep the `v2.0.0` tag.
 - The owner stopped 2.0.1 at the draft stage. A matching installed binary
-  still submitted Metal frames after invalidations. The 2.0.2 candidate
+  still submitted Metal frames after invalidations. Warpai 2.0.2
   skips presentation for equivalent render scenes and uses native section
   headings and dividers for the collaboration and communication settings.
   It also adapts Warp PR 12087's per-pass Metal bindings, inline glyph
   batches, and packed shader instance layouts for active rendering.
+  Warpai 2.0.2 / Companion 6.2.0 published from `90f599322` on December 3,
+  2026 (China Standard Time). All 19 release assets passed independent hashes
+  and public URL checks. See specs/2.0.0/RELEASE.md for the acceptance record.
 
 - Warpai 1.9.0 published 2026-11-17 from immutable tag source f2542163.
   Companion 6.1.0 confirmed by owner; protocol majors unchanged. All 19 release
