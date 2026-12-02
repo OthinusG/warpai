@@ -45,6 +45,8 @@ use warpui::{
 const GAP_TIGHT: f32 = 8.;
 const GAP_ROW: f32 = 8.;
 const GAP_SECTION: f32 = 8.;
+#[cfg(debug_assertions)]
+const MEMORY_ENTRY_POSITION: &str = "collaboration-memory-entry";
 
 fn task_state_label(state: &str, archived: bool, language: warpui::localization::Language) -> String {
     let state = warpui::localization::text_in(language, state);
@@ -2541,13 +2543,14 @@ impl View for CollaborationPanel {
                             .button(ButtonVariant::Text, self.memory_button.clone())
                             .with_custom_label(heading(appearance, warpui::localization::text("Memory")));
                         let button = if self.connected { button } else { button.disabled() };
+                        let entry = button.build().on_click(|ctx, _, _| {
+                            ctx.dispatch_typed_action(Action::Memory(memory::MemoryAction::Open))
+                        }).finish();
+                        #[cfg(debug_assertions)]
+                        let entry = warpui::elements::SavePosition::new(entry, MEMORY_ENTRY_POSITION).finish();
                         body.add_child(section(
                             appearance,
-                            Flex::row()
-                                .with_child(button.build().on_click(|ctx, _, _| {
-                                    ctx.dispatch_typed_action(Action::Memory(memory::MemoryAction::Open))
-                                }).finish())
-                                .finish(),
+                            Flex::row().with_child(entry).finish(),
                         ));
                     }
                 }
@@ -3954,6 +3957,13 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
                         body: BODY.into(),
                     }).unwrap();
                 }
+                panel.update(app, |panel, ctx| {
+                    panel.scroll.scroll_to_position(warpui::elements::ScrollTarget {
+                        position_id: MEMORY_ENTRY_POSITION.into(),
+                        mode: warpui::elements::ScrollToPositionMode::FullyIntoView,
+                    });
+                    ctx.notify();
+                });
             }).with_take_screenshot("live-memory-entry.png"));
         let project_keys = ["capture-project-a", "capture-project-b"];
         let global_keys = ["capture-global-a", "capture-global-b"];
@@ -3963,10 +3973,16 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
             ("open memory details", MemoryAction::Read(1), MemoryScope::Global, global_keys, Some(BODY), Some("live-memory-details.png")),
             ("return from details to the same memory list", MemoryAction::BackToList, MemoryScope::Global, global_keys, None, None),
         ] {
-            let step = TestStep::new(name).with_action(move |app, window, _| {
-                let panel = app.views_of_type::<CollaborationPanel>(window).unwrap()[0].clone();
-                app.dispatch_typed_action(window, &[panel.id()], &Action::Memory(action.clone()));
-            }).add_named_assertion(name, move |app, window| {
+            let step = TestStep::new(name);
+            let step = if matches!(action, MemoryAction::Open) {
+                step.with_click_on_saved_position(MEMORY_ENTRY_POSITION)
+            } else {
+                step.with_action(move |app, window, _| {
+                    let panel = app.views_of_type::<CollaborationPanel>(window).unwrap()[0].clone();
+                    app.dispatch_typed_action(window, &[panel.id()], &Action::Memory(action.clone()));
+                })
+            };
+            let step = step.add_named_assertion(name, move |app, window| {
                 let panel = app.views_of_type::<CollaborationPanel>(window).unwrap()[0].clone();
                 warpui::async_assert!(panel.read(app, |panel, _| panel.memory.as_ref().is_some_and(
                     |memory| memory.matches_capture(scope, &keys, selected)
@@ -3983,6 +3999,10 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
             .with_action(|app, window, _| {
                 let panel = app.views_of_type::<CollaborationPanel>(window).unwrap()[0].clone();
                 app.dispatch_typed_action(window, &[panel.id()], &Action::Memory(MemoryAction::Close));
+                panel.update(app, |panel, ctx| {
+                    panel.scroll.scroll_to(0.0.into_pixels());
+                    ctx.notify();
+                });
             }).add_named_assertion("the collaboration task list is restored", |app, window| {
                 let panel = app.views_of_type::<CollaborationPanel>(window).unwrap()[0].clone();
                 warpui::async_assert!(panel.read(app, |panel, _| panel.memory.is_none()
