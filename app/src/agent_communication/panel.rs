@@ -6627,6 +6627,36 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
             );
         }
     }
+    {
+        use crate::settings_view::agent_communication::{
+            Action as SettingsAction, CommunicationSettingsView, MemoryBackupAction,
+        };
+        filenames.push("settings-memory-import-confirmation.png".into());
+        driver = driver.with_step(TestStep::new("select an isolated memory backup for restore")
+            .with_action(|app, window, _| {
+                let state = warp_core::paths::state_dir();
+                let backup = state.join("capture-memory.toml");
+                assert_eq!(warp_agent_bus::memory_library::export(&state, &backup).unwrap(), 4);
+                let settings = app.views_of_type::<CommunicationSettingsView>(window).unwrap();
+                for view in settings {
+                    view.update(app, |view, ctx| view.select_memory_backup_for_capture(backup.clone(), ctx));
+                }
+            }).with_take_screenshot("settings-memory-import-confirmation.png"))
+            .with_step(TestStep::new("confirm memory restore from settings")
+                .with_action(|app, window, _| {
+                    let settings = app.views_of_type::<CommunicationSettingsView>(window).unwrap();
+                    let view = &settings[0];
+                    app.dispatch_typed_action(window, &[view.id()], &SettingsAction::MemoryBackup(MemoryBackupAction::ConfirmImport));
+                    for view in &settings[1..] {
+                        app.dispatch_typed_action(window, &[view.id()], &SettingsAction::MemoryBackup(MemoryBackupAction::Cancel));
+                    }
+                }).add_named_assertion("the settings action restored four notes", |app, window| {
+                    let views = app.views_of_type::<CommunicationSettingsView>(window).unwrap();
+                    warpui::async_assert!(views.iter().any(|view| {
+                        view.read(app, |view, _| view.imported_memory_for_capture(4))
+                    }))
+                }));
+    }
     for state in ["disabled", "empty", "enabled", "busy", "error", "partial-error"] {
         let filename = format!("settings-ssh-{state}.png");
         filenames.push(filename.clone());

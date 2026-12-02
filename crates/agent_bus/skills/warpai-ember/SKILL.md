@@ -1,6 +1,6 @@
 ---
 name: warpai-ember
-description: Save, recall, list, or delete durable Warpai memory in the current project or account.
+description: Manage durable Warpai memory. Use when asked to save, recall, list, delete, back up, or restore project and account notes.
 ---
 
 # Warpai Ember
@@ -22,6 +22,20 @@ description: Save, recall, list, or delete durable Warpai memory in the current 
   On a version conflict, list again and reconfirm. Fixed startup notes are
   managed by the owner in the native Memory page. For a finding, deletion
   retires its slot and preserves the historical context.
+- **Back up or restore:** identify the intended host, account, and TOML path.
+  Use the installed executable on that host. On desktop, run
+  `warpai-agent memory-export <state-directory> <new-backup.toml>` or
+  `warpai-agent memory-import <state-directory> <backup.toml>`. The standard
+  profile state directory is `~/.config/warpai/state`; verify the selected
+  profile for other installations. Settings → Features → Memory backup
+  automatically uses the running desktop profile. On SSH or WSL, run
+  `warpai-companion memory-export <new-backup.toml>` or
+  `warpai-companion memory-import <backup.toml>` under the intended account.
+  Use `warpai-wsl-companion` for WSL. The Companion selects its own data directory.
+  Export preserves curated project and global notes, including startup briefs.
+  Keep backup files private and report the path and note count. Get direct
+  confirmation before import because it replaces all curated notes for that
+  account. Project identifiers are preserved and task findings stay in history.
 - **Task findings:** publish typed context with `warp_context_publish` and
   provide the exact source revision when available. Use `warp_project_bootstrap`
   to read the current slot version before calling `warp_project_memory_update`

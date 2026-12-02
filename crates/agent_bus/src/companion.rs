@@ -342,6 +342,12 @@ pub fn import_memory(source: &Path) -> anyhow::Result<usize> {
     crate::memory_library::import(&directory, source)
 }
 
+pub fn export_memory(destination: &Path) -> anyhow::Result<usize> {
+    let directory = data_directory()?;
+    identity::private_directory(&directory)?;
+    crate::memory_library::export(&directory, destination)
+}
+
 #[cfg(all(feature = "wsl_companion", target_os = "linux"))]
 pub(crate) fn guest_preferences_path() -> std::io::Result<PathBuf> {
     Ok(data_directory()?.join("mcp-settings.json"))

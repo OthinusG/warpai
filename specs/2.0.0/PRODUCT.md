@@ -45,3 +45,17 @@ Ember can list, add, open, and delete entries through MCP. It defaults ordinary
 saves to Project, asks for an explicit scope before deleting, and obtains
 confirmation of the exact entry before a destructive tool call. The existing import command can create fixed startup notes. The native operator
 can remove them in the Memory page.
+
+## Memory backup and restore
+
+**Settings → Features → Memory backup** exports all published and manually
+added notes for the current desktop host and account to a TOML file. The file
+preserves global notes, project identifiers, note bodies, and fixed startup
+briefs. Task findings stay with their original task history. The destination
+must be a new file.
+
+Import shows the selected filename and asks for confirmation before replacing
+the curated library in that profile. Invalid imports leave existing notes
+intact. A restored project note remains attached to its original project
+identifier. Warpai Ember provides the same backup and restore commands for
+the local desktop profile or the current SSH/WSL Companion account.

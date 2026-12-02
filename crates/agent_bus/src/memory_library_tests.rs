@@ -1,6 +1,71 @@
 use super::*;
 
 #[test]
+fn memory_backup_round_trips_scopes_and_startup_order_without_overwriting() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = directory.path().join("state");
+    let restored = directory.path().join("restored");
+    let empty = directory.path().join("empty.toml");
+    let source = directory.path().join("source.toml");
+    let backup = directory.path().join("backup.toml");
+    let second_backup = directory.path().join("restored.toml");
+    assert_eq!(export(&state, &empty).unwrap(), 0);
+    assert_eq!(import(&restored, &empty).unwrap(), 0);
+
+    fs::write(&source, r#"
+        [[note]]
+        key = "z-first"
+        project = "/project"
+        title = "First project note"
+        body = "Use SQLite."
+        brief = "First project rule."
+
+        [[note]]
+        key = "a-second"
+        project = "/project"
+        title = "Second project note"
+        body = "Use TOML."
+        brief = "Second project rule."
+
+        [[note]]
+        key = "global"
+        title = "Global note"
+        body = "Across projects."
+        brief = "Global rule."
+    "#).unwrap();
+    assert_eq!(import(&state, &source).unwrap(), 3);
+    let body = "第一行\nSecond line: \"quoted\".\tKeep whitespace.";
+    add(
+        Some(&library_path(&state)),
+        "/project",
+        MemoryScope::Project,
+        "added",
+        "Added from the panel",
+        body,
+    ).unwrap();
+
+    assert_eq!(export(&state, &backup).unwrap(), 4);
+    let original = fs::read(&backup).unwrap();
+    assert!(export(&state, &backup).is_err());
+    assert_eq!(fs::read(&backup).unwrap(), original);
+    assert_eq!(import(&restored, &backup).unwrap(), 4);
+    assert_eq!(export(&restored, &second_backup).unwrap(), 4);
+    assert_eq!(fs::read(&second_backup).unwrap(), original);
+
+    let mut connection = open(Some(&library_path(&restored))).unwrap().unwrap();
+    assert_eq!(brief(&mut connection, "/project").unwrap(),
+        ["Global rule.", "First project rule.", "Second project rule."]);
+    assert_eq!(brief(&mut connection, "/other").unwrap(), ["Global rule."]);
+    let items = list(&mut connection, "/project", MemoryScope::Project, "").unwrap();
+    let added = items.iter().find(|item| item.key == "added").unwrap();
+    let MemoryTarget::Curated { digest } = &added.target else { panic!("Curated note") };
+    assert_eq!(get(&mut connection, "/project", MemoryScope::Project, "added", digest).unwrap()["body"], body);
+    assert!(list(&mut connection, "/other", MemoryScope::Project, "").unwrap().is_empty());
+    assert!(import(&restored, directory.path()).is_err());
+    assert_eq!(brief(&mut connection, "/project").unwrap().len(), 3);
+}
+
+#[test]
 fn import_shares_global_notes_and_preserves_the_previous_library_on_error() {
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("memory.toml");

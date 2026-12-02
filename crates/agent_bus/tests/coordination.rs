@@ -513,6 +513,12 @@ async fn real_stdio_mcp_negotiates_and_registers_every_managed_type() {
     let import = tokio::process::Command::new(env!("CARGO_BIN_EXE_warpai-agent"))
         .arg("memory-import").arg(directory.path()).arg(&manifest).output().await.unwrap();
     assert!(import.status.success(), "{}", String::from_utf8_lossy(&import.stderr));
+    let backup = directory.path().join("backup.toml");
+    let export = tokio::process::Command::new(env!("CARGO_BIN_EXE_warpai-agent"))
+        .arg("memory-export").arg(directory.path()).arg(&backup).output().await.unwrap();
+    assert!(export.status.success(), "{}", String::from_utf8_lossy(&export.stderr));
+    assert_eq!(String::from_utf8_lossy(&export.stdout).trim(), "Exported 3 memory notes");
+    assert!(std::fs::read_to_string(&backup).unwrap().contains("Foreign-only history."));
     let server = RunningBroker::start(&directory.path().join("bus.sqlite")).unwrap();
     let broker = server.broker.clone();
     let reviewer =
@@ -554,6 +560,7 @@ async fn real_stdio_mcp_negotiates_and_registers_every_managed_type() {
         let skill = serde_json::to_string(&skill).unwrap();
         assert!(skill.contains("name: warpai-ember"));
         assert!(skill.contains("# Warpai Ember"));
+        assert!(skill.contains("memory-export") && skill.contains("memory-import"));
         let memory = client.call_tool(CallToolRequestParam {
             name: "warp_memory_search".into(),
             arguments: None,

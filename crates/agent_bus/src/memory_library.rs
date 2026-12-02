@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs,
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -23,7 +23,8 @@ pub(crate) const SEARCH_LIMIT: usize = 8;
 pub(crate) const PAGE_SIZE: usize = 16;
 const MAX_BRIEF_BYTES: usize = 750;
 const MAX_BRIEF_NOTES: usize = 5;
-const MAX_IMPORT_BYTES: usize = 1024 * 1024;
+// A full managed library can contain 32 MiB of bodies before TOML escaping.
+const MAX_SNAPSHOT_BYTES: usize = 256 * 1024 * 1024;
 const MAX_MANAGED_NOTES: i32 = 4096;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, schemars::JsonSchema)]
@@ -105,21 +106,26 @@ pub enum SearchScope {
     Both,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Import {
+struct Snapshot {
     note: Vec<Note>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize, QueryableByName)]
 #[serde(deny_unknown_fields)]
 struct Note {
+    #[diesel(sql_type = Text)]
     key: String,
-    #[serde(default)]
+    #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     project: Option<String>,
+    #[diesel(sql_type = Text)]
     title: String,
+    #[diesel(sql_type = Text)]
     body: String,
-    #[serde(default)]
+    #[diesel(sql_type = diesel::sql_types::Nullable<Text>)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     brief: Option<String>,
 }
 
@@ -225,15 +231,21 @@ fn validate(notes: &[Note]) -> Result<()> {
 
 /// Replacing the entire library is an explicit OS-account action.
 pub fn import(directory: &Path, source: &Path) -> Result<usize> {
+    let metadata = fs::metadata(source)?;
+    ensure!(metadata.is_file(), crate::invalid_input("Memory import requires a file"));
+    ensure!(
+        metadata.len() <= MAX_SNAPSHOT_BYTES as u64,
+        crate::capacity_exceeded("Memory backup exceeds 256 MiB")
+    );
     let mut input = String::new();
     fs::File::open(source)?
-        .take(MAX_IMPORT_BYTES as u64 + 1)
+        .take(MAX_SNAPSHOT_BYTES as u64 + 1)
         .read_to_string(&mut input)?;
     ensure!(
-        input.len() <= MAX_IMPORT_BYTES,
-        crate::capacity_exceeded("Memory import exceeds 1 MiB")
+        input.len() <= MAX_SNAPSHOT_BYTES,
+        crate::capacity_exceeded("Memory backup exceeds 256 MiB")
     );
-    let input: Import =
+    let input: Snapshot =
         toml::from_str(&input).map_err(|_| crate::invalid_input("Invalid memory TOML"))?;
     validate(&input.note)?;
 
@@ -247,6 +259,35 @@ pub fn import(directory: &Path, source: &Path) -> Result<usize> {
         }
         Ok(input.note.len())
     })
+}
+
+/// Writes a portable, owner-selected backup without overwriting a file.
+pub fn export(directory: &Path, destination: &Path) -> Result<usize> {
+    let note = if let Some(mut connection) = open(Some(&library_path(directory)))? {
+        ensure_table(&mut connection)?;
+        diesel::sql_query(
+            "SELECT key, NULLIF(project, '') AS project, title, body, brief
+             FROM curated_memory ORDER BY position, project, key",
+        )
+        .load::<Note>(&mut connection)?
+    } else {
+        Vec::new()
+    };
+    let count = note.len();
+    let snapshot = toml::to_string(&Snapshot { note })?;
+    ensure!(
+        snapshot.len() <= MAX_SNAPSHOT_BYTES,
+        crate::capacity_exceeded("Memory backup exceeds 256 MiB")
+    );
+    let parent = destination
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(snapshot.as_bytes())?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(destination).map_err(|error| error.error)?;
+    Ok(count)
 }
 
 fn ensure_table(connection: &mut SqliteConnection) -> Result<()> {

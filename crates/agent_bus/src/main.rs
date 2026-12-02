@@ -16,22 +16,27 @@ async fn main() -> Result<()> {
         Some("remote-stdio") => {
             warp_agent_bus::transport::retired_remote_stdio().await?;
         }
-        Some("memory-import") => {
+        Some(command @ ("memory-import" | "memory-export")) => {
             let mut args = std::env::args_os().skip(2);
             let directory = args.next().map(std::path::PathBuf::from)
-                .ok_or_else(|| anyhow::anyhow!("Usage: warpai-agent memory-import <state-directory> <memory.toml>"))?;
-            let source = args.next().map(std::path::PathBuf::from)
+                .ok_or_else(|| anyhow::anyhow!("Usage: warpai-agent {command} <state-directory> <memory.toml>"))?;
+            let path = args.next().map(std::path::PathBuf::from)
                 .ok_or_else(|| anyhow::anyhow!("Missing memory TOML path"))?;
-            anyhow::ensure!(args.next().is_none(), "Unexpected memory import argument");
-            let count = warp_agent_bus::memory_library::import(&directory, &source)?;
-            println!("Published {count} memory notes");
+            anyhow::ensure!(args.next().is_none(), "Unexpected memory backup argument");
+            if command == "memory-import" {
+                let count = warp_agent_bus::memory_library::import(&directory, &path)?;
+                println!("Published {count} memory notes");
+            } else {
+                let count = warp_agent_bus::memory_library::export(&directory, &path)?;
+                println!("Exported {count} memory notes");
+            }
         }
         Some("instructions") => println!("{INSTRUCTIONS}"),
         Some("forward") => {
             let endpoint = std::env::args().nth(2).ok_or_else(|| anyhow::anyhow!("Missing native MCP relay"))?;
             warp_agent_bus::session::forward(&endpoint).await?;
         }
-        _ => bail!("Usage: warpai-agent <mcp|instructions|memory-import>. Configure this executable as a local stdio MCP server in a managed Warpai terminal."),
+        _ => bail!("Usage: warpai-agent <mcp|instructions|memory-import|memory-export>. Configure this executable as a local stdio MCP server in a managed Warpai terminal."),
     }
     Ok(())
 }

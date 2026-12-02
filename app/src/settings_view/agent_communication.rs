@@ -11,8 +11,10 @@ use crate::{
     },
     ui_components::blended_colors,
 };
-use std::{cell::RefCell, collections::HashMap};
-use warpui::elements::{ChildView, Container, Flex, MouseStateHandle, ParentElement};
+use std::{cell::RefCell, collections::HashMap, path::PathBuf};
+use warpui::elements::{ChildView, Container, Flex, MouseStateHandle, ParentElement, Wrap};
+use warpui::localization::{format_text, text};
+use warpui::platform::{FilePickerConfiguration, SaveFilePickerConfiguration};
 use warpui::ui_components::{
     button::ButtonVariant,
     components::{UiComponent, UiComponentStyles},
@@ -34,6 +36,7 @@ pub enum Action {
     Select(String),
     Refresh,
     UninstallAll,
+    MemoryBackup(MemoryBackupAction),
     #[cfg(windows)]
     WslEnable,
     #[cfg(windows)]
@@ -51,6 +54,15 @@ pub enum Action {
     #[cfg(windows)]
     WslProgress,
 }
+
+#[derive(Debug, Clone, Copy)]
+pub enum MemoryBackupAction {
+    Import,
+    Export,
+    ConfirmImport,
+    Cancel,
+}
+
 pub struct CommunicationSettingsView {
     switch: SwitchStateHandle,
     ssh_switch: SwitchStateHandle,
@@ -58,6 +70,10 @@ pub struct CommunicationSettingsView {
     ssh_maintenance: [MouseStateHandle; 3],
     refresh: MouseStateHandle,
     uninstall_all: MouseStateHandle,
+    memory_buttons: [MouseStateHandle; 2],
+    memory_busy: bool,
+    memory_import: Option<PathBuf>,
+    memory_status: Option<String>,
     checkboxes: RefCell<HashMap<String, MouseStateHandle>>,
     #[cfg(windows)]
     wsl_switch: SwitchStateHandle,
@@ -117,6 +133,10 @@ impl CommunicationSettingsView {
             ssh_maintenance: Default::default(),
             refresh: Default::default(),
             uninstall_all: Default::default(),
+            memory_buttons: Default::default(),
+            memory_busy: false,
+            memory_import: None,
+            memory_status: None,
             checkboxes: Default::default(),
             #[cfg(windows)]
             wsl_switch: Default::default(),
@@ -135,6 +155,132 @@ impl CommunicationSettingsView {
         view.update_wsl_dropdown(ctx);
         view.update_ssh_dropdown(ctx);
         view
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn select_memory_backup_for_capture(&mut self, path: PathBuf, ctx: &mut ViewContext<Self>) {
+        self.memory_import = Some(path);
+        ctx.notify();
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn imported_memory_for_capture(&self, count: usize) -> bool {
+        !self.memory_busy && self.memory_import.is_none()
+            && self.memory_status.as_deref() == Some(format_text(
+                "Imported {count} memory notes.",
+                &[("count", &count.to_string())],
+            ).as_str())
+    }
+
+    fn handle_memory_backup(&mut self, action: MemoryBackupAction, ctx: &mut ViewContext<Self>) {
+        if self.memory_busy {
+            return;
+        }
+        self.memory_status = None;
+        match action {
+            MemoryBackupAction::Import => {
+                self.memory_busy = true;
+                let view = ctx.handle();
+                ctx.open_file_picker(move |choice, ctx| {
+                    let Some(view) = view.upgrade(ctx) else { return };
+                    view.update(ctx, |view, ctx| {
+                        view.memory_busy = false;
+                        match choice {
+                            Ok(paths) => view.memory_import = paths.into_iter().next().map(PathBuf::from),
+                            Err(_) => view.memory_status = Some(text("Could not choose a memory backup.").into()),
+                        }
+                        ctx.notify();
+                    });
+                }, FilePickerConfiguration::new());
+            }
+            MemoryBackupAction::Export => {
+                self.memory_busy = true;
+                ctx.open_save_file_picker(|path, view, ctx| {
+                    if let Some(path) = path {
+                        view.run_memory_backup(path.into(), false, ctx);
+                    } else {
+                        view.memory_busy = false;
+                        ctx.notify();
+                    }
+                }, SaveFilePickerConfiguration::new().with_default_filename("warpai-memory.toml".into()));
+            }
+            MemoryBackupAction::ConfirmImport => {
+                if let Some(path) = self.memory_import.take() {
+                    self.run_memory_backup(path, true, ctx);
+                }
+            }
+            MemoryBackupAction::Cancel => self.memory_import = None,
+        }
+        ctx.notify();
+    }
+
+    fn run_memory_backup(&mut self, path: PathBuf, import: bool, ctx: &mut ViewContext<Self>) {
+        use warp_agent_bus::memory_library;
+        self.memory_busy = true;
+        let directory =
+            warp_core::paths::secure_state_dir().unwrap_or_else(warp_core::paths::state_dir);
+        ctx.spawn(async move {
+            tokio::task::spawn_blocking(move || {
+                if import {
+                    memory_library::import(&directory, &path)
+                } else {
+                    memory_library::export(&directory, &path)
+                }
+            }).await?
+        }, move |view, result, ctx| {
+            view.memory_busy = false;
+            view.memory_status = Some(match result {
+                Ok(count) => format_text(
+                    if import { "Imported {count} memory notes." } else { "Exported {count} memory notes." },
+                    &[("count", &count.to_string())],
+                ),
+                Err(error) if error.downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::AlreadyExists) =>
+                    text("Choose a new file for the memory backup.").into(),
+                Err(_) if import => text("Could not import the memory backup. Existing memory was kept.").into(),
+                Err(_) => text("Could not export the memory backup.").into(),
+            });
+            ctx.notify();
+        });
+        ctx.notify();
+    }
+
+    fn render_memory_backup(&self, appearance: &Appearance) -> Box<dyn Element> {
+        let mut body = Flex::column().with_spacing(8.);
+        body.add_child(render_sub_header(appearance, text("Memory backup"), None));
+        body.add_child(secondary_text(appearance, text("Back up local project and global notes, including fixed startup notes.").into(), None));
+        let actions = if let Some(path) = &self.memory_import {
+            let file = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+            body.add_child(secondary_text(appearance, format_text(
+                "Replace all local project and global notes with {file}?",
+                &[("file", &file)],
+            ), None));
+            [
+                ("Replace memory", MemoryBackupAction::ConfirmImport, ButtonVariant::Error),
+                ("Cancel", MemoryBackupAction::Cancel, ButtonVariant::Secondary),
+            ]
+        } else {
+            [
+                ("Import memory", MemoryBackupAction::Import, ButtonVariant::Secondary),
+                ("Export memory", MemoryBackupAction::Export, ButtonVariant::Secondary),
+            ]
+        };
+        let mut buttons = Wrap::row().with_spacing(8.).with_run_spacing(8.);
+        let builder = appearance.ui_builder();
+        for ((label, action, variant), handle) in actions.into_iter().zip(&self.memory_buttons) {
+            let button = builder.button(variant, handle.clone()).with_text_label(text(label).into());
+            let button = if self.memory_busy { button.disabled() } else { button };
+            buttons.add_child(button.build().on_click(move |ctx, _, _| {
+                ctx.dispatch_typed_action(Action::MemoryBackup(action));
+            }).finish());
+        }
+        body.add_child(buttons.finish());
+        if self.memory_busy {
+            body.add_child(secondary_text(appearance, text("Working…").into(), None));
+        } else if let Some(status) = &self.memory_status {
+            body.add_child(secondary_text(appearance, status.clone(), None));
+        }
+        Container::new(body.finish()).with_margin_bottom(12.).finish()
     }
 
     fn update_ssh_dropdown(&self, ctx: &mut ViewContext<Self>) {
@@ -184,7 +330,12 @@ impl Entity for CommunicationSettingsView {
 impl TypedActionView for CommunicationSettingsView {
     type Action = Action;
     fn handle_action(&mut self, action: &Action, ctx: &mut ViewContext<Self>) {
+        if let Action::MemoryBackup(action) = action {
+            self.handle_memory_backup(*action, ctx);
+            return;
+        }
         AgentCommunication::handle(ctx).update(ctx, |model, ctx| match action {
+            Action::MemoryBackup(_) => unreachable!(),
             Action::SshEnable => model.configure_ssh(warp_agent_bus::wsl_setup::Action::Enable(!model.ssh.preferences.enabled), ctx),
             Action::SshSelect(key) => model.select_ssh_target(key.clone(), ctx),
             Action::SshAgent(key, command) if model.ssh.preferences.selected.as_ref() == Some(key) =>
@@ -363,6 +514,7 @@ impl View for CommunicationSettingsView {
                 .finish(),
             );
         }
+        body.add_child(self.render_memory_backup(appearance));
         let ssh = &model.ssh;
         let switch = builder.switch(self.ssh_switch.clone()).check(ssh.preferences.enabled);
         let switch = if ssh.busy { switch.disable() } else { switch };
@@ -550,8 +702,8 @@ pub struct CommunicationWidget(pub ViewHandle<CommunicationSettingsView>);
 impl SettingsWidget for CommunicationWidget {
     type View = FeaturesPageView;
     fn search_terms(&self) -> &str {
-        if cfg!(windows) { "agent communication collaboration mcp bridge ssh remote wsl distribution" }
-        else { "agent communication collaboration mcp bridge ssh remote" }
+        if cfg!(windows) { "agent communication collaboration mcp bridge ssh remote wsl distribution memory backup import export" }
+        else { "agent communication collaboration mcp bridge ssh remote memory backup import export" }
     }
     fn render(&self, _: &FeaturesPageView, _: &Appearance, _: &AppContext) -> Box<dyn Element> {
         ChildView::new(&self.0).finish()

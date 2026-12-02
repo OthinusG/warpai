@@ -159,6 +159,7 @@ location is `~/.config/warpai/state`.
 
 ```sh
 warpai-agent memory-import ~/.config/warpai/state /path/to/memory.toml
+warpai-agent memory-export ~/.config/warpai/state /path/to/new-backup.toml
 ```
 
 For SSH or WSL, use the corresponding installed `warpai-companion` or
@@ -171,7 +172,11 @@ with the participating Agent's configured model provider. Shared memory
 requires the `shared_memory_v1` capability. Initialization briefs, Warpai
 Ember, and scoped search require a Warpai bridge and broker with `shared_memory_v2`.
 Management requires `memory_management_v1`, including a matching Companion
-on SSH and WSL.
+on SSH and WSL. Desktop **Settings → Features → Memory backup** uses the
+running local profile. For Companion, use `memory-export /path/to/new-backup.toml`
+on the target account. Backups preserve curated notes and startup briefs with
+their original project identifiers. Task findings stay in task history.
+Store backups where only intended readers have access.
 
 ## CLI command recognition
 

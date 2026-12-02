@@ -73,3 +73,21 @@
 - Native macOS and Windows capture checks the overview entry, both scope
   lists, the detail page and the back transitions using disposable notes.
   Validate desktop packaging with the existing artifact-only workflows.
+
+## Memory backup contract
+
+- Use the existing curated TOML schema for both directions. Read a consistent
+  SQLite projection ordered by stored brief position, and preserve scope,
+  titles, bodies, and briefs. An absent library exports an empty snapshot.
+- Write a private temporary file beside the chosen destination and publish it
+  atomically only when the destination is new. Bound the snapshot size to
+  accommodate a full managed library including TOML escaping.
+- Use native file pickers in local communication settings. Require explicit
+  confirmation of a selected import. Validate the full snapshot before the
+  existing atomic restore transaction. Use sanitized status strings in the UI.
+- Expose export beside the existing import commands in the desktop bridge
+  and remote Companion. The Ember skill supplies the commands and requires
+  the user to identify the host/account and confirm any replacement.
+- Verify round-trip scope and brief ordering, empty backups, failed imports,
+  protection of existing destinations, and availability of the bundled skill
+  through MCP. Check the desktop controls in the native CI captures.
