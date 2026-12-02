@@ -17,3 +17,10 @@ starting the release on December 2, 2026. Check GitHub Actions every 20 minutes.
   `release-macos.yml` with `artifact_only=false` and `auto_publish=false`.
   The existing Windows and Linux handoffs populate the draft. Formal
   publication follows package integrity and owner acceptance.
+
+## Release hold
+
+The owner stopped the initial draft build after observing continuous Metal
+submission in a visibly idle macOS window. The macOS draft workflow was canceled,
+the downstream jobs skipped, and no release record was created. Verify the
+idle-presentation fix before preparing the replacement 2.0.0 candidate.

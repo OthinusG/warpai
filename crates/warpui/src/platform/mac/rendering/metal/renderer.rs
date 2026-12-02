@@ -361,7 +361,6 @@ impl<'a> Frame<'a> {
             ui_corner_radius = CornerRadius::default();
         }
 
-        let mut per_rect_uniforms = Vec::new();
         let scale_factor = self.scene.scale_factor();
         let bounds = bounds * scale_factor;
         let min_dimension = f32::min(bounds.height(), bounds.width());
@@ -370,7 +369,7 @@ impl<'a> Frame<'a> {
             scale_factor,
             min_dimension,
         );
-        per_rect_uniforms.push(shader::PerRectUniforms::new(
+        let instance = shader::PerRectUniforms::new(
             bounds.origin().into(),
             bounds.size().into(),
             corner_radius,
@@ -394,15 +393,8 @@ impl<'a> Frame<'a> {
             0_f32,
             0.,
             vec2f(0.0, 0.0).into(),
-        ));
-        let per_rect_uniforms_buffer = new_metal_buffer(
-            self.ctx.device,
-            &per_rect_uniforms,
-            MTLResourceOptions::StorageModeManaged,
         );
-
-        self.command_encoder
-            .set_vertex_buffer(1, Some(per_rect_uniforms_buffer.as_ref()), 0);
+        self.bind_rect_instances(std::slice::from_ref(&instance));
 
         let uniforms = shader::Uniforms::new(self.ctx.drawable_size.into());
         self.command_encoder.set_vertex_bytes(
@@ -457,7 +449,7 @@ impl<'a> Frame<'a> {
             MTLIndexType::UInt16,
             self.resources.quad_indices.as_ref(),
             0,
-            per_rect_uniforms.len() as u64,
+            1,
         );
     }
 
@@ -493,7 +485,7 @@ impl<'a> Frame<'a> {
         self.command_encoder
             .set_vertex_buffer(0, Some(self.resources.quad_vertices.as_ref()), 0);
 
-        let mut per_rect_uniforms = Vec::new();
+        let mut per_rect_uniforms = Vec::with_capacity(layer.rects.len());
         for rect in &layer.rects {
             let scale_factor = self.scene.scale_factor();
             let bounds = rect.bounds * scale_factor;
@@ -589,14 +581,7 @@ impl<'a> Frame<'a> {
                 gap_lengths.into(),
             ));
         }
-        let per_rect_uniforms_buffer = new_metal_buffer(
-            self.ctx.device,
-            &per_rect_uniforms,
-            MTLResourceOptions::StorageModeManaged,
-        );
-
-        self.command_encoder
-            .set_vertex_buffer(1, Some(per_rect_uniforms_buffer.as_ref()), 0);
+        self.bind_rect_instances(&per_rect_uniforms);
 
         let uniforms = shader::Uniforms::new(self.ctx.drawable_size.into());
         self.command_encoder.set_vertex_bytes(
@@ -618,6 +603,23 @@ impl<'a> Frame<'a> {
             0,
             per_rect_uniforms.len() as u64,
         );
+    }
+
+    fn bind_rect_instances(&self, instances: &[shader::PerRectUniforms]) {
+        let byte_len = mem::size_of_val(instances);
+        // Metal can copy small single-use constant data without a dedicated buffer.
+        if byte_len < 4 * 1024 {
+            self.command_encoder
+                .set_vertex_bytes(1, byte_len as u64, instances.as_ptr().cast());
+        } else {
+            let buffer = new_metal_buffer(
+                self.ctx.device,
+                instances,
+                MTLResourceOptions::StorageModeManaged,
+            );
+            self.command_encoder
+                .set_vertex_buffer(1, Some(buffer.as_ref()), 0);
+        }
     }
 
     fn draw_glyphs(&mut self, layer: &Layer) {

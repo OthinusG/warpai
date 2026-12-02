@@ -91,3 +91,22 @@
 - Verify round-trip scope and brief ordering, empty backups, failed imports,
   protection of existing destinations, and availability of the bundled skill
   through MCP. Check the desktop controls in the native CI captures.
+
+## macOS idle presentation
+
+- Process a native layer display only when the window has a pending render
+  request. Keep the last scene available for captures and explicit presentation.
+  An initial window, content invalidation, resize, backing-scale change, visible
+  transition, or capture may request a frame. Preserve a request made while
+  building the current scene.
+- Keep AppKit presentation and interactive resize timing. When AppKit calls
+  during a mutable application borrow, leave the request pending and re-arm
+  display asynchronously.
+- During active frames, pass small rectangle and image instance payloads
+  through Metal's inline vertex bindings. Larger rectangle batches and the
+  device-addressed glyph stream retain their buffer-backed path.
+- Native acceptance must replay unsolicited layer display callbacks after a
+  successful draw and confirm they cause zero additional submissions. Verify
+  a new invalidation and explicit capture each still submit a frame, and run
+  the native interaction and resize capture suite. Use comparable visible
+  idle samples to assess CPU/GPU changes on the reported hardware.

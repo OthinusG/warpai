@@ -484,6 +484,7 @@ pub struct WindowState {
     window_id: WindowId,
     callbacks: WindowCallbacks,
     next_scene: RefCell<Option<Rc<Scene>>>,
+    redraw_pending: Cell<bool>,
     device: Option<Device>,
     renderer_manager: Option<Rc<RefCell<RendererManager>>>,
     synthetic_drag_counter: Cell<usize>,
@@ -597,6 +598,7 @@ impl Window {
                 window_id,
                 callbacks,
                 next_scene: Default::default(),
+                redraw_pending: Cell::new(true),
                 renderer_manager: Some(renderer_manager),
                 device,
                 synthetic_drag_counter: Cell::new(0),
@@ -1023,6 +1025,13 @@ impl platform::WindowContext for Window {
 }
 
 impl WindowState {
+    fn schedule_display(&self) {
+        self.redraw_pending.set(true);
+        unsafe {
+            let _: () = msg_send![self.native_window, setNeedsDisplayAsync];
+        }
+    }
+
     pub fn id(&self) -> WindowId {
         self.window_id
     }
@@ -1136,16 +1145,12 @@ impl platform::WindowContext for WindowState {
 
     fn render_scene(&self, scene: Rc<Scene>) {
         *self.next_scene.borrow_mut() = Some(scene);
-        unsafe {
-            let _: () = msg_send![self.native_window, setNeedsDisplayAsync];
-        }
+        self.schedule_display();
     }
 
     fn request_redraw(&self) {
         let _ = self.next_scene.borrow_mut().take();
-        unsafe {
-            let _: () = msg_send![self.native_window, setNeedsDisplayAsync];
-        }
+        self.schedule_display();
     }
 
     fn request_frame_capture(
@@ -1153,9 +1158,7 @@ impl platform::WindowContext for WindowState {
         callback: Box<dyn FnOnce(platform::CapturedFrame) + Send + 'static>,
     ) {
         *self.capture_callback.borrow_mut() = Some(callback);
-        unsafe {
-            let _: () = msg_send![self.native_window, setNeedsDisplayAsync];
-        }
+        self.schedule_display();
     }
 }
 
@@ -1166,6 +1169,9 @@ pub trait WindowExt {
 
     /// Sets whether or not to show the native macOS window buttons (traffic lights).
     fn set_window_buttons(&self, window_buttons: bool);
+
+    #[cfg(debug_assertions)]
+    fn assert_on_demand_display(&self);
 }
 
 /// Utility for interacting with the native [`Window`] implementation. The native window is always
@@ -1192,6 +1198,34 @@ impl WindowExt for &dyn platform::Window {
         if let Some(window) = native_window(*self) {
             window.0.set_window_buttons(window_buttons)
         }
+    }
+
+    #[cfg(debug_assertions)]
+    fn assert_on_demand_display(&self) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let window = &native_window(*self).expect("A real display is required").0;
+        let view = unsafe { &*window.native_view() };
+        window.request_redraw();
+        assert!(render_pending_layer(view), "A redraw request must reach Metal");
+        for _ in 0..8 {
+            if !render_pending_layer(view) {
+                break;
+            }
+        }
+        for _ in 0..120 {
+            assert!(!render_pending_layer(view), "A passive AppKit callback submitted a frame");
+        }
+
+        let captured = Arc::new(AtomicBool::new(false));
+        let did_capture = captured.clone();
+        window.request_frame_capture(Box::new(move |_| did_capture.store(true, Ordering::Relaxed)));
+        assert!(render_pending_layer(view), "A capture must redraw a clean scene");
+        assert!(captured.load(Ordering::Relaxed), "The requested frame was not captured");
+        assert!(!render_pending_layer(view), "The capture must consume its render request");
+
+        window.request_redraw();
+        assert!(render_pending_layer(view), "Input invalidation must wake a clean scene");
     }
 }
 
@@ -1322,64 +1356,53 @@ extern "C-unwind" fn warp_view_set_frame_size(this: &Object, size: NSSize, async
 
 #[no_mangle]
 extern "C-unwind" fn warp_update_layer(this: &Object) {
+    render_pending_layer(this);
+}
+
+#[no_mangle]
+extern "C-unwind" fn warp_window_became_visible(delegate: &Object) {
+    let window = unsafe { get_window_state(delegate) };
+    window.schedule_display();
+}
+
+fn render_pending_layer(this: &Object) -> bool {
+    let window = unsafe { get_window_state(this) };
+    // AppKit can request display while the last drawable still represents the window.
+    if !window.redraw_pending.get() {
+        return false;
+    }
     if !app::callback_dispatcher().can_borrow_mut() {
-        #[cfg(debug_assertions)]
-        log::warn!(
-            "Tried to update window's backing CAMetalDrawable but app was already mutably borrowed!\nStack trace:\n{:#}",
-            std::backtrace::Backtrace::force_capture()
-        );
-        return;
+        window.schedule_display();
+        return false;
     }
 
-    unsafe {
-        let window = get_window_state(this);
-
-        let scene = {
-            if window.next_scene.borrow().is_none() {
-                // Do this without holding a mutable borrow on
-                // window.next_scene, to ensure that we don't hit BorrowMut
-                // errors if `build_scene()` ends up invoking `request_redraw`.
-                let scene = app::callback_dispatcher()
-                    .for_window(&Window(window.clone()))
-                    .build_scene(window.as_ref());
-                *window.next_scene.borrow_mut() = Some(scene);
-            }
-
-            let Some(scene) = window.next_scene.borrow().clone() else {
-                return;
-            };
-
-            scene
-        };
-        debug_assert!(
-            window.next_scene.try_borrow_mut().is_ok(),
-            "Should not be holding a borrow of the scene RefCell before beginning to render."
-        );
-
-        // SAFETY: warp_update_layer should only be invoked for windows
-        // created via Window::open(), which always sets a non-None device.
-        let device = window
-            .device
-            .as_ref()
-            .expect("warp_update_layer should not be called for a window that has no real display");
-        // SAFETY: warp_update_layer is only invoked by the event loop,
-        // which should never attempt to draw a window while it is already
-        // being drawn.
-        let mut renderer_manager = window
-            .renderer_manager
-            .as_ref()
-            .expect("warp_update_layer should never be called twice in parallel")
-            .borrow_mut();
-        let renderer = renderer_manager.renderer_for_device(device, window.physical_size());
-
-        app::callback_dispatcher().with_mutable_app_context(|ctx| {
-            renderer.render(&scene, window.as_ref(), ctx.font_cache());
-        });
-
-        app::callback_dispatcher()
+    window.redraw_pending.set(false);
+    let cached_scene = window.next_scene.borrow().clone();
+    let scene = cached_scene.unwrap_or_else(|| {
+        let scene = app::callback_dispatcher()
             .for_window(&Window(window.clone()))
-            .frame_drawn();
-    }
+            .build_scene(window.as_ref());
+        // Building a scene can schedule another frame with a newer invalidation.
+        if !window.redraw_pending.get() {
+            *window.next_scene.borrow_mut() = Some(scene.clone());
+        }
+        scene
+    });
+
+    let device = window
+        .device()
+        .expect("A window with a native display has a Metal device");
+    let mut renderer_manager = window.renderer_manager.as_ref().unwrap().borrow_mut();
+    let renderer = renderer_manager.renderer_for_device(device, window.physical_size());
+
+    app::callback_dispatcher().with_mutable_app_context(|ctx| {
+        renderer.render(&scene, window.as_ref(), ctx.font_cache());
+    });
+
+    app::callback_dispatcher()
+        .for_window(&Window(window.clone()))
+        .frame_drawn();
+    true
 }
 
 /// Returns whether this event was handled.

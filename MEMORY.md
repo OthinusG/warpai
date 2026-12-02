@@ -30,6 +30,10 @@ Updated 2026-11-17. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
 - On December 2, 2026, the owner authorized integrating validated Warpai 2.0.0
   and starting the draft workflow. Companion 6.2.0 carries the new memory
   capabilities. Check status every 20 minutes. See specs/2.0.0/RELEASE.md.
+- The owner halted the original 2.0.0 draft build after sampling continuous
+  idle Metal submission on macOS. The native redraw contract in specs/2.0.0/TECH.md
+  requires a pending frame request before acquiring a drawable. Verify the
+  replacement candidate before restarting the 2.0.0 release.
 
 - Warpai 1.9.0 published 2026-11-17 from immutable tag source f2542163.
   Companion 6.1.0 confirmed by owner; protocol majors unchanged. All 19 release

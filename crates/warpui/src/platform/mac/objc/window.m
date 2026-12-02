@@ -10,6 +10,8 @@
 #import "host_view.h"
 #import "window_blur.h"
 
+void warp_window_became_visible(id delegate);
+
 // NSWindow.delegate is a weak reference, so the WarpWindowDelegate we create in
 // `create_warp_nswindow` / `create_warp_nspanel` would otherwise be leaked with a +1
 // retain count. Associating it with the window ties its lifetime to the window: the
@@ -156,6 +158,13 @@ static void activate_app_and_focus_window(NSWindow *window) {
     if (windowState) {
         NSWindow *window = notification.object;
         warp_app_window_moved(self, window.frame);
+    }
+}
+
+- (void)windowDidChangeOcclusionState:(NSNotification *)notification {
+    NSWindow *window = notification.object;
+    if (windowState && (window.occlusionState & NSWindowOcclusionStateVisible)) {
+        warp_window_became_visible(self);
     }
 }
 

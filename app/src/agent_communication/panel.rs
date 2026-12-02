@@ -3286,7 +3286,17 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
                         && warpui::localization::language() == capture_language
                 }))
             },
-        ))
+        ));
+    #[cfg(target_os = "macos")]
+    {
+        use warpui::platform::mac::WindowExt;
+        driver = driver.with_step(TestStep::new("verify on-demand Metal display")
+            .with_action(|app, window, _| {
+                let window = app.read(|ctx| ctx.windows().platform_window(window)).unwrap();
+                window.as_ref().assert_on_demand_display();
+            }));
+    }
+    driver = driver
         .with_step(TestStep::new("open owned worktree fixture tab").with_action(move |app, window, _| {
             let root = app.root_view::<RootView>(window).unwrap();
             let workspace = root.read(app, |root, _| root.workspace_view().unwrap().clone());
