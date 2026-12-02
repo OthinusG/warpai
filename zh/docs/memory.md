@@ -2,7 +2,7 @@
 layout: docs
 lang: zh
 title: 共享记忆
-description: "在 Warpai 中保存项目决策和跨项目工作偏好，让 Agent 跨会话查阅，并配置精简的启动简报。"
+description: "通过 Warpai 共享跨会话记忆、配置启动简报，并用 TOML 文件备份和恢复记忆。"
 section: 使用指南
 doc_id: memory
 ---
@@ -36,6 +36,33 @@ Warpai 2.0 的共享记忆让参与协作的 Agent 可以保存和复用决策�
 
 请勿保存密钥等敏感信息。Agent 查阅的内容可能会发送给它所配置的模型服务商。
 
+## 备份和恢复记忆
+
+TOML 备份包含所选记忆库中已保存的项目记忆和跨项目共享记忆，包括正文和固定启动记忆。恢复后，项目条目仍绑定原项目 ID。评审通过的项目经验保留在任务历史中。请将备份保存在仅授权人员可访问的位置。
+
+在桌面端打开 **设置 → 功能 → 记忆备份**。这里操作的是当前运行的桌面配置所使用的记忆库。
+
+1. 点击 **导出记忆**，选择一个新的 `.toml` 文件。导出会保护已有文件，避免覆盖。
+2. 恢复时，点击 **导入记忆**并选择 TOML 备份。核对界面显示的文件名，再点击 **替换记忆**。
+
+**导入会替换所选记忆库里已保存的全部项目记忆和跨项目共享记忆，包括固定启动记忆。** 如需保留现有条目，请先导出一份备份。导入文件校验失败时，原有记忆会保留。
+
+在桌面端使用命令行时，运行已安装的 `warpai-agent`，并传入目标配置的状态目录。下面以 POSIX Shell 和默认桌面状态目录为例。
+
+```sh
+warpai-agent memory-export ~/.config/warpai/state /path/to/new-backup.toml
+warpai-agent memory-import ~/.config/warpai/state /path/to/new-backup.toml
+```
+
+SSH 环境下，请在目标远程账号中运行以下命令。直接连接 WSL 时，请在目标 WSL 账号中运行，并将 `warpai-companion` 改为 `warpai-wsl-companion`。Companion 会使用对应账号的数据目录。
+
+```sh
+warpai-companion memory-export /path/to/new-backup.toml
+warpai-companion memory-import /path/to/new-backup.toml
+```
+
+也可以请 Agent 通过 Warpai Ember 执行备份或恢复。请指定主机、账号和文件路径。恢复前，Agent 会请你确认。
+
 ## 配置启动简报
 
 把大多数会话都需要的约定设为固定启动记忆。Warpai 通过 MCP 初始化和工具发现提供简报。客户端复用连接或延后读取这两个渠道时，Agent 可以调用 `warp_memory_brief` 读取简报。项目与账号范围合计最多五条，序列化后不超过 750 个 UTF-8 字节。
@@ -50,12 +77,4 @@ body = "先写影响最大的评审发现，并附上验证证据。"
 brief = "评审摘要先写影响最大的发现。"
 ```
 
-**导入会一次性替换手动维护的记忆库。** 请在快照中包含所有要保留的条目，包括从界面或 MCP 添加的记忆。
-
-运行已安装的 `warpai-agent`，传入当前配置的状态目录和 TOML 文件路径。下面以 POSIX Shell 和默认桌面状态目录为例。
-
-```sh
-warpai-agent memory-import ~/.config/warpai/state /path/to/memory.toml
-```
-
-SSH 环境请在远程账号下运行已安装的 `warpai-companion`。直接连接的 WSL 请在对应 WSL 账号内运行 `warpai-wsl-companion`。两者都使用 `memory-import`，并传入对应环境内的 TOML 文件路径。
+先导出当前记忆库，在 TOML 备份的副本里添加条目，再按上面的恢复步骤导入编辑后的文件。请在文件中保留所有需要继续使用的条目。

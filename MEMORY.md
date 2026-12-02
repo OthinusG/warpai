@@ -14,8 +14,10 @@
   `/zh/docs/memory.html`. Both homepages introduce Memory in the hero and link
   to the matching guide from feature 03. Short-term and Long-term describe
   project and host/account scope, respectively. Both persist across sessions.
-  The guide documents Warpai Ember, fixed startup notes, and full replacement
-  on TOML import. Download versions follow published release assets.
+  The guides cover desktop Settings and Companion CLI backup/restore, Warpai
+  Ember, and fixed startup notes. A TOML restore replaces the selected curated
+  library, preserves project IDs, and leaves task findings in task history.
+  Download versions follow published release assets.
 
 - Supervision and handoff explanations live in bilingual overview, features,
   workflow and MCP pages, aligned with main's READMEs and source Agent guides.

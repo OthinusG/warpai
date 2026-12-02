@@ -2,7 +2,7 @@
 layout: docs
 lang: en
 title: Shared Memory
-description: "Save project decisions and account-wide preferences, recall them across Agent sessions, and configure a compact startup brief in Warpai."
+description: "Share notes across Agent sessions, configure startup briefs, and back up or restore Warpai Memory as a TOML file."
 section: Using Warpai
 doc_id: memory
 ---
@@ -36,6 +36,33 @@ With MCP, load Ember using `warp_memory_skill`. Search with `warp_memory_search`
 
 Keep secrets out of memory. Notes retrieved by an Agent may be sent to its configured model provider.
 
+## Back up and restore Memory
+
+The TOML backup includes all saved project and account-wide notes in the selected library, including their content and fixed startup notes. Project notes keep their original project IDs after restore. Findings from reviewed tasks stay in task history. Store the backup where only intended readers can access it.
+
+On desktop, open **Settings → Features → Memory backup**. These controls use the running desktop profile.
+
+1. Select **Export memory** and choose a new `.toml` file. Export protects existing files from being overwritten.
+2. To restore, select **Import memory** and choose the TOML backup. Check the displayed filename, then select **Replace memory**.
+
+**Import replaces all saved project and account-wide notes in the selected library, including fixed startup notes.** Export a copy of your current notes first if you need to keep them. If validation fails, Warpai keeps the existing notes.
+
+To use the command line on desktop, run the installed `warpai-agent` with the state directory for the intended profile. Below is the default desktop path in a POSIX shell.
+
+```sh
+warpai-agent memory-export ~/.config/warpai/state /path/to/new-backup.toml
+warpai-agent memory-import ~/.config/warpai/state /path/to/new-backup.toml
+```
+
+On an SSH host, run these commands under the intended remote account. For direct WSL, run them inside the intended WSL account and use `warpai-wsl-companion` in place of `warpai-companion`. Each Companion uses its own account data directory.
+
+```sh
+warpai-companion memory-export /path/to/new-backup.toml
+warpai-companion memory-import /path/to/new-backup.toml
+```
+
+You can also ask an Agent to use Warpai Ember for backup or restore. Specify the host, account, and file path. The Agent asks for confirmation before restoring.
+
 ## Pin a short startup brief
 
 Use fixed startup notes for instructions that apply to most sessions. Warpai supplies the brief through MCP initialization and tool discovery. When a client reuses its connection or defers those channels, the Agent can read the brief with `warp_memory_brief`. The combined project and account brief is limited to five notes and 750 UTF-8 bytes including serialization.
@@ -50,12 +77,4 @@ body = "Start review summaries with the highest-impact finding and include verif
 brief = "Lead review summaries with the highest-impact finding."
 ```
 
-**An import replaces the curated library in one operation.** Include every curated note you want to keep, including notes added in the app or through MCP.
-
-Run the installed `warpai-agent` executable with your profile’s state directory and TOML path. This example uses the standard desktop state path in a POSIX shell.
-
-```sh
-warpai-agent memory-import ~/.config/warpai/state /path/to/memory.toml
-```
-
-For SSH, run the installed `warpai-companion` on the remote account. For direct WSL, run `warpai-wsl-companion` inside the WSL account. In either case, pass `memory-import` followed by the TOML path in that environment.
+Export your current library first, add the entry to a copy of the TOML backup, then import the edited file using the restore steps above. Keep all entries you want to retain in that file.
