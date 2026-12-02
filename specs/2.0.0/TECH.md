@@ -102,14 +102,18 @@
 - Keep AppKit presentation and interactive resize timing. When AppKit calls
   during a mutable application borrow, leave the request pending and re-arm
   display asynchronously.
-- During active frames, pass small rectangle and image instance payloads
-  through Metal's inline vertex bindings. Larger rectangle batches and the
-  device-addressed glyph stream retain their buffer-backed path.
+- During active frames, bind the shared quad and viewport once per render
+  pass. Use Metal's inline vertex bindings for rectangle, image, icon, and
+  glyph instance payloads below 4 KiB and buffers for larger batches. Pack
+  rectangle and glyph fields without changing their precision or addressing.
+  See upstream Warp PR 12087 for the Metal submission approach.
 - Native acceptance must replay unsolicited layer display callbacks after a
   successful draw and confirm they cause zero additional submissions. Verify
   changed render content and explicit capture each still submit a frame, and run
-  the native interaction and resize capture suite. Use comparable visible
-  idle samples to assess CPU/GPU changes on the reported hardware.
+  the native interaction and resize capture suite. Check the shared shader
+  layouts and native rendering of sparse text and populated terminal views.
+  Use comparable visible idle samples to assess CPU/GPU changes on the
+  reported hardware.
 - When a real invalidation rebuilds an identical render scene, keep the last
   drawable. Compare ordered clip bounds, drawing primitives, image identity,
   and rendering configuration. Resize, backing changes, newly visible

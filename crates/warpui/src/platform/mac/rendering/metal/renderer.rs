@@ -31,7 +31,16 @@ use std::{io::Write, os::raw::c_void};
 use warpui_core::scene::GlyphKey;
 
 const METAL_LIB_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders.metallib"));
+const INLINE_VERTEX_DATA_LIMIT: usize = 4 * 1024;
+const QUAD_VERTICES_SLOT: u64 = 0;
+const INSTANCE_UNIFORMS_SLOT: u64 = 1;
+const VIEWPORT_UNIFORMS_SLOT: u64 = 2;
 static WRITE_LIB_TO_FILE: Once = Once::new();
+
+const _: () = {
+    assert!(mem::size_of::<shader::PerRectUniforms>() == 208);
+    assert!(mem::size_of::<shader::PerGlyphUniforms>() == 64);
+};
 
 /// A structure to help manage a single rendering pass.
 struct RenderPass<'a> {
@@ -298,6 +307,17 @@ impl<'a> Frame<'a> {
             znear: 0.0,
             zfar: 1.0,
         });
+        self.command_encoder.set_vertex_buffer(
+            QUAD_VERTICES_SLOT,
+            Some(self.resources.quad_vertices.as_ref()),
+            0,
+        );
+        let uniforms = shader::Uniforms::new(self.ctx.drawable_size.into());
+        self.command_encoder.set_vertex_bytes(
+            VIEWPORT_UNIFORMS_SLOT,
+            mem::size_of::<shader::Uniforms>() as u64,
+            std::ptr::from_ref(&uniforms).cast(),
+        );
 
         for layer in self.scene.layers() {
             if let Some(bounds) = layer.clip_bounds {
@@ -394,19 +414,7 @@ impl<'a> Frame<'a> {
             0.,
             vec2f(0.0, 0.0).into(),
         );
-        self.bind_rect_instances(std::slice::from_ref(&instance));
-
-        let uniforms = shader::Uniforms::new(self.ctx.drawable_size.into());
-        self.command_encoder.set_vertex_bytes(
-            2,
-            mem::size_of::<shader::Uniforms>() as u64,
-            [uniforms].as_ptr() as *const _,
-        );
-        self.command_encoder.set_fragment_bytes(
-            0,
-            mem::size_of::<shader::Uniforms>() as u64,
-            [uniforms].as_ptr() as *const _,
-        );
+        let _instance_buffer = self.bind_instances(std::slice::from_ref(&instance));
 
         let (_, texture) = self
             .resources
@@ -461,8 +469,6 @@ impl<'a> Frame<'a> {
 
         self.command_encoder
             .set_render_pipeline_state(&self.resources.draw_images_pipeline_state);
-        self.command_encoder
-            .set_vertex_buffer(0, Some(self.resources.quad_vertices.as_ref()), 0);
 
         for image in &layer.images {
             self.render_image_or_icon(Some(image), None);
@@ -482,8 +488,6 @@ impl<'a> Frame<'a> {
 
         self.command_encoder
             .set_render_pipeline_state(&self.resources.draw_rects_pipeline_state);
-        self.command_encoder
-            .set_vertex_buffer(0, Some(self.resources.quad_vertices.as_ref()), 0);
 
         let mut per_rect_uniforms = Vec::with_capacity(layer.rects.len());
         for rect in &layer.rects {
@@ -581,19 +585,7 @@ impl<'a> Frame<'a> {
                 gap_lengths.into(),
             ));
         }
-        self.bind_rect_instances(&per_rect_uniforms);
-
-        let uniforms = shader::Uniforms::new(self.ctx.drawable_size.into());
-        self.command_encoder.set_vertex_bytes(
-            2,
-            mem::size_of::<shader::Uniforms>() as u64,
-            [uniforms].as_ptr() as *const _,
-        );
-        self.command_encoder.set_fragment_bytes(
-            0,
-            mem::size_of::<shader::Uniforms>() as u64,
-            [uniforms].as_ptr() as *const _,
-        );
+        let _instance_buffer = self.bind_instances(&per_rect_uniforms);
 
         self.command_encoder.draw_indexed_primitives_instanced(
             MTLPrimitiveType::Triangle,
@@ -605,20 +597,29 @@ impl<'a> Frame<'a> {
         );
     }
 
-    fn bind_rect_instances(&self, instances: &[shader::PerRectUniforms]) {
+    #[must_use = "retain the allocated buffer through draw encoding"]
+    fn bind_instances<T>(&self, instances: &[T]) -> Option<metal::Buffer> {
         let byte_len = mem::size_of_val(instances);
         // Metal can copy small single-use constant data without a dedicated buffer.
-        if byte_len < 4 * 1024 {
-            self.command_encoder
-                .set_vertex_bytes(1, byte_len as u64, instances.as_ptr().cast());
+        if byte_len < INLINE_VERTEX_DATA_LIMIT {
+            self.command_encoder.set_vertex_bytes(
+                INSTANCE_UNIFORMS_SLOT,
+                byte_len as u64,
+                instances.as_ptr().cast(),
+            );
+            None
         } else {
             let buffer = new_metal_buffer(
                 self.ctx.device,
                 instances,
                 MTLResourceOptions::StorageModeManaged,
             );
-            self.command_encoder
-                .set_vertex_buffer(1, Some(buffer.as_ref()), 0);
+            self.command_encoder.set_vertex_buffer(
+                INSTANCE_UNIFORMS_SLOT,
+                Some(buffer.as_ref()),
+                0,
+            );
+            Some(buffer)
         }
     }
 
@@ -630,8 +631,6 @@ impl<'a> Frame<'a> {
 
         self.command_encoder
             .set_render_pipeline_state(&self.resources.draw_glyphs_pipeline_state);
-        self.command_encoder
-            .set_vertex_buffer(0, Some(self.resources.quad_vertices.as_ref()), 0);
 
         let scale_factor = self.scene.scale_factor();
 
@@ -711,21 +710,7 @@ impl<'a> Frame<'a> {
         }
 
         for (texture_id, per_glyph_uniforms) in texture_to_glyph {
-            let per_glyph_uniforms_buffer = new_metal_buffer(
-                self.ctx.device,
-                &per_glyph_uniforms,
-                MTLResourceOptions::StorageModeManaged,
-            );
-
-            self.command_encoder
-                .set_vertex_buffer(1, Some(per_glyph_uniforms_buffer.as_ref()), 0);
-
-            let uniforms = shader::Uniforms::new(self.ctx.drawable_size.into());
-            self.command_encoder.set_vertex_bytes(
-                2,
-                mem::size_of::<shader::Uniforms>() as u64,
-                [uniforms].as_ptr() as *const _,
-            );
+            let _instance_buffer = self.bind_instances(&per_glyph_uniforms);
 
             let texture = self
                 .resources
@@ -916,7 +901,6 @@ mod shader {
                 fade_start,
                 fade_end,
                 is_emoji: is_emoji as i32,
-                __bindgen_padding_0: Default::default(),
             }
         }
     }

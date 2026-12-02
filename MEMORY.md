@@ -38,6 +38,8 @@ Updated 2026-11-17. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
   still submitted Metal frames after invalidations. The 2.0.2 candidate
   skips presentation for equivalent render scenes and uses native section
   headings and dividers for the collaboration and communication settings.
+  It also adapts Warp PR 12087's per-pass Metal bindings, inline glyph
+  batches, and packed shader instance layouts for active rendering.
 
 - Warpai 1.9.0 published 2026-11-17 from immutable tag source f2542163.
   Companion 6.1.0 confirmed by owner; protocol majors unchanged. All 19 release
