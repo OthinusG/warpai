@@ -3971,7 +3971,7 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
                 let root = app.read(|ctx| warp_agent_bus::project_root(
                     crate::workspace::ActiveSession::as_ref(ctx).path_if_local(window).unwrap()
                 ).unwrap());
-                register_capture_participant(MEMORY_AGENT, "Memory Agent", &root, None).unwrap();
+                register_capture_participant(MEMORY_AGENT, "memory-agent", &root, None).unwrap();
                 let panel = app.views_of_type::<CollaborationPanel>(window).unwrap()[0].clone();
                 let project = panel.read(app, |panel, _| {
                     assert!(panel.connected && !panel.preview && panel.memory.is_none());
