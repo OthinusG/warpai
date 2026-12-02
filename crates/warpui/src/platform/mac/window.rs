@@ -1202,6 +1202,7 @@ impl WindowExt for &dyn platform::Window {
 
     #[cfg(debug_assertions)]
     fn assert_on_demand_display(&self) {
+        use platform::WindowContext as _;
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let window = &native_window(*self).expect("A real display is required").0;
