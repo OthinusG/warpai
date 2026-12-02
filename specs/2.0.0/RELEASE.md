@@ -29,3 +29,11 @@ The owner selected 2.0.1 for the corrected release. Keep the original
 `main`, create immutable `v2.0.1`, and use the existing packaging handoffs.
 The 2.0.1 notes cover Ember memory and macOS rendering together because
 the initial release was canceled. Companion remains 6.2.0.
+
+## 2.0.2
+
+The owner stopped the 2.0.1 draft after the macOS and Companion packages
+were built. Preserve both earlier tags and the 2.0.1 draft. Release the
+verified follow-up as 2.0.2. Keep the three collaboration and settings
+layout fixes in the implementation and acceptance records. The public
+release notes carry the previously unreleased product changes.

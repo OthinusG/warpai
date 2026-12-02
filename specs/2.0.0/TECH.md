@@ -107,6 +107,19 @@
   device-addressed glyph stream retain their buffer-backed path.
 - Native acceptance must replay unsolicited layer display callbacks after a
   successful draw and confirm they cause zero additional submissions. Verify
-  a new invalidation and explicit capture each still submit a frame, and run
+  changed render content and explicit capture each still submit a frame, and run
   the native interaction and resize capture suite. Use comparable visible
   idle samples to assess CPU/GPU changes on the reported hardware.
+- When a real invalidation rebuilds an identical render scene, keep the last
+  drawable. Compare ordered clip bounds, drawing primitives, image identity,
+  and rendering configuration. Resize, backing changes, newly visible
+  windows, and captures can force presentation independently of the scene.
+
+## Collaboration and settings layout
+
+- Render Memory and Agents with the same section heading and icon alignment
+  in the collaboration overview. Place the Open memory button below the
+  Memory heading, and indent participating agent rows under Agents.
+- Group Agent communication, Memory backup, SSH Remote, WSL communication,
+  and Data usage using the native settings headings and separators.
+- Verify the existing native memory entry click and settings captures.

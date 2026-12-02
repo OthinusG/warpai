@@ -2552,22 +2552,6 @@ impl FeaturesPageView {
         communication: &ViewHandle<super::agent_communication::CommunicationSettingsView>) -> PageType<Self> {
         let mut general_widgets: Vec<Box<dyn SettingsWidget<View = Self>>> =
             vec![Box::new(DefaultSessionModeWidget::default())];
-        #[cfg(all(
-            feature = "local_tty",
-            not(feature = "remote_tty"),
-            not(target_family = "wasm")
-        ))]
-        general_widgets.push(Box::new(super::agent_communication::CommunicationWidget(
-            #[cfg(windows)]
-            communication.clone(),
-            #[cfg(not(windows))]
-            ctx.add_typed_action_view(super::agent_communication::CommunicationSettingsView::new),
-        )));
-        #[cfg(all(feature = "local_tty", not(feature = "remote_tty"), not(target_family = "wasm")))]
-        general_widgets.push(Box::new(super::agent_usage::UsageWidget(
-            ctx.add_typed_action_view(super::agent_usage::UsageSettingsView::new),
-        )));
-
         let native_preference_settings = NativePreferenceSettings::as_ref(ctx);
         if native_preference_settings
             .user_native_redirect_preference
@@ -2910,8 +2894,20 @@ impl FeaturesPageView {
             }
         }
 
-        let categories = vec![
-            Category::new(warpui::localization::text("General"), general_widgets),
+        let mut categories = vec![Category::new(warpui::localization::text("General"), general_widgets)];
+        #[cfg(all(feature = "local_tty", not(feature = "remote_tty"), not(target_family = "wasm")))]
+        categories.extend([
+            Category::new("", vec![Box::new(super::agent_communication::CommunicationWidget(
+                #[cfg(windows)]
+                communication.clone(),
+                #[cfg(not(windows))]
+                ctx.add_typed_action_view(super::agent_communication::CommunicationSettingsView::new),
+            ))]),
+            Category::new("", vec![Box::new(super::agent_usage::UsageWidget(
+                ctx.add_typed_action_view(super::agent_usage::UsageSettingsView::new),
+            ))]),
+        ]);
+        categories.extend([
             Category::new(warpui::localization::text("Session"), session_widgets),
             Category::new(warpui::localization::text("Keys"), keys_widgets),
             Category::new(warpui::localization::text("Text Editing"), text_editing_widgets),
@@ -2923,7 +2919,7 @@ impl FeaturesPageView {
                 vec![Box::new(WorkflowsInCommandSearch::default())],
             ),
             Category::new(warpui::localization::text("System"), system_widgets),
-        ];
+        ]);
 
         PageType::new_categorized(categories, None)
     }

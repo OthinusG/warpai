@@ -45,8 +45,11 @@ use warpui::{
 const GAP_TIGHT: f32 = 8.;
 const GAP_ROW: f32 = 8.;
 const GAP_SECTION: f32 = 8.;
+const SECTION_ICON_WIDTH: f32 = 16.;
 #[cfg(debug_assertions)]
 const MEMORY_ENTRY_POSITION: &str = "collaboration-memory-entry";
+#[cfg(debug_assertions)]
+const AGENTS_SECTION_POSITION: &str = "collaboration-agents-section";
 
 fn task_state_label(state: &str, archived: bool, language: warpui::localization::Language) -> String {
     let state = warpui::localization::text_in(language, state);
@@ -76,6 +79,7 @@ fn heading_icon(text: &str, language: warpui::localization::Language) -> Option<
         text == *source || text == warpui::localization::text_in(language, source));
     match () {
         _ if matches(&["Agents", "Coordinator", "Agents Collaboration Mode"]) => Some(Icon::Users),
+        _ if matches(&["Memory"]) => Some(Icon::BookOpen),
         _ if matches(&["Worktrees", "Worktree collaboration"]) => Some(Icon::GitBranch),
         _ if matches(&["History"]) => Some(Icon::History),
         _ if matches(&["Message", "Messages", "Conversation"]) => Some(Icon::MessageText),
@@ -101,7 +105,7 @@ fn heading(appearance: &Appearance, text: impl Into<Cow<'static, str>>) -> Box<d
         .finish();
     if let Some(icon) = icon {
         Flex::row().with_spacing(GAP_ROW)
-            .with_child(warpui::elements::ConstrainedBox::new(icon.to_warpui_icon(appearance.theme().foreground()).finish()).with_width(16.).with_height(16.).finish())
+            .with_child(warpui::elements::ConstrainedBox::new(icon.to_warpui_icon(appearance.theme().foreground()).finish()).with_width(SECTION_ICON_WIDTH).with_height(SECTION_ICON_WIDTH).finish())
             .with_child(Shrinkable::new(1., label).finish()).finish()
     } else { label }
 }
@@ -2147,11 +2151,18 @@ impl View for CollaborationPanel {
                         .unwrap_or(crate::ui_components::icons::Icon::Terminal);
                     let record = agent.map(|agent| self.copyable_agent_name(&agent.agent, row.clone(), app))
                         .unwrap_or(record);
-                    Flex::row().with_spacing(GAP_ROW).with_child(warpui::elements::ConstrainedBox::new(icon.to_warpui_icon(theme.foreground()).finish()).with_width(16.).with_height(16.).finish())
-                        .with_child(Shrinkable::new(1., record).finish()).finish()
+                    Container::new(
+                        Flex::row().with_spacing(GAP_ROW).with_child(warpui::elements::ConstrainedBox::new(icon.to_warpui_icon(theme.foreground()).finish()).with_width(SECTION_ICON_WIDTH).with_height(SECTION_ICON_WIDTH).finish())
+                            .with_child(Shrinkable::new(1., record).finish()).finish(),
+                    ).with_padding_left(SECTION_ICON_WIDTH + GAP_ROW).finish()
                 } else { record });
             }
-            self::section(appearance, column.finish())
+            let rendered = self::section(appearance, column.finish());
+            #[cfg(debug_assertions)]
+            if section.title == "Agents" {
+                return warpui::elements::SavePosition::new(rendered, AGENTS_SECTION_POSITION).finish();
+            }
+            rendered
         };
         if self.worktree_mode && !self.preview
             && self.form.as_ref().is_none_or(|form| form.kind == controls::Kind::SelectCoordinator)
@@ -2540,8 +2551,8 @@ impl View for CollaborationPanel {
                     }
                     if self.form.is_none() {
                         let button = builder
-                            .button(ButtonVariant::Text, self.memory_button.clone())
-                            .with_custom_label(heading(appearance, warpui::localization::text("Memory")));
+                            .button(ButtonVariant::Secondary, self.memory_button.clone())
+                            .with_text_label(warpui::localization::text("Open memory").into());
                         let button = if self.connected { button } else { button.disabled() };
                         let entry = button.build().on_click(|ctx, _, _| {
                             ctx.dispatch_typed_action(Action::Memory(memory::MemoryAction::Open))
@@ -2550,7 +2561,15 @@ impl View for CollaborationPanel {
                         let entry = warpui::elements::SavePosition::new(entry, MEMORY_ENTRY_POSITION).finish();
                         body.add_child(section(
                             appearance,
-                            Flex::row().with_child(entry).finish(),
+                            Flex::column()
+                                .with_spacing(GAP_TIGHT)
+                                .with_child(heading(appearance, warpui::localization::text("Memory")))
+                                .with_child(
+                                    Container::new(Flex::row().with_child(entry).finish())
+                                        .with_padding_left(SECTION_ICON_WIDTH + GAP_ROW)
+                                        .finish(),
+                                )
+                                .finish(),
                         ));
                     }
                 }
@@ -3945,9 +3964,14 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
         use warp_agent_bus::{memory_library::MemoryScope, Operation};
 
         const BODY: &str = "Preserve the selected project and terminal draft when returning from memory details.";
+        const MEMORY_AGENT: &str = "capture-memory-agent";
         filenames.push("live-memory-entry.png".into());
         driver = driver.with_step(TestStep::new("seed native memory notes")
             .with_action(|app, window, _| {
+                let root = app.read(|ctx| warp_agent_bus::project_root(
+                    crate::workspace::ActiveSession::as_ref(ctx).path_if_local(window).unwrap()
+                ).unwrap());
+                register_capture_participant(MEMORY_AGENT, "Memory Agent", &root, None).unwrap();
                 let panel = app.views_of_type::<CollaborationPanel>(window).unwrap()[0].clone();
                 let project = panel.read(app, |panel, _| {
                     assert!(panel.connected && !panel.preview && panel.memory.is_none());
@@ -3967,9 +3991,17 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
                         body: BODY.into(),
                     }).unwrap();
                 }
+            }).add_named_assertion("the memory overview has an Agent row", |app, window| {
+                let panel = app.views_of_type::<CollaborationPanel>(window).unwrap()[0].clone();
+                warpui::async_assert!(panel.read(app, |panel, _| panel.snapshot.as_ref().is_some_and(
+                    |snapshot| snapshot.agents.iter().any(|agent| agent.online && agent.agent.terminal == MEMORY_AGENT)
+                )))
+            }))
+            .with_step(TestStep::new("show Memory and Agents at the same level").with_action(|app, window, _| {
+                let panel = app.views_of_type::<CollaborationPanel>(window).unwrap()[0].clone();
                 panel.update(app, |panel, ctx| {
                     panel.scroll.scroll_to_position(warpui::elements::ScrollTarget {
-                        position_id: MEMORY_ENTRY_POSITION.into(),
+                        position_id: AGENTS_SECTION_POSITION.into(),
                         mode: warpui::elements::ScrollToPositionMode::FullyIntoView,
                     });
                     ctx.notify();
@@ -4009,6 +4041,7 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
             .with_action(|app, window, _| {
                 let panel = app.views_of_type::<CollaborationPanel>(window).unwrap()[0].clone();
                 app.dispatch_typed_action(window, &[panel.id()], &Action::Memory(MemoryAction::Close));
+                super::BROKER.get().unwrap().end(MEMORY_AGENT);
                 panel.update(app, |panel, ctx| {
                     panel.scroll.scroll_to(0.0.into_pixels());
                     ctx.notify();
@@ -4016,7 +4049,9 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
             }).add_named_assertion("the collaboration task list is restored", |app, window| {
                 let panel = app.views_of_type::<CollaborationPanel>(window).unwrap()[0].clone();
                 warpui::async_assert!(panel.read(app, |panel, _| panel.memory.is_none()
-                    && panel.snapshot.as_ref().is_some_and(|snapshot| snapshot.tasks.len() == 1))
+                    && panel.snapshot.as_ref().is_some_and(|snapshot|
+                        snapshot.tasks.len() == 1
+                            && snapshot.agents.iter().all(|agent| !agent.online || agent.agent.terminal != MEMORY_AGENT)))
                     && checkpoint_draft(app, window) == "unsent collaboration draft")
             }));
     }
@@ -7311,6 +7346,7 @@ mod tests {
         use warpui::localization::{text_in, Language};
         for language in Language::ALL {
             assert!(matches!(super::heading_icon(text_in(language, "Agents"), language), Some(Icon::Users)));
+            assert!(matches!(super::heading_icon(text_in(language, "Memory"), language), Some(Icon::BookOpen)));
             assert!(matches!(super::heading_icon(text_in(language, "Project"), language), Some(Icon::Folder)));
             assert!(matches!(super::heading_icon(text_in(language, "History"), language), Some(Icon::History)));
             assert!(super::heading_icon("User-defined heading", language).is_none());

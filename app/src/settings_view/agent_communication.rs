@@ -6,7 +6,7 @@ use crate::{
         features_page::FeaturesPageView,
         settings_page::{
             render_body_item, render_body_item_label_with_icon, build_toggle_element,
-            render_sub_header, LocalOnlyIconState, SettingsWidget, ToggleState,
+            render_separator, render_sub_header, LocalOnlyIconState, SettingsWidget, ToggleState,
         },
     },
     ui_components::blended_colors,
@@ -392,8 +392,9 @@ impl View for CommunicationSettingsView {
             .check(model.preferences.enabled);
         let switch = if model.busy { switch.disable() } else { switch };
         let mut body = Flex::column();
+        body.add_child(render_sub_header(appearance, text("Agent communication"), None));
         body.add_child(render_body_item::<Action>(
-            warpui::localization::text("Agent communication").into(),
+            text("Enable agent communication").into(),
             None,
             LocalOnlyIconState::Hidden,
             if model.busy {
@@ -514,12 +515,15 @@ impl View for CommunicationSettingsView {
                 .finish(),
             );
         }
+        body.add_child(render_separator(appearance));
         body.add_child(self.render_memory_backup(appearance));
+        body.add_child(render_separator(appearance));
+        body.add_child(render_sub_header(appearance, text("SSH Remote"), None));
         let ssh = &model.ssh;
         let switch = builder.switch(self.ssh_switch.clone()).check(ssh.preferences.enabled);
         let switch = if ssh.busy { switch.disable() } else { switch };
         body.add_child(render_body_item::<Action>(
-            warpui::localization::text("SSH Remote").into(), None, LocalOnlyIconState::Hidden,
+            text("Enable SSH Remote").into(), None, LocalOnlyIconState::Hidden,
             if ssh.busy { ToggleState::Disabled } else { ToggleState::Enabled }, appearance,
             switch.build().on_click(|ctx, _, _| ctx.dispatch_typed_action(Action::SshEnable)).finish(),
             Some(warpui::localization::text("Enable remote files, Review and Agent communication for logged-in SSH accounts.").into()),
@@ -569,10 +573,12 @@ impl View for CommunicationSettingsView {
         }
         #[cfg(windows)]
         {
+            body.add_child(render_separator(appearance));
+            body.add_child(render_sub_header(appearance, text("WSL communication"), None));
             let wsl_switch = builder.switch(self.wsl_switch.clone()).check(model.wsl.preferences.enabled);
             let wsl_switch = if model.wsl.busy { wsl_switch.disable() } else { wsl_switch };
             body.add_child(render_body_item::<Action>(
-                warpui::localization::text("WSL communication").into(), None, LocalOnlyIconState::Hidden, ToggleState::Enabled, appearance,
+                text("Enable WSL communication").into(), None, LocalOnlyIconState::Hidden, ToggleState::Enabled, appearance,
                 wsl_switch.build().on_click(|ctx, _, _| ctx.dispatch_typed_action(Action::WslEnable)).finish(),
                 Some(warpui::localization::text("Log into WSL in a Warpai terminal before configuring communication.").into()),
             ));

@@ -74,7 +74,7 @@ pub struct GlyphKey {
     pub font_size: OrderedFloat<f32>,
 }
 
-#[derive(Debug, Copy, Clone)]
+#[derive(Debug, Copy, Clone, PartialEq)]
 pub enum GlyphFade {
     /// A horizontal fade from alpha 1 to 0 with start and end positions in screen coordinates
     /// start - where the fade is transparent
@@ -88,7 +88,7 @@ impl GlyphFade {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Glyph {
     pub glyph_key: GlyphKey,
     pub position: Vector2F,
@@ -96,7 +96,7 @@ pub struct Glyph {
     pub color: ColorU,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Rect {
     pub bounds: RectF,
     pub drop_shadow: Option<DropShadow>,
@@ -128,7 +128,7 @@ const DEFAULT_DROP_SHADOW_OFFSET_Y: f32 = 10.;
 const DEFAULT_DROP_SHADOW_BLUR_RADIUS: f32 = 10.;
 const DEFAULT_DROP_SHADOW_SPREAD_RADIUS: f32 = 30.;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct DropShadow {
     pub color: ColorU,
 
@@ -384,6 +384,28 @@ impl ZIndex {
 }
 
 impl Scene {
+    /// Compares the data read by the renderer. Event hit maps have their own lifecycle.
+    pub fn has_same_render_content(&self, other: &Self) -> bool {
+        self.scale_factor == other.scale_factor
+            && self.rendering_config == other.rendering_config
+            && self.layer_count() == other.layer_count()
+            && self.layers().zip(other.layers()).all(|(left, right)| {
+                left.clip_bounds == right.clip_bounds
+                    && left.rects == right.rects
+                    && left.glyphs == right.glyphs
+                    && left.images.iter().map(|image| {
+                        (image.bounds, Arc::as_ptr(&image.asset), image.opacity, image.corner_radius)
+                    }).eq(right.images.iter().map(|image| {
+                        (image.bounds, Arc::as_ptr(&image.asset), image.opacity, image.corner_radius)
+                    }))
+                    && left.icons.iter().map(|icon| {
+                        (icon.bounds, Arc::as_ptr(&icon.asset), icon.opacity, icon.color)
+                    }).eq(right.icons.iter().map(|icon| {
+                        (icon.bounds, Arc::as_ptr(&icon.asset), icon.opacity, icon.color)
+                    }))
+            })
+    }
+
     pub fn new(scale_factor: f32, rendering_config: rendering::Config) -> Self {
         Self {
             scale_factor,
@@ -675,7 +697,6 @@ impl Scene {
     }
 
     /// Get the total number of layers
-    #[cfg(test)]
     pub fn layer_count(&self) -> usize {
         self.layers.len() + self.overlay_layers.len()
     }

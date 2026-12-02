@@ -152,6 +152,7 @@ static void activate_app_and_focus_window(NSWindow *window) {
     void *windowState;
 
     BOOL forceTermination;
+    BOOL wasVisible;
 }
 
 - (void)windowDidMove:(NSNotification *)notification {
@@ -163,9 +164,11 @@ static void activate_app_and_focus_window(NSWindow *window) {
 
 - (void)windowDidChangeOcclusionState:(NSNotification *)notification {
     NSWindow *window = notification.object;
-    if (windowState && (window.occlusionState & NSWindowOcclusionStateVisible)) {
+    BOOL visible = (window.occlusionState & NSWindowOcclusionStateVisible) != 0;
+    if (windowState && visible && !wasVisible) {
         warp_window_became_visible(self);
     }
+    wasVisible = visible;
 }
 
 - (void)windowWillStartLiveResize:(NSNotification *)notification {

@@ -484,7 +484,9 @@ pub struct WindowState {
     window_id: WindowId,
     callbacks: WindowCallbacks,
     next_scene: RefCell<Option<Rc<Scene>>>,
+    last_presented_scene: RefCell<Option<Rc<Scene>>>,
     redraw_pending: Cell<bool>,
+    force_present: Cell<bool>,
     device: Option<Device>,
     renderer_manager: Option<Rc<RefCell<RendererManager>>>,
     synthetic_drag_counter: Cell<usize>,
@@ -598,7 +600,9 @@ impl Window {
                 window_id,
                 callbacks,
                 next_scene: Default::default(),
+                last_presented_scene: Default::default(),
                 redraw_pending: Cell::new(true),
+                force_present: Cell::new(true),
                 renderer_manager: Some(renderer_manager),
                 device,
                 synthetic_drag_counter: Cell::new(0),
@@ -1060,6 +1064,7 @@ impl WindowState {
     /// Attempts to resize the renderer with the new physical size of the window. Noops if there is
     /// no device or the renderer manager is unset.
     fn resize_renderer(&self) {
+        self.force_present.set(true);
         if let Some((renderer_manager, device)) = self.renderer_manager.as_ref().zip(self.device())
         {
             let mut renderer_manager = renderer_manager.borrow_mut();
@@ -1207,6 +1212,7 @@ impl WindowExt for &dyn platform::Window {
 
         let window = &native_window(*self).expect("A real display is required").0;
         let view = unsafe { &*window.native_view() };
+        window.force_present.set(true);
         window.request_redraw();
         assert!(render_pending_layer(view), "A redraw request must reach Metal");
         for _ in 0..8 {
@@ -1218,6 +1224,9 @@ impl WindowExt for &dyn platform::Window {
             assert!(!render_pending_layer(view), "A passive AppKit callback submitted a frame");
         }
 
+        window.request_redraw();
+        assert!(!render_pending_layer(view), "An unchanged invalidation submitted a frame");
+
         let captured = Arc::new(AtomicBool::new(false));
         let did_capture = captured.clone();
         window.request_frame_capture(Box::new(move |_| did_capture.store(true, Ordering::Relaxed)));
@@ -1225,8 +1234,13 @@ impl WindowExt for &dyn platform::Window {
         assert!(captured.load(Ordering::Relaxed), "The requested frame was not captured");
         assert!(!render_pending_layer(view), "The capture must consume its render request");
 
+        let mut changed = window.last_presented_scene.borrow().as_deref().unwrap().clone();
+        changed.draw_rect_without_hit_recording(RectF::new(vec2f(2., 28.), vec2f(4., 4.)))
+            .background = pathfinder_color::ColorU::new(255, 0, 0, 255).into();
+        window.render_scene(Rc::new(changed));
+        assert!(render_pending_layer(view), "Changed render content must reach Metal");
         window.request_redraw();
-        assert!(render_pending_layer(view), "Input invalidation must wake a clean scene");
+        assert!(render_pending_layer(view), "The next valid scene must still render");
     }
 }
 
@@ -1363,6 +1377,7 @@ extern "C-unwind" fn warp_update_layer(this: &Object) {
 #[no_mangle]
 extern "C-unwind" fn warp_window_became_visible(delegate: &Object) {
     let window = unsafe { get_window_state(delegate) };
+    window.force_present.set(true);
     window.schedule_display();
 }
 
@@ -1378,6 +1393,7 @@ fn render_pending_layer(this: &Object) -> bool {
     }
 
     window.redraw_pending.set(false);
+    let force_present = window.force_present.replace(false);
     let cached_scene = window.next_scene.borrow().clone();
     let scene = cached_scene.unwrap_or_else(|| {
         let scene = app::callback_dispatcher()
@@ -1389,6 +1405,16 @@ fn render_pending_layer(this: &Object) -> bool {
         }
         scene
     });
+    {
+        let mut last_presented = window.last_presented_scene.borrow_mut();
+        let unchanged = last_presented
+            .as_ref()
+            .is_some_and(|last| Rc::ptr_eq(last, &scene) || last.has_same_render_content(&scene));
+        *last_presented = Some(scene.clone());
+        if unchanged && !force_present && window.capture_callback.borrow().is_none() {
+            return false;
+        }
+    }
 
     let device = window
         .device()
