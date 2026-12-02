@@ -10,9 +10,9 @@ Updated 2026-11-17. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
 - Rust builds/native acceptance: GitHub with caches. Local syntax/scripts only; no personal install/config changes.
 - Owner's CI monitoring preference: remain in the active working turn, poll every
   30 minutes, and merge only after required checks pass; do not detach a monitor.
-- Capture baseline: `fixtures * 8 + 251` PNGs/language, including the third-page
-  follow-up navigation frame and prior icon/reconcile/follow-up captures;
-  update both workflows. macOS 14 GB runner: incremental off, clean warpai before relink.
+- Capture baseline: `fixtures * 8 + 255` PNGs/language, including four Memory
+  navigation frames. Keep the macOS and Windows counts aligned.
+  macOS 14 GB runner: incremental off, clean warpai before relink.
 - Windows fixtures must retain the real disposable KnownFolder profile; spoofing USERPROFILE can make LocalAppData unavailable.
 - Peer wake cancellation fixtures end on captured paste; scheduling all agents
   first can exhaust Claude's Enter delay. Receipts: specs/agent-communication-v2/CI-2026-10-21.md.
@@ -66,6 +66,8 @@ Updated 2026-11-17. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
   Companion scope. Fixed startup note deletion requires the native operator.
   UI names are Short-term memory (project) and Long-term memory (global).
   Both persist; MCP scope names remain `project` and `global`.
+  Memory opens from the collaboration overview. Back from Details preserves
+  the active scope, list page, and scroll position.
 
 - Task handoff contract: specs/agent-communication-v2/HANDOFF.md; immutable pins grant no execution or source-task access.
   1.9.0 plan: specs/1.9.0/TODO.md; process-mapping audit: specs/1.9.0/PROCESS-REVIEW.md.

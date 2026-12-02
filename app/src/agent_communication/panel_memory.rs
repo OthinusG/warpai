@@ -17,9 +17,9 @@ use warp_agent_bus::{
 };
 use warpui::{
     elements::{
-        ChildView, ClippedScrollStateHandle, ClippedScrollable, Container, DispatchEventResult,
-        Element, EventHandler, Expanded, Fill, Flex, MouseStateHandle, Padding, ParentElement,
-        ScrollbarWidth,
+        ChildView, ClippedScrollStateHandle, ClippedScrollable, Container, CrossAxisAlignment,
+        DispatchEventResult, Element, EventHandler, Expanded, Fill, Flex, MouseStateHandle,
+        Padding, ParentElement, ScrollbarWidth,
     },
     localization::{format_text, text},
     ui_components::{button::ButtonVariant, components::UiComponent},
@@ -30,6 +30,7 @@ use warpui::{
 pub(crate) enum MemoryAction {
     Open,
     Close,
+    BackToList,
     Scope(MemoryScope),
     Refresh,
     Next,
@@ -53,6 +54,7 @@ pub(super) struct MemoryPanel {
     request: Option<Uuid>,
     error: Option<&'static str>,
     scroll: ClippedScrollStateHandle,
+    detail_scroll: ClippedScrollStateHandle,
     buttons: [MouseStateHandle; 6],
     rows: Vec<[MouseStateHandle; 2]>,
 }
@@ -74,6 +76,7 @@ impl MemoryPanel {
             request: None,
             error: None,
             scroll: Default::default(),
+            detail_scroll: Default::default(),
             buttons: Default::default(),
             rows: Vec::new(),
         }
@@ -89,12 +92,41 @@ impl MemoryPanel {
             cursor,
         }
     }
+
+    #[cfg(debug_assertions)]
+    pub(super) fn matches_capture(
+        &self,
+        scope: MemoryScope,
+        keys: &[&str],
+        selected_body: Option<&str>,
+    ) -> bool {
+        self.scope == scope
+            && self.request.is_none()
+            && self.error.is_none()
+            && self.page.as_ref().is_some_and(|page| {
+                page.entries
+                    .iter()
+                    .map(|item| item.key.as_str())
+                    .eq(keys.iter().copied())
+            })
+            && self.detail.as_ref().map(|(_, body)| body.as_str()) == selected_body
+    }
 }
 
 impl CollaborationPanel {
     pub(super) fn handle_memory(&mut self, action: &MemoryAction, ctx: &mut ViewContext<Self>) {
-        if matches!(action, MemoryAction::Close) {
-            self.memory = None;
+        match action {
+            MemoryAction::Close => {
+                self.memory = None;
+            }
+            MemoryAction::BackToList => {
+                if let Some(memory) = &mut self.memory {
+                    memory.detail = None;
+                }
+            }
+            _ => {}
+        }
+        if matches!(action, MemoryAction::Close | MemoryAction::BackToList) {
             ctx.focus_self();
             ctx.notify();
             return;
@@ -118,6 +150,7 @@ impl CollaborationPanel {
                 return;
             }
             self.memory = Some(MemoryPanel::new());
+            ctx.focus_self();
         }
         let Some(memory) = self
             .memory
@@ -263,7 +296,7 @@ impl CollaborationPanel {
                 }
                 None => return,
             },
-            MemoryAction::Close => unreachable!(),
+            MemoryAction::Close | MemoryAction::BackToList => unreachable!(),
         };
         let read = match action {
             MemoryAction::Read(index) => Some(*index),
@@ -331,6 +364,8 @@ impl CollaborationPanel {
                     });
                     if let Some(body) = body {
                         memory.detail = Some((index, body));
+                        memory.detail_scroll = Default::default();
+                        ctx.focus_self();
                     } else {
                         memory.error = Some("Could not open memory. Refresh the list and retry.");
                     }
@@ -382,6 +417,15 @@ impl CollaborationPanel {
         let busy = memory.request.is_some();
         let available = self.connected && !busy;
         let scope = text(scope_label(memory.scope));
+        let selected = memory
+            .detail
+            .as_ref()
+            .and_then(|(index, body)| memory.entry(*index).map(|item| (item, body)));
+        let back = if selected.is_some() {
+            MemoryAction::BackToList
+        } else {
+            MemoryAction::Close
+        };
         let button = |label: &str,
                       handle: &MouseStateHandle,
                       variant,
@@ -389,7 +433,7 @@ impl CollaborationPanel {
                       action: MemoryAction| {
             let button = builder
                 .button(variant, handle.clone())
-                .with_text_label(text(label).into());
+                .with_centered_text_label(text(label).into());
             let button = if enabled { button } else { button.disabled() };
             button
                 .build()
@@ -399,37 +443,49 @@ impl CollaborationPanel {
                 .finish()
         };
         let mut header = Flex::column().with_spacing(GAP_SECTION);
-        header.add_child(heading(appearance, text("Memory")));
-        let mut navigation = vec![button(
-            "Back",
-            &memory.buttons[0],
-            ButtonVariant::Secondary,
-            true,
-            MemoryAction::Close,
-        )];
-        for (index, scope) in [MemoryScope::Project, MemoryScope::Global]
-            .into_iter()
-            .enumerate()
-        {
-            navigation.push(button(
-                scope_label(scope),
-                &memory.buttons[index + 1],
-                if scope == memory.scope {
-                    ButtonVariant::Accent
-                } else {
-                    ButtonVariant::Secondary
-                },
-                available && memory.form.is_none(),
-                MemoryAction::Scope(scope),
-            ));
+        header.add_child(
+            Flex::row()
+                .with_child(button(
+                    "Back",
+                    &memory.buttons[0],
+                    ButtonVariant::Secondary,
+                    true,
+                    back.clone(),
+                ))
+                .finish(),
+        );
+        if selected.is_none() {
+            header.add_child(heading(appearance, text("Memory")));
+            let mut tabs = Flex::row().with_spacing(GAP_TIGHT);
+            for (index, scope) in [MemoryScope::Project, MemoryScope::Global]
+                .into_iter()
+                .enumerate()
+            {
+                let tab = button(
+                    scope_label(scope),
+                    &memory.buttons[index + 1],
+                    if scope == memory.scope {
+                        ButtonVariant::Accent
+                    } else {
+                        ButtonVariant::Secondary
+                    },
+                    available && memory.form.is_none(),
+                    MemoryAction::Scope(scope),
+                );
+                tabs.add_child(Expanded::new(1., tab).finish());
+            }
+            header.add_child(tabs.finish());
         }
-        header.add_child(button_row(navigation).unwrap());
-        let mut body = Flex::column().with_spacing(GAP_SECTION);
-        let description = match memory.scope {
-            MemoryScope::Project => "Visible in the selected project.",
-            MemoryScope::Global => "Shared across projects in this account on this host.",
-        };
-        body.add_child(note(appearance, text(description)));
+        let mut body = Flex::column()
+            .with_spacing(GAP_SECTION)
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+        if selected.is_none() {
+            let description = match memory.scope {
+                MemoryScope::Project => "Visible in the selected project.",
+                MemoryScope::Global => "Shared across projects in this account on this host.",
+            };
+            body.add_child(note(appearance, text(description)));
+        }
         if busy {
             body.add_child(note(appearance, text("Loading…")));
         } else if let Some(error) = memory.error {
@@ -437,7 +493,17 @@ impl CollaborationPanel {
         } else if !self.connected {
             body.add_child(note(appearance, text(&self.status).to_owned()));
         }
-        if let Some(form) = &memory.form {
+        if let Some((item, content)) = selected {
+            body.add_child(heading(appearance, item.title.clone()));
+            body.add_child(note(appearance, format!("{} · {}", item.key, scope)));
+            if let Some(task) = &item.source_task {
+                body.add_child(note(
+                    appearance,
+                    format_text("Source task: {task}", &[("task", task)]),
+                ));
+            }
+            body.add_child(detail(appearance, content.clone()));
+        } else if let Some(form) = &memory.form {
             let label = match form {
                 Form::New(fields) => {
                     body.add_child(heading(
@@ -538,25 +604,10 @@ impl CollaborationPanel {
                         MemoryTarget::Curated { .. } => text("Published note"),
                     };
                     row.add_child(note(appearance, format!("{} · {}", item.key, source)));
-                    if let Some(task) = &item.source_task {
-                        row.add_child(note(
-                            appearance,
-                            format_text("Source task: {task}", &[("task", task)]),
-                        ));
-                    }
-                    if let Some((_, content)) = memory
-                        .detail
-                        .as_ref()
-                        .filter(|(selected, _)| *selected == index)
-                    {
-                        row.add_child(detail(appearance, content.clone()));
-                    } else if !item.preview.is_empty() {
-                        row.add_child(note(appearance, item.preview.clone()));
-                    }
                     row.add_child(
                         button_row(vec![
                             button(
-                                "Open",
+                                "Details",
                                 &handles[0],
                                 ButtonVariant::Secondary,
                                 available,
@@ -575,18 +626,25 @@ impl CollaborationPanel {
                     body.add_child(section(appearance, row.finish()));
                 }
                 if page.cursor.is_some() {
-                    body.add_child(button(
-                        "Next page",
-                        &memory.buttons[5],
-                        ButtonVariant::Secondary,
-                        available,
-                        MemoryAction::Next,
-                    ));
+                    body.add_child(
+                        button_row(vec![button(
+                            "Next page",
+                            &memory.buttons[5],
+                            ButtonVariant::Secondary,
+                            available,
+                            MemoryAction::Next,
+                        )])
+                        .unwrap(),
+                    );
                 }
             }
         }
         let scroll = ClippedScrollable::vertical(
-            memory.scroll.clone(),
+            if selected.is_some() {
+                memory.detail_scroll.clone()
+            } else {
+                memory.scroll.clone()
+            },
             body.finish(),
             ScrollbarWidth::Auto,
             theme.nonactive_ui_detail().into(),
@@ -606,11 +664,11 @@ impl CollaborationPanel {
             .with_padding(Padding::uniform(GAP_SECTION))
             .finish(),
         )
-        .on_keydown(|ctx, _, key| {
+        .on_keydown(move |ctx, _, key| {
             if key.key != "escape" {
                 return DispatchEventResult::PropagateToParent;
             }
-            ctx.dispatch_typed_action(Action::Memory(MemoryAction::Close));
+            ctx.dispatch_typed_action(Action::Memory(back.clone()));
             DispatchEventResult::StopPropagation
         })
         .finish()

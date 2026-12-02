@@ -61,7 +61,15 @@
   or terminal changes. SSH and WSL must use the focused project and its
   Companion-owned account library. Keep read pages and text drafts bounded to the existing
   native panel context.
+- Keep the Memory entry in the live overview body with Tasks and Agents.
+  Reuse the native scope controls, exact-reference detail reads and section
+  divider. Render details in their own scroll area and preserve the list
+  scroll state when navigating back. A slow or failed read keeps the list
+  available and remains subject to the existing request and context checks.
 - Verify pagination past one page, matching keys in different sources and
   scopes, project/host isolation, invalid and duplicate inserts, stale deletion,
   pinned-note protection, and visibility in recall after mutation. Validate
   both the native action routing and capability-gated MCP discovery.
+- Native macOS and Windows capture checks the overview entry, both scope
+  lists, the detail page and the back transitions using disposable notes.
+  Validate desktop packaging with the existing artifact-only workflows.

@@ -29,12 +29,15 @@ with older brokers.
 
 ## Memory management
 
-The collaboration panel opens a secondary **Memory** page with **Short-term memory** and
-**Long-term memory** tabs for local, SSH, and WSL sessions. Short-term memory
+The collaboration overview offers **Memory** alongside Tasks and Agents. It
+opens a secondary page with its own Back row and side-by-side **Short-term
+memory** and **Long-term memory** tabs for local, SSH, and WSL sessions. Short-term memory
 shows notes and findings in the selected project. Long-term memory shows
 notes shared by projects in the selected
-account on the current host. Users can page through results, open an entry,
-add a note to the selected scope, and confirm deletion of the selected version.
+account on the current host. A horizontal rule separates each entry. **Details**
+opens the entry in a separate scrollable page. Back returns to the same scope,
+page, and scroll position. Users can also page through results, add a note to
+the selected scope, and confirm deletion of the selected version.
 Show the scope on the form and deletion confirmation. Both scopes persist
 until deleted or replaced by an import.
 

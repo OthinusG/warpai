@@ -2191,14 +2191,6 @@ impl View for CollaborationPanel {
                         );
                     }
                 } else {
-                    if self.form.is_none() {
-                        let button = builder.button(ButtonVariant::Secondary, self.memory_button.clone())
-                            .with_text_label(warpui::localization::text("Memory").into());
-                        let button = if self.connected { button } else { button.disabled() };
-                        navigation.add_child(button.build()
-                            .on_click(|ctx, _, _| ctx.dispatch_typed_action(Action::Memory(memory::MemoryAction::Open)))
-                            .finish());
-                    }
                     if let Some(page) = snapshot.followups.as_ref().filter(|_| self.query.followup_task.is_some()) {
                         body.add_child(heading(appearance, warpui::localization::text("Unresolved follow-ups")));
                         {
@@ -2543,6 +2535,20 @@ impl View for CollaborationPanel {
                     }
                     if let Some(buttons) = button_row(buttons) {
                         body.add_child(buttons);
+                    }
+                    if self.form.is_none() {
+                        let button = builder
+                            .button(ButtonVariant::Text, self.memory_button.clone())
+                            .with_custom_label(heading(appearance, warpui::localization::text("Memory")));
+                        let button = if self.connected { button } else { button.disabled() };
+                        body.add_child(section(
+                            appearance,
+                            Flex::row()
+                                .with_child(button.build().on_click(|ctx, _, _| {
+                                    ctx.dispatch_typed_action(Action::Memory(memory::MemoryAction::Open))
+                                }).finish())
+                                .finish(),
+                        ));
                     }
                 }
                 if !hide_navigation {
@@ -3921,6 +3927,69 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
                 )
             },
         ));
+    {
+        use memory::MemoryAction;
+        use warp_agent_bus::{memory_library::MemoryScope, Operation};
+
+        const BODY: &str = "Preserve the selected project and terminal draft when returning from memory details.";
+        filenames.push("live-memory-entry.png".into());
+        driver = driver.with_step(TestStep::new("seed native memory notes")
+            .with_action(|app, window, _| {
+                let panel = app.views_of_type::<CollaborationPanel>(window).unwrap()[0].clone();
+                let project = panel.read(app, |panel, _| {
+                    assert!(panel.connected && !panel.preview && panel.memory.is_none());
+                    panel.snapshot.as_ref().unwrap().project.clone()
+                });
+                let broker = super::BROKER.get().unwrap();
+                for (scope, key, title) in [
+                    (MemoryScope::Project, "capture-project-a", "Project navigation"),
+                    (MemoryScope::Project, "capture-project-b", "Terminal draft"),
+                    (MemoryScope::Global, "capture-global-a", "Shared conventions"),
+                    (MemoryScope::Global, "capture-global-b", "Test evidence"),
+                ] {
+                    broker.operator(&project, &Operation::MemoryAdd {
+                        scope,
+                        key: key.into(),
+                        title: title.into(),
+                        body: BODY.into(),
+                    }).unwrap();
+                }
+            }).with_take_screenshot("live-memory-entry.png"));
+        let project_keys = ["capture-project-a", "capture-project-b"];
+        let global_keys = ["capture-global-a", "capture-global-b"];
+        for (name, action, scope, keys, selected, screenshot) in [
+            ("open short-term memory", MemoryAction::Open, MemoryScope::Project, project_keys, None, Some("live-memory-short-term.png")),
+            ("switch to long-term memory", MemoryAction::Scope(MemoryScope::Global), MemoryScope::Global, global_keys, None, Some("live-memory-long-term.png")),
+            ("open memory details", MemoryAction::Read(1), MemoryScope::Global, global_keys, Some(BODY), Some("live-memory-details.png")),
+            ("return from details to the same memory list", MemoryAction::BackToList, MemoryScope::Global, global_keys, None, None),
+        ] {
+            let step = TestStep::new(name).with_action(move |app, window, _| {
+                let panel = app.views_of_type::<CollaborationPanel>(window).unwrap()[0].clone();
+                app.dispatch_typed_action(window, &[panel.id()], &Action::Memory(action.clone()));
+            }).add_named_assertion(name, move |app, window| {
+                let panel = app.views_of_type::<CollaborationPanel>(window).unwrap()[0].clone();
+                warpui::async_assert!(panel.read(app, |panel, _| panel.memory.as_ref().is_some_and(
+                    |memory| memory.matches_capture(scope, &keys, selected)
+                )) && checkpoint_draft(app, window) == "unsent collaboration draft")
+            });
+            driver = driver.with_step(if let Some(screenshot) = screenshot {
+                filenames.push(screenshot.into());
+                step.with_take_screenshot(screenshot)
+            } else {
+                step
+            });
+        }
+        driver = driver.with_step(TestStep::new("return from memory to collaboration")
+            .with_action(|app, window, _| {
+                let panel = app.views_of_type::<CollaborationPanel>(window).unwrap()[0].clone();
+                app.dispatch_typed_action(window, &[panel.id()], &Action::Memory(MemoryAction::Close));
+            }).add_named_assertion("the collaboration task list is restored", |app, window| {
+                let panel = app.views_of_type::<CollaborationPanel>(window).unwrap()[0].clone();
+                warpui::async_assert!(panel.read(app, |panel, _| panel.memory.is_none()
+                    && panel.snapshot.as_ref().is_some_and(|snapshot| snapshot.tasks.len() == 1))
+                    && checkpoint_draft(app, window) == "unsent collaboration draft")
+            }));
+    }
     driver = driver
         .with_step(TestStep::new("select native Send context resource").with_action(|app, window, _| {
             let panel = app.views_of_type::<CollaborationPanel>(window).unwrap()[0].clone();
