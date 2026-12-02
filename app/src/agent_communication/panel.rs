@@ -6129,7 +6129,10 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
                 })
                 .add_named_assertion("owned remote tree populated", |app, window| {
                     let panel = app.views_of_type::<LeftPanelView>(window).unwrap()[0].clone();
-                    warpui::async_assert!(panel.read(app, |panel, ctx| panel.active_file_tree_view(ctx).is_some_and(|tree| tree.as_ref(ctx).ssh_checkpoint_ready(ctx, window))))
+                    warpui::async_assert!(panel.read(app, |panel, ctx| panel.active_file_tree_view(ctx).is_some_and(|tree| {
+                        let tree = tree.as_ref(ctx);
+                        tree.ssh_checkpoint_ready(ctx, window) && tree.ssh_checkpoint_file_listed("example.rs")
+                    })))
                 })
                 .with_take_screenshot("live-ssh-file-explorer.png"),
         )
@@ -6252,6 +6255,14 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
             let remote_path = std::path::PathBuf::from(std::env::var_os("WARP_TEST_REMOTE_ROOT").unwrap()).join("example.rs");
             warpui::async_assert!(std::fs::read_to_string(remote_path).is_ok_and(|text| text.contains("// Native remote UI save")) && app.views_of_type::<crate::code::local_code_editor::LocalCodeEditorView>(window).is_some_and(|views| views.iter().any(|view| view.read(app, |view, app| view.file_path().is_some_and(|path| warp_files::FileModel::as_ref(app).is_ssh_file(path)) && !view.has_unsaved_changes(app)))))
         }).with_take_screenshot("live-ssh-code-saved.png"))
+        .with_step(TestStep::new("wait for remote Markdown in Explorer")
+            .add_named_assertion("remote Markdown is listed", |app, window| {
+                let panel = app.views_of_type::<LeftPanelView>(window).unwrap()[0].clone();
+                warpui::async_assert!(panel.read(app, |panel, ctx| panel.active_file_tree_view(ctx).is_some_and(|tree| {
+                    let tree = tree.as_ref(ctx);
+                    tree.ssh_checkpoint_ready(ctx, window) && tree.ssh_checkpoint_file_listed("preview.md")
+                })))
+            }))
         .with_step(
             TestStep::new("click remote Markdown in existing Explorer").with_action(
                 |app, window, _| {

@@ -353,6 +353,8 @@ impl FileTreeView {
         }
         self.is_active
             && current
+            && !self.ssh_in_flight
+            && self.ssh_error.is_none()
             && self.ssh_files.is_some()
             && self.displayed_directories.iter().all(|root| {
                 self.root_directories
@@ -384,7 +386,7 @@ impl FileTreeView {
 
     #[cfg(all(debug_assertions, feature = "local_fs"))]
     pub(crate) fn ssh_checkpoint_file_listed(&self, name: &str) -> bool {
-        self.root_directories.values().any(|directory| directory.is_remote()
+        self.displayed_root_directories().any(|(_, directory)| directory.is_remote()
             && directory.items.iter().any(|item| matches!(item,
                 FileTreeItem::File { metadata, .. } if metadata.path.as_str().ends_with(name))))
     }
@@ -392,8 +394,7 @@ impl FileTreeView {
     #[cfg(all(debug_assertions, feature = "local_fs"))]
     pub(crate) fn open_ssh_checkpoint(&mut self, name: &str, ctx: &mut ViewContext<Self>) {
         let id = self
-            .root_directories
-            .iter()
+            .displayed_root_directories()
             .find_map(|(root, directory)| {
                 if !directory.is_remote() {
                     return None;
