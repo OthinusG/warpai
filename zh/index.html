@@ -2,7 +2,7 @@
 layout: default
 lang: zh
 title: "Warpai: 专为 Agent 打造的原生终端"
-description: "专为多 Agent 打造的本地优先原生协同终端。支持 Git Worktree 隔离开发与 Project 全向协同双架构，提供 macOS、Windows 与 Linux 桌面端及 Linux/WSL 远程工作区。"
+description: "专为多 Agent 协作打造的本地优先原生终端。支持 Git Worktree 隔离开发与 Project 全向协同，Warpai 2.0 提供跨会话共享记忆。"
 ---
 
 <header class="hd-hero">
@@ -11,7 +11,7 @@ description: "专为多 Agent 打造的本地优先原生协同终端。支持 G
   <div class="in">
     <div class="hd-eyebrow"><s></s>the agent-native terminal</div>
     <h1>专为 Agent 打造的终端。<em>纯净原生，本地优先，多智能体协同。</em></h1>
-    <p class="lede">专为多 Agent 协作打造的原生工作台。每个 Agent 独享原生终端，独创 Git Worktree 并发编码与 Project 泛行业全向协同双架构，零遥测、无登录墙，独家守护式 PTY 交付确保指令零丢失。</p>
+    <p class="lede">专为多 Agent 协作打造的原生终端工作台。每个 Agent 在独立终端会话中运行，可用 Git Worktree 并行开发，也可用 Project 模式全向协作。Warpai 2.0 的共享记忆让项目决策和工作偏好延续到新会话。本地优先、零遥测，并提供守护式 PTY 交付。</p>
     <div class="go">
       <a class="btn-download-hero" href="{{ '/zh/docs/install.html' | relative_url }}">
         <span>下载 Warpai</span>
@@ -741,17 +741,16 @@ description: "专为多 Agent 打造的本地优先原生协同终端。支持 G
     </div>
   </a>
 
-  <a class="cap" href="{{ '/zh/docs/mcp-api.html' | relative_url }}">
+  <a class="cap" href="{{ '/zh/docs/memory.html' | relative_url }}">
     <div class="n"><span>03</span></div>
     <div class="cap-in">
-      <h3>原生 MCP 协同体系：38+ 内置工具。&nbsp;<b class="arw">&#8594;</b></h3>
-      <p>通过原生 MCP 桥协作：本地使用 <code>warpai-local-com</code>，SSH 使用 <code>warpai-ssh-com</code>，WSL 内使用 <code>warpai-wsl-com</code>。任务池、文件预订、对等评审、不可变任务交接简报、共享上下文与异步队列均在你自己的环境中运行。</p>
+      <h3>共享记忆，让 Agent 换个会话也能接着做。&nbsp;<b class="arw">&#8594;</b></h3>
+      <p>项目决策只需记录一次，参与协作的 Agent 就能在其他会话或工作树中按需查阅。通用偏好可在同一主机、同一账号下跨项目复用。兼容的客户端还可在启动时收到由固定条目组成的简要提示。</p>
     </div>
     <div class="ev" aria-hidden="true">
-      <div class="ev-row"><span>warpai-local-com</span><b><i class="beat"></i>运行中 (stdio)</b></div>
-      <div class="ev-row"><span>任务池与排队调度</span><b>warp_task_claim · progress · submit</b></div>
-      <div class="ev-row"><span>并发文件锁定与上下文</span><b>warp_file_reserve · context_publish</b></div>
-      <div class="ev-note">38+ 个本地 MCP 工具 &middot; 零 API Key &middot; Stdio 物理隔离</div>
+      <div class="ev-row"><span>短期记忆</span><b>项目决策与经验</b></div>
+      <div class="ev-row"><span>长期记忆</span><b>跨项目工作偏好</b></div>
+      <div class="ev-row"><span>启动简报</span><b>最多五条固定记忆</b></div>
     </div>
   </a>
 

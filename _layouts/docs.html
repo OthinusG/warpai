@@ -132,6 +132,9 @@
               <a class="docs-tree-link {% if page.doc_id == 'using-warpai-agents' %}active{% endif %}" href="{{ url_prefix | append: '/docs/using-warpai-agents.html' | relative_url }}">{% if page.lang == 'zh' %}多智能体协同架构{% else %}Multi-Agent Workflows{% endif %}</a>
             </li>
             <li class="docs-tree-item">
+              <a class="docs-tree-link {% if page.doc_id == 'memory' %}active{% endif %}" href="{{ url_prefix | append: '/docs/memory.html' | relative_url }}">{% if page.lang == 'zh' %}共享记忆{% else %}Shared Memory{% endif %}</a>
+            </li>
+            <li class="docs-tree-item">
               <a class="docs-tree-link {% if page.doc_id == 'using-terminal' %}active{% endif %}" href="{{ url_prefix | append: '/docs/using-terminal.html' | relative_url }}">{% if page.lang == 'zh' %}终端与命令块深入{% else %}Terminal &amp; Command Blocks{% endif %}</a>
             </li>
           </ul>

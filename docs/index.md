@@ -81,6 +81,11 @@ on-demand evidence reads. Start with the
     </tr>
     <tr>
       <td></td>
+      <td><a href="{{ '/docs/memory.html' | relative_url }}">Shared Memory</a></td>
+      <td>Save project decisions, share account-wide preferences, and recall notes from another Agent session.</td>
+    </tr>
+    <tr>
+      <td></td>
       <td><a href="{{ '/docs/using-terminal.html' | relative_url }}">Terminal &amp; Command Blocks</a></td>
       <td>Master command blocks, smart autocompletion, vertical tabs, project explorer, Vim editor, and Git diff review.</td>
     </tr>

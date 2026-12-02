@@ -80,6 +80,11 @@ Warpai 将独立的 CLI Agent 会话提升为第一公民工作单元。针对�
     </tr>
     <tr>
       <td></td>
+      <td><a href="{{ '/zh/docs/memory.html' | relative_url }}">共享记忆</a></td>
+      <td>保存项目决策、跨项目复用工作偏好，并在其他 Agent 会话中按需查阅。</td>
+    </tr>
+    <tr>
+      <td></td>
       <td><a href="{{ '/zh/docs/using-terminal.html' | relative_url }}">终端与命令块深入</a></td>
       <td>命令块交互、智能命令补全、垂直标签页、内置轻量 Vim 编辑器与实时 Markdown 预览。</td>
     </tr>

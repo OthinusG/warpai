@@ -2,7 +2,7 @@
 layout: default
 lang: en
 title: "Warpai: The terminal built for agents"
-description: "The agent-native, local-first collaboration terminal. Featuring isolated Git Worktree parallel coding and omnidirectional Project mode, with native macOS, Windows, and Linux desktop apps plus Linux/WSL remote workspaces."
+description: "The local-first terminal for multi-agent teams, with isolated Git worktrees, Project mode, and shared Memory across sessions in Warpai 2.0."
 ---
 
 <header class="hd-hero">
@@ -11,7 +11,7 @@ description: "The agent-native, local-first collaboration terminal. Featuring is
   <div class="in">
     <div class="hd-eyebrow"><s></s>the agent-native terminal</div>
     <h1>The terminal built for agents. <em>Native, local-first, multi-agent.</em></h1>
-    <p class="lede">The native terminal workbench for multi-agent teams. Each agent gets its own physical session with dual coordination modes: isolated Git Worktrees for concurrent coding and Project mode for omnidirectional collaboration—zero telemetry, local-first, with guarded PTY delivery.</p>
+    <p class="lede">A native terminal workbench for multi-agent teams. Run each Agent in its own terminal session, with isolated Git worktrees for parallel coding and Project mode for peer-to-peer collaboration. In Warpai 2.0, shared Memory carries decisions and preferences across sessions. Local-first, with zero telemetry and guarded PTY delivery.</p>
     <div class="go">
       <a class="btn-download-hero" href="{{ '/docs/install.html' | relative_url }}">
         <span>Download Warpai</span>
@@ -741,17 +741,16 @@ description: "The agent-native, local-first collaboration terminal. Featuring is
     </div>
   </a>
 
-  <a class="cap" href="{{ '/docs/mcp-api.html' | relative_url }}">
+  <a class="cap" href="{{ '/docs/memory.html' | relative_url }}">
     <div class="n"><span>03</span></div>
     <div class="cap-in">
-      <h3>Native MCP coordination: 38+ built-in tools.&nbsp;<b class="arw">&#8594;</b></h3>
-      <p>Agents collaborate through native MCP bridges: <code>warpai-local-com</code> locally, <code>warpai-ssh-com</code> over SSH, and <code>warpai-wsl-com</code> inside WSL. Task pools, file reservations, peer review, immutable task handoff briefs, shared context, and asynchronous queues run in your own environment.</p>
+      <h3>Shared Memory that carries work across sessions.&nbsp;<b class="arw">&#8594;</b></h3>
+      <p>Save project decisions once and let participating Agents recall them from another session or worktree. Share reusable preferences across projects on the same host and account. Agents look up what they need, and compatible clients can receive a compact brief of pinned notes at startup.</p>
     </div>
     <div class="ev" aria-hidden="true">
-      <div class="ev-row"><span>warpai-local-com</span><b><i class="beat"></i>active (stdio)</b></div>
-      <div class="ev-row"><span>Task Pool &amp; Queues</span><b>warp_task_claim · progress · submit</b></div>
-      <div class="ev-row"><span>File Lock &amp; Context</span><b>warp_file_reserve · context_publish</b></div>
-      <div class="ev-note">38+ native MCP tools &middot; Zero API keys &middot; Stdio isolation</div>
+      <div class="ev-row"><span>Short-term memory</span><b>Project decisions and findings</b></div>
+      <div class="ev-row"><span>Long-term memory</span><b>Preferences across projects</b></div>
+      <div class="ev-row"><span>Startup brief</span><b>Up to five pinned notes</b></div>
     </div>
   </a>
 

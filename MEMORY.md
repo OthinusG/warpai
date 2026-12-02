@@ -10,6 +10,13 @@
 
 ## Decisions & Context
 
+- The Warpai 2.0 Shared Memory guides live at `/docs/memory.html` and
+  `/zh/docs/memory.html`. Both homepages introduce Memory in the hero and link
+  to the matching guide from feature 03. Short-term and Long-term describe
+  project and host/account scope, respectively. Both persist across sessions.
+  The guide documents Warpai Ember, fixed startup notes, and full replacement
+  on TOML import. Download versions follow published release assets.
+
 - Supervision and handoff explanations live in bilingual overview, features,
   workflow and MCP pages, aligned with main's READMEs and source Agent guides.
   Use current capability prose, not version comparisons or release summaries.
