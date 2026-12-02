@@ -187,9 +187,11 @@ SSH 或 WSL 项目及其已注册的工作树。「长期记忆」在当前主�
 用户也可通过 TOML 文件替换发布库。每条包含 `key`、`title`、`body`。
 省略 `project` 即在当前账户的项目间共享，填写 `warp_memory_brief`
 返回的项目 ID 则仅限该项目。添加单行 `brief` 可以将条目置顶。
-桌面、SSH 和 WSL 各自维护账户库。导入会原子替换用户发布的库，请保留
-TOML 源文件以便后续编辑，并把要保留的面板或 MCP 新增条目写入替换快照。
-记忆管理要求 `memory_management_v1`，SSH 和 WSL 需使用配套 Companion。配置示例和导入命令见[英文指南](AGENTS.md#shared-memory)。
+桌面、SSH 和 WSL 各自维护账户库。在「设置 → 功能 → 记忆备份」可导出当前
+桌面账户的手动记忆与固定启动摘要，或确认导入以原子替换该库。备份保留原项目
+ID，任务经验留在原任务历史。Warpai Ember 提供当前主机和账户的备份与恢复命令。
+记忆管理要求 `memory_management_v1`，SSH 和 WSL 需使用配套 Companion。
+配置示例和命令见[英文指南](AGENTS.md#shared-memory)。
 
 ## 已验证到哪一步
 

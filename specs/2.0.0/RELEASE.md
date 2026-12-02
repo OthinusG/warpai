@@ -1,0 +1,19 @@
+# Warpai 2.0.0 release preparation
+
+The owner authorized merging the validated feature branch into `main` and
+starting the release on December 2, 2026. Check GitHub Actions every 20 minutes.
+
+## Scope and gates
+
+- Desktop 2.0.0 ships Warpai Ember, scoped memory management and local
+  backup/restore. Companion 6.2.0 adds the corresponding SSH/WSL capabilities.
+  SSH protocol major 1 and Agent Bus protocol major 2 remain supported.
+- Verify the default and platform desktop builds, native memory and Settings
+  captures, WSL acceptance, all Companion wire targets, and artifact-only
+  installers before integrating into `main`.
+- Keep public downloads pointed at the current release while 2.0.0 is a draft.
+  Include the bilingual release notes in the tagged tree.
+- Use the verified main source for immutable `v2.0.0`. Dispatch
+  `release-macos.yml` with `artifact_only=false` and `auto_publish=false`.
+  The existing Windows and Linux handoffs populate the draft. Formal
+  publication follows package integrity and owner acceptance.
