@@ -33,7 +33,7 @@ Updated 2026-11-17. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
 - The owner halted the original 2.0.0 draft build after sampling continuous
   idle Metal submission on macOS. The native redraw contract in specs/2.0.0/TECH.md
   requires a pending frame request before acquiring a drawable. Verify the
-  replacement candidate before restarting the 2.0.0 release.
+  replacement candidate before releasing it as 2.0.1. Keep the `v2.0.0` tag.
 
 - Warpai 1.9.0 published 2026-11-17 from immutable tag source f2542163.
   Companion 6.1.0 confirmed by owner; protocol majors unchanged. All 19 release

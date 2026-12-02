@@ -22,5 +22,10 @@ starting the release on December 2, 2026. Check GitHub Actions every 20 minutes.
 
 The owner stopped the initial draft build after observing continuous Metal
 submission in a visibly idle macOS window. The macOS draft workflow was canceled,
-the downstream jobs skipped, and no release record was created. Verify the
-idle-presentation fix before preparing the replacement 2.0.0 candidate.
+the downstream jobs skipped, and no release record was created.
+
+The owner selected 2.0.1 for the corrected release. Keep the original
+`v2.0.0` tag. After verifying idle presentation, integrate the fix into
+`main`, create immutable `v2.0.1`, and use the existing packaging handoffs.
+The 2.0.1 notes cover Ember memory and macOS rendering together because
+the initial release was canceled. Companion remains 6.2.0.
