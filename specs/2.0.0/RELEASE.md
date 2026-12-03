@@ -54,3 +54,15 @@ match the tagged source and glibc 2.31 baseline. The macOS DMG passed read-only
 version, architecture, identity, icon, and strict signature checks. Its SHA-256
 is `32f142495eb12ee904fde3c0b6c715c992fbe738964ef2cd40af91c935654cc1`.
 GPU utilization on the reporter's Mac awaits a comparable sample of 2.0.2.
+
+### Public download surfaces
+
+The bilingual default-branch READMEs and installation guides were synchronized
+in `b8b500d73`. GitHub Pages deployed `c9d616472` (run 47013897769). The Jekyll
+build rendered 36 HTML pages and matched all 13 installer links. Live checks
+confirmed the versions and links on 14 bilingual pages.
+
+The Homebrew tap cask and README were synchronized in `4a23201`. The public
+ARM64 DMG was downloaded separately and matched the release SHA-256. Homebrew
+metadata, style, strict online cask audit, fetch, and installation dry-run
+passed. No application installation was performed.

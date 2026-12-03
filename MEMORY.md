@@ -42,7 +42,9 @@ Updated 2026-11-17. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
   batches, and packed shader instance layouts for active rendering.
   Warpai 2.0.2 / Companion 6.2.0 published from `90f599322` on December 3,
   2026 (China Standard Time). All 19 release assets passed independent hashes
-  and public URL checks. See specs/2.0.0/RELEASE.md for the acceptance record.
+  and public URL checks. Follow publication with bilingual `main` download
+  docs, a verified `gh-pages` deployment, and the Homebrew tap cask update
+  from a separately downloaded public DMG. See specs/2.0.0/RELEASE.md.
 
 - Warpai 1.9.0 published 2026-11-17 from immutable tag source f2542163.
   Companion 6.1.0 confirmed by owner; protocol majors unchanged. All 19 release
