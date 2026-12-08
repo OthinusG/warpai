@@ -1,6 +1,6 @@
 # Project Memory
 
-Updated 2026-11-19. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
+Updated 2026-11-17. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
 
 - MCP renames must migrate local/SSH/WSL persisted add/get/remove argv and
   server_name together; QoderCN may return status-zero for not-found. See specs/RELEASE.md.
@@ -26,6 +26,12 @@ Updated 2026-11-19. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
 - Fork LFS quota exhausted: pull `*.pdb` via temporary upstream `lfs.url`, then unset and `git reset`.
 
 ## Published releases and maintenance
+
+- Guardian CLI and Processes integration: specs/2.1.0/INTEGRATION.md.
+  Explicit `warpai run` tasks use account-owned native PTYs on SSH and direct
+  WSL. Processes follows the confirmed route and resumes in a new split.
+  Desktop and CLI share one writer per run; ordinary shells keep their lifecycle.
+  Preserve the separate Guardian state and the 2.0.2 account memory library.
 
 - On December 2, 2026, the owner authorized integrating validated Warpai 2.0.0
   and starting the draft workflow. Companion 6.2.0 carries the new memory
@@ -234,23 +240,7 @@ Updated 2026-11-19. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
   Same selected remote project shares one account-owned Companion Broker/Store.
 - Reuse Explorer/Code View/previews/original Review. Companion carries private Git
   and runtime dependencies; vendor CLI/auth remain user-owned. Keep on-demand
-  startup/60-second idle shutdown.
-- 2.0.0 guardian scope is Companion-owned tasks on SSH and direct WSL. Start a
-  task explicitly with `warpai run PROGRAM [ARGS...] [--name NAME]` in an
-  integrated terminal. Reconnect through `warpai resume` and end the owned
-  process tree with `warpai stop`. The desktop opens the ordinary connection.
-  Companion uses an independent private state directory, startup lock, native
-  PTYs and a bounded catalog. SSH and WSL project storage stays scoped. Follow
-  specs/2.0.0/README.md for the active plan and source-bound verification.
-  The CLI supports background launch, short task IDs, read-only retained
-  terminal logs and catalog-only renaming.
-- 2.1.0 projects the guardian's route-scoped CLI list in Agent Communication.
-  The confirmed terminal transport owns availability and action selection.
-  Resume queues the CLI PTY command in a new local split, leaving the
-  original pane alone. The panel tracks its queued/live resume pane across
-  focus changes to suppress duplicate splits; Companion grants only one writer.
-  Catalog v2 keeps the executable basename and
-  preserves v1 tasks without guessing unavailable names.
+  startup/60-second idle shutdown; no tray or desktop auto-deployment requirement.
 - Fence SFTP/control by confirmed host/account/root/session/generation. Reject
   traversal/aliases; keep atomic save, no-replace rename, bounded staging/deletion
   and stale-save checks. Never repeat uncertain writes.
@@ -330,8 +320,6 @@ Updated 2026-11-19. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
   Agent executable detection ignores ASCII case; argv stays verbatim. Shell override lookup
   follows shell semantics: PowerShell ignores ASCII case; POSIX shells retain it.
   Warpui shadow spread is drawable blur padding; zero clips the outer shadow.
-  Round visible history block fills directly. Opaque corner masks overwrite the
-  workspace backdrop and leave visible patches over column shadows and images.
 - Explicit delegated tasks use warp_task_assign; warp_agent_send, including
   expects_result, creates messages only. Both persist in History; do not infer
   task authority from prose. Contract: specs/agent-communication-v2/API.md.
@@ -365,85 +353,6 @@ Updated 2026-11-19. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
   before eval. Minify PowerShell SSH seed before UTF-16/base64 to stay below MAX_CANON.
 - Untargeted remote-peer polls must not bump WSL/SSH generations or abort auto-warpify.
   Both bootstrap/generation repairs shipped in 1.7.8; details in the Oct30 archive.
-
-- Windows guardian startup verifies that its suspended service inherits no
-  launcher Job before resuming. Private named-pipe peers check native account
-  SIDs. The guardian holds its own startup lock and each run owns a ConPTY Job.
-- The bundled Companion CLI starts the guardian on the first explicit run.
-  Other commands use its account catalog. Bare resume tries the current,
-  unique, then most recently used live run. Bare stop is account-wide and
-  operator-only, with boot-scoped receipts. The desktop exposes a pane-scoped
-  editable detach action in Settings > Keys. Companion marks live terminal
-  attachments and receives a dedicated UTF-8 detach signal over terminal IO.
-- The CLI renders a bounded redraw from retained output upon attachment and
-  forwards subsequent live output. Native process identity, terminal size and
-  writer generations remain owned by Companion.
-- A guarded writer acknowledgement follows native ownership. Catalog write
-  faults leave the latest exact generation pending in the retained run and
-  maintenance republishes it without replaying attachment.
-
-- Guarded bridge admission matches scoped service and socket guardian/boot
-  before project access. WSL guarded routing checks native guest root identity.
-  Explicit launches use the verified SSH account or WSL distro/user. Ordinary
-  collaboration retains its connection-owned policy.
-- Linux OpenSSH run 44279117156 at `91f7a2aa` proved guarded bridge-loss
-  continuity, exact run/boot rejoin and stale-writer refusal. The current CLI
-  evidence is tracked in specs/2.0.0/IMPLEMENTATION.md.
-
-- Guarded resize is idempotently sequenced per writer. Pending PTY launches
-  reserve a session slot before releasing the shared registry for native spawn.
-
-- On WSL, SSH-first selects the owned manifest-checked dual-route guest where
-  both helpers are installed. Native run 44311567207 at `acd9e63e` proved both
-  startup orders and bridge-free exact-run reconnect for the earlier transport.
-
-- Companion installers create private component directories and repair legacy
-  group/other write bits. SSH-first WSL election requires account-owned
-  installation ancestors without group/other writes and verifies the manifest.
-
-- The Unix guardian caps pending prefaces and established bridges separately.
-  Long-running CLI attachments share bridge slots. Two local control permits
-  keep account catalog and stop available when all 32 bridge slots are occupied.
-
-- Local `ctl resume` can open another project in the helper's logical scope
-  through the exact live run and its in-memory root. Root identity is rechecked
-  and the catalog keeps no path. Project admission does not take the writer.
-
-- Guarded Agent wake checks use runtime notifications and quiet/ready deadlines
-  with 300 ms delivery pacing and five-second idle reconciliation. Direct wakes
-  resolve by terminal using a streamed, recipient-indexed routing projection
-  that avoids inbox bodies. Pool notices retain project-wide arbitration.
-  Native delivery latency and resource benchmarks remain release gates.
-
-- Bash, Zsh and Windows PowerShell remote bootstrap bind a session-only `warpai`
-  function to an absolute, manifest-verified helper. Existing shell commands
-  keep precedence. Forward arguments literally, including empty arguments.
-- Darwin leaves `PENDIN` when a raw CLI returning to canonical mode uses only
-  `TCSANOW`. Flush pending input after restoring attributes without draining
-  output. The full local comparison and real macOS/Linux SSH TTY test passed
-  on `3d33a7d6` (remote run 44328848156).
-- Strip `WSL_DISTRO_NAME` from `wslpath`'s child environment before comparing
-  its native result against the parent hint. The native wrong-hint fixture
-  and both route-election orders passed on `904801ed` (run 44333896370).
-  Catalog writer occupancy is an
-  optional exact-generation observation outside durable revision and MRU.
-- A remote editor commit with a missing reply keeps its attempted hash alongside
-  the baseline. Reconnect checks the original account/project and reads the hash.
-  Automatic saves wait for explicit reconciliation; save-and-close needs the
-  current content confirmed. The editor owns the receipt for its lifetime.
-- Managed channels initialize native identity and clean up PTY leases/staging in
-  the blocking pool. EOF holding a session lock must not stall other channels.
-- Controlled Linux/macOS OpenSSH on `38d31b4f` proved a tracked task submitted by
-  the same Agent after both SSH bridges exited (run 44344251976).
-- Pool-wake dedup checks every pending pool notice already delivered in the
-  current run. Earlier unacknowledged direct mail cannot hide a reservation.
-- Bound OSC before the VT readiness parser accumulates it. Keep the original
-  PTY stream and ring offsets for live terminal output.
-- Guarded launches and resize reserve ring/input buffers and both screen grids
-  against a shared 64 MiB charge. Retained runs keep their reservation. This
-  bounds the charged data structures and does not measure total process RSS.
-- Guarded project Broker leases keep live and in-flight work resident. Idle
-  listeners can close under age or capacity pressure while Store history stays.
 
 ## Memory maintenance
 
