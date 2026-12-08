@@ -29,9 +29,9 @@ use warpui::r#async::Timer;
 use warpui::{
     accessibility::{AccessibilityContent, ActionAccessibilityContent, WarpA11yRole},
     elements::{
-        Border, ClippedScrollStateHandle, ClippedScrollable, Container, DispatchEventResult, Element,
-        EventHandler, Expanded, Fill, Flex, MouseStateHandle, Padding, ParentElement, ScrollbarWidth,
-        Shrinkable, Wrap,
+        ClippedScrollStateHandle, ClippedScrollable, ConstrainedBox, Container, DispatchEventResult,
+        Element, EventHandler, Expanded, Fill, Flex, MouseStateHandle, Padding, ParentElement, Rect,
+        ScrollbarWidth, Shrinkable, Wrap,
     },
     fonts::Weight,
     ui_components::{
@@ -123,10 +123,15 @@ fn section(appearance: &Appearance, content: Box<dyn Element>) -> Box<dyn Elemen
     Flex::column()
         .with_child(content)
         .with_child(
-            Container::new(warpui::elements::Empty::new().finish())
-                .with_border(Border::bottom(1.).with_border_fill(appearance.theme().outline()))
-                .with_margin_top(GAP_SECTION)
+            Container::new(
+                ConstrainedBox::new(
+                    Rect::new().with_background(appearance.theme().outline()).finish(),
+                )
+                .with_height(1.)
                 .finish(),
+            )
+            .with_margin_top(GAP_SECTION)
+            .finish(),
         )
         .finish()
 }
