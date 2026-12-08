@@ -153,11 +153,7 @@ impl Processes {
                     warpui::localization::text(&row.state).to_owned(),
                 ));
                 item.add_child(buttons.finish());
-                body.add_child(section(
-                    appearance,
-                    item.finish(),
-                    Padding::default().with_bottom(GAP_ROW),
-                ));
+                body.add_child(section(appearance, item.finish()));
             }
         }
         let theme = appearance.theme();
