@@ -3,7 +3,7 @@ use std::{path::PathBuf, process::Stdio, time::Duration};
 
 use base64::Engine;
 use remote_protocol::{
-    managed::{valid_fence, PROTOCOL_MAJOR},
+    managed::{valid_account_fence, valid_fence, PROTOCOL_MAJOR},
     proto::*,
     protocol::{read_message_with_limit, write_message_with_limit, MAX_MANAGED_MESSAGE_SIZE},
 };
@@ -35,6 +35,7 @@ pub enum ConnectionError {
     ConnectionLost,
     IncompatibleVersion,
     StaleAttachment,
+    DeliveryUnknown,
     CompanionUnavailable,
     FeatureUnavailable,
     InvalidInput,
@@ -216,12 +217,76 @@ fn windows_absolute(path: &str) -> bool {
         || path.starts_with("\\\\")
 }
 
+#[cfg(unix)]
+type GuardianStream = tokio::net::UnixStream;
+#[cfg(windows)]
+type GuardianStream = tokio::net::windows::named_pipe::NamedPipeClient;
+
+/// Managed channel over a child process or authenticated local IPC.
+enum HostWriter {
+    Child(ChildStdin),
+    Guardian(tokio::io::WriteHalf<GuardianStream>),
+}
+
+impl tokio::io::AsyncWrite for HostWriter {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+        buffer: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        match self.get_mut() {
+            Self::Child(writer) => std::pin::Pin::new(writer).poll_write(context, buffer),
+            Self::Guardian(writer) => std::pin::Pin::new(writer).poll_write(context, buffer),
+        }
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Self::Child(writer) => std::pin::Pin::new(writer).poll_flush(context),
+            Self::Guardian(writer) => std::pin::Pin::new(writer).poll_flush(context),
+        }
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Self::Child(writer) => std::pin::Pin::new(writer).poll_shutdown(context),
+            Self::Guardian(writer) => std::pin::Pin::new(writer).poll_shutdown(context),
+        }
+    }
+}
+
+enum HostReader {
+    Child(ChildStdout),
+    Guardian(tokio::io::ReadHalf<GuardianStream>),
+}
+
+impl tokio::io::AsyncRead for HostReader {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+        buffer: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Self::Child(reader) => std::pin::Pin::new(reader).poll_read(context, buffer),
+            Self::Guardian(reader) => std::pin::Pin::new(reader).poll_read(context, buffer),
+        }
+    }
+}
+
 /// Mutable access serializes requests. Any timeout/malformed response closes the channel.
 pub struct HostClient {
-    child: Child,
-    input: Compat<ChildStdin>,
-    output: Compat<ChildStdout>,
+    child: Option<Child>,
+    input: Compat<HostWriter>,
+    output: Compat<HostReader>,
     fence: Option<ManagedFence>,
+    account_fence: Option<AccountFence>,
+    current_guarded_session: Option<CurrentGuardedSession>,
     pub canonical_root: String,
     pub account_id: String,
     pub root_identity: String,
@@ -261,7 +326,8 @@ impl HostClient {
         Ok(client)
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
+    #[cfg(any(windows, test))]
     pub(crate) fn wsl_command(profile: &SshProfile, distribution: &str, user: &str) -> Result<Command, ConnectionError> {
         profile.validate()?;
         if profile.remote_shell != RemoteShell::Posix
@@ -302,7 +368,12 @@ impl HostClient {
         wsl: Option<&str>,
     ) -> Result<Self, ConnectionError> {
         Self::probe_installed(profile, profile.session_command(socket, wsl)?).await?;
-        Self::open_command(profile, profile.session_command(socket, wsl)?).await
+        Self::open_command(
+            profile,
+            profile.session_command(socket, wsl)?,
+            profile.companion_command()?,
+        )
+        .await
     }
 
     /// Native Windows uses the user's original system SSH transport arguments.
@@ -311,7 +382,12 @@ impl HostClient {
         arguments: &[String],
     ) -> Result<Self, ConnectionError> {
         Self::probe_installed(profile, profile.arguments_command(arguments)?).await?;
-        Self::open_command(profile, profile.arguments_command(arguments)?).await
+        Self::open_command(
+            profile,
+            profile.arguments_command(arguments)?,
+            profile.companion_command()?,
+        )
+        .await
     }
 
     async fn probe_installed(
@@ -369,9 +445,10 @@ impl HostClient {
     async fn open_command(
         profile: &SshProfile,
         mut command: Command,
+        remote_command: String,
     ) -> Result<Self, ConnectionError> {
         let child = command
-            .arg(profile.companion_command()?)
+            .arg(remote_command)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -412,21 +489,59 @@ impl HostClient {
     }
 
     async fn open(mut child: Child, root: &str) -> Result<Self, ConnectionError> {
-        let input = child
-            .stdin
-            .take()
-            .ok_or(ConnectionError::ConnectionLost)?
-            .compat_write();
-        let output = child
-            .stdout
-            .take()
-            .ok_or(ConnectionError::ConnectionLost)?
-            .compat();
+        let input = HostWriter::Child(
+            child
+                .stdin
+                .take()
+                .ok_or(ConnectionError::ConnectionLost)?,
+        )
+        .compat_write();
+        let output = HostReader::Child(
+            child
+                .stdout
+                .take()
+                .ok_or(ConnectionError::ConnectionLost)?,
+        )
+        .compat();
+        Self::handshake(Some(child), input, output, Some(root)).await
+    }
+
+    #[cfg(unix)]
+    pub async fn connect_unix(
+        stream: tokio::net::UnixStream,
+        root: Option<&str>,
+    ) -> Result<Self, ConnectionError> {
+        Self::connect_guardian_stream(stream, root).await
+    }
+
+    /// Direct account guardian transport for the authenticated local CLI.
+    pub(crate) async fn connect_guardian_stream(
+        stream: GuardianStream,
+        root: Option<&str>,
+    ) -> Result<Self, ConnectionError> {
+        let (reader, writer) = tokio::io::split(stream);
+        Self::handshake(
+            None,
+            HostWriter::Guardian(writer).compat_write(),
+            HostReader::Guardian(reader).compat(),
+            root,
+        )
+        .await
+    }
+
+    async fn handshake(
+        child: Option<Child>,
+        input: Compat<HostWriter>,
+        output: Compat<HostReader>,
+        root: Option<&str>,
+    ) -> Result<Self, ConnectionError> {
         let mut client = Self {
             child,
             input,
             output,
             fence: None,
+            account_fence: None,
+            current_guarded_session: None,
             canonical_root: String::new(),
             account_id: String::new(),
             root_identity: String::new(),
@@ -451,12 +566,58 @@ impl HostClient {
         {
             return Err(ConnectionError::IncompatibleVersion);
         }
-        let opened = client
-            .request(managed_request::Operation::ProjectOpen(ProjectOpen {
-                fence: Some(fence.clone()),
+        if initialized
+            .account_fence
+            .as_ref()
+            .is_some_and(|fence| !valid_account_fence(fence))
+        {
+            return Err(ConnectionError::IncompatibleVersion);
+        }
+        client.fence = Some(fence.clone());
+        if let Some(root) = root {
+            client.open_project(root).await?;
+        }
+        client.account_id = initialized.account_id;
+        client.capabilities = initialized.capabilities;
+        client.current_guarded_session = initialized.current_guarded_session.filter(|session| {
+            initialized.account_fence.is_some()
+                && Uuid::parse_str(&session.session_id).is_ok_and(|id| !id.is_nil())
+                && Uuid::parse_str(&session.run_id).is_ok_and(|id| !id.is_nil())
+        });
+        client.account_fence = initialized.account_fence;
+        Ok(client)
+    }
+
+    pub(crate) async fn open_project(&mut self, root: &str) -> Result<(), ConnectionError> {
+        let fence = self.fence.clone().ok_or(ConnectionError::StaleAttachment)?;
+        self.open_project_request(
+            managed_request::Operation::ProjectOpen(ProjectOpen {
+                fence: Some(fence),
                 root: root.into(),
-            }))
-            .await?;
+            }),
+            None,
+        ).await
+    }
+
+    pub(crate) async fn open_guarded_project(&mut self, row: &AccountCatalogRow) -> Result<(), ConnectionError> {
+        let fence = self.fence.clone().ok_or(ConnectionError::StaleAttachment)?;
+        self.open_project_request(
+            managed_request::Operation::GuardedProjectOpen(GuardedProjectOpen {
+                fence: Some(fence),
+                session_id: row.session_id.clone(),
+                run_id: row.run_id.clone(),
+            }),
+            Some(&row.project_id),
+        ).await
+    }
+
+    async fn open_project_request(
+        &mut self,
+        operation: managed_request::Operation,
+        expected_project: Option<&str>,
+    ) -> Result<(), ConnectionError> {
+        let fence = self.fence.clone().ok_or(ConnectionError::StaleAttachment)?;
+        let opened = self.request(operation).await?;
         let managed_response::Result::ProjectOpened(opened) = opened else {
             return Err(ConnectionError::CompanionUnavailable);
         };
@@ -467,18 +628,17 @@ impl HostClient {
             || project_fence.service_id != fence.service_id
             || project_fence.service_boot_id != fence.service_boot_id
             || project_fence.connection_id != fence.connection_id
+            || expected_project.is_some_and(|project| project != project_fence.project_id)
             || !text(&opened.canonical_root, 4096)
             || opened.root_identity.len() != 64
             || !opened.root_identity.bytes().all(|b| b.is_ascii_hexdigit())
         {
             return Err(ConnectionError::StaleAttachment);
         }
-        client.fence = Some(project_fence);
-        client.canonical_root = opened.canonical_root;
-        client.account_id = initialized.account_id;
-        client.root_identity = opened.root_identity;
-        client.capabilities = initialized.capabilities;
-        Ok(client)
+        self.fence = Some(project_fence);
+        self.canonical_root = opened.canonical_root;
+        self.root_identity = opened.root_identity;
+        Ok(())
     }
 
     pub(crate) fn restrict_ssh_access(&mut self, epoch: Option<u64>) -> Result<(), ConnectionError> {
@@ -648,37 +808,230 @@ impl HostClient {
         {
             return Err(ConnectionError::FeatureUnavailable);
         }
+        if (request.guarded || request.label.is_some() || request.session_kind.is_some())
+            && !self
+                .capabilities
+                .iter()
+                .any(|cap| cap == "guarded_remote_sessions_v1")
+        {
+            return Err(ConnectionError::FeatureUnavailable);
+        }
         self.terminal_scope(&request.fence)?;
         let session = request.session_id.clone();
+        let intent_guarded = request.guarded;
+        let intent_label = request.label.clone();
         let result = self
             .request(managed_request::Operation::TerminalLaunch(request))
             .await?;
         if let managed_response::Result::TerminalState(state) = result {
-            if self.valid_terminal(&state) && state.session_id == session {
+            if !self.valid_terminal(&state) || state.session_id != session {
+                self.close();
+                return Err(ConnectionError::StaleAttachment);
+            }
+            let policy_matches = if intent_guarded {
+                state.guarded == Some(true)
+                    && !state.attachment_id.is_empty()
+                    && state.attachment_generation > 0
+            } else {
+                state.guarded != Some(true)
+                    && state.attachment_id.is_empty()
+                    && state.attachment_generation == 0
+            };
+            if policy_matches && state.label == intent_label {
                 return Ok(state);
             }
         }
         self.close();
-        Err(ConnectionError::StaleAttachment)
+        Err(ConnectionError::IncompatibleVersion)
     }
 
     pub async fn terminal_control(
         &mut self,
         request: TerminalControl,
     ) -> Result<TerminalState, ConnectionError> {
+        let guarded = request.takeover
+            || request.attachment_generation != 0
+            || !request.attachment_id.is_empty()
+            || matches!(
+                TerminalAction::try_from(request.action),
+                Ok(TerminalAction::TerminalAttach | TerminalAction::TerminalDetach)
+            );
+        if guarded
+            && !self
+                .capabilities
+                .iter()
+                .any(|cap| cap == "guarded_remote_sessions_v1")
+        {
+            return Err(ConnectionError::FeatureUnavailable);
+        }
         self.terminal_scope(&request.fence)?;
         let session = request.session_id.clone();
         let run = request.run_id.clone();
+        let action = TerminalAction::try_from(request.action).ok();
+        let input_sequence = request.input_sequence;
+        let expected_attachment = (request.attachment_id.clone(), request.attachment_generation);
         let result = self
             .request(managed_request::Operation::TerminalControl(request))
             .await?;
         if let managed_response::Result::TerminalState(state) = result {
-            if self.valid_terminal(&state) && state.session_id == session && state.run_id == run {
-                return Ok(state);
+            if !self.valid_terminal(&state) || (guarded && state.guarded != Some(true)) {
+                self.close();
+                return Err(ConnectionError::StaleAttachment);
             }
+            // A stale session or attachment belongs to one terminal; keep the
+            // multiplexed connection alive for its other sessions.
+            if state.session_id != session || state.run_id != run {
+                return Err(ConnectionError::StaleAttachment);
+            }
+            if guarded
+                && action != Some(TerminalAction::TerminalAttach)
+                && (state.attachment_id != expected_attachment.0
+                    || state.attachment_generation != expected_attachment.1)
+            {
+                return Err(ConnectionError::StaleAttachment);
+            }
+            if guarded
+                && action == Some(TerminalAction::TerminalInput)
+                && !state
+                    .input_receipt
+                    .as_ref()
+                    .is_some_and(|receipt| receipt.input_sequence == input_sequence)
+            {
+                return Err(ConnectionError::DeliveryUnknown);
+            }
+            return Ok(state);
         }
         self.close();
         Err(ConnectionError::StaleAttachment)
+    }
+
+    pub(crate) fn current_guarded_session(&self) -> Option<&CurrentGuardedSession> {
+        self.current_guarded_session.as_ref()
+    }
+
+    pub fn account_fence(&self) -> Option<&AccountFence> {
+        self.account_fence.as_ref()
+    }
+
+    /// Only the account guardian serves the shared catalog and retained runs.
+    pub fn is_account_guardian(&self) -> bool {
+        self.account_fence.is_some()
+            && self
+                .capabilities
+                .iter()
+                .any(|capability| capability == "guarded_remote_sessions_v1")
+            && self
+                .capabilities
+                .iter()
+                .any(|capability| capability == "account_catalog")
+    }
+
+    fn account_scope(&self) -> Result<AccountFence, ConnectionError> {
+        if !self.alive || !self.is_account_guardian() {
+            return Err(ConnectionError::FeatureUnavailable);
+        }
+        self.account_fence
+            .clone()
+            .ok_or(ConnectionError::FeatureUnavailable)
+    }
+
+    pub async fn account_catalog_list(
+        &mut self,
+        filter: AccountCatalogFilter,
+        limit: u32,
+        cursor: String,
+    ) -> Result<AccountCatalogPage, ConnectionError> {
+        let fence = self.account_scope()?;
+        let result = self
+            .request(managed_request::Operation::AccountCatalogList(
+                AccountCatalogList {
+                    fence: Some(fence),
+                    filter: Some(filter),
+                    limit,
+                    cursor,
+                },
+            ))
+            .await?;
+        match result {
+            managed_response::Result::AccountCatalogPage(page) => Ok(page),
+            _ => {
+                self.close();
+                Err(ConnectionError::IncompatibleVersion)
+            }
+        }
+    }
+
+    pub async fn account_catalog_inspect(
+        &mut self,
+        session_id: String,
+        run_id: String,
+    ) -> Result<AccountCatalogRow, ConnectionError> {
+        let fence = self.account_scope()?;
+        let result = self
+            .request(managed_request::Operation::AccountCatalogInspect(
+                AccountCatalogInspect {
+                    fence: Some(fence),
+                    session_id,
+                    run_id,
+                },
+            ))
+            .await?;
+        match result {
+            managed_response::Result::AccountCatalogRow(row) => Ok(row),
+            _ => {
+                self.close();
+                Err(ConnectionError::IncompatibleVersion)
+            }
+        }
+    }
+
+    fn account_task_target(&self, row: &AccountCatalogRow) -> Result<AccountCatalogInspect, ConnectionError> {
+        Ok(AccountCatalogInspect {
+            fence: Some(self.account_scope()?),
+            session_id: row.session_id.clone(),
+            run_id: row.run_id.clone(),
+        })
+    }
+
+    pub(crate) async fn account_task_output(&mut self, row: &AccountCatalogRow) -> Result<AccountTaskOutput, ConnectionError> {
+        let target = self.account_task_target(row)?;
+        match self.request(managed_request::Operation::AccountTaskOutput(target)).await? {
+            managed_response::Result::AccountTaskOutput(output) => Ok(output),
+            _ => Err(ConnectionError::IncompatibleVersion),
+        }
+    }
+
+    pub(crate) async fn account_task_rename(&mut self, row: &AccountCatalogRow, label: String) -> Result<AccountCatalogRow, ConnectionError> {
+        let target = self.account_task_target(row)?;
+        match self.request(managed_request::Operation::AccountTaskRename(AccountTaskRename {
+            target: Some(target), label,
+        })).await? {
+            managed_response::Result::AccountCatalogRow(row) => Ok(row),
+            _ => Err(ConnectionError::IncompatibleVersion),
+        }
+    }
+
+    /// Receipts report the stop request; task acceptance and review stay separate.
+    pub async fn account_stop(
+        &mut self,
+        target: Option<AccountStopTarget>,
+        project_id: String,
+    ) -> Result<AccountStopReceipts, ConnectionError> {
+        let fence = self.account_scope()?;
+        let result = self
+            .request(managed_request::Operation::AccountStop(AccountStop {
+                fence: Some(fence),
+                target,
+                project_id,
+            }))
+            .await?;
+        match result {
+            managed_response::Result::AccountStopReceipts(receipts) => Ok(receipts),
+            _ => {
+                self.close();
+                Err(ConnectionError::IncompatibleVersion)
+            }
+        }
     }
 
     fn valid_terminal(&self, state: &TerminalState) -> bool {
@@ -746,18 +1099,16 @@ impl HostClient {
                         ConnectionError::PermissionDenied
                     }
                     Ok(ManagedErrorCode::ManagedNotFound) => ConnectionError::NotFound,
-                    Ok(ManagedErrorCode::ManagedConflict) => ConnectionError::Conflict,
+                    Ok(ManagedErrorCode::ManagedConflict)
+                    | Ok(ManagedErrorCode::ManagedInputConflict) => ConnectionError::Conflict,
+                    Ok(ManagedErrorCode::ManagedDeliveryUnknown) => {
+                        ConnectionError::DeliveryUnknown
+                    }
                     Ok(ManagedErrorCode::ManagedCapacityExceeded) => {
                         ConnectionError::CapacityExceeded
                     }
                     _ => ConnectionError::CompanionUnavailable,
                 };
-                if matches!(
-                    error,
-                    ConnectionError::StaleAttachment | ConnectionError::IncompatibleVersion
-                ) {
-                    self.close();
-                }
                 Err(error)
             }
             result => Ok(result),
@@ -767,7 +1118,9 @@ impl HostClient {
     fn close(&mut self) {
         self.alive = false;
         self.fence = None;
-        let _ = self.child.start_kill();
+        if let Some(child) = &mut self.child {
+            let _ = child.start_kill();
+        }
     }
 }
 
@@ -818,7 +1171,6 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     #[test]
     fn wsl_transport_uses_explicit_guest_and_literal_native_arguments() {
         let profile = SshProfile { target: "wsl".into(), config_file: None,

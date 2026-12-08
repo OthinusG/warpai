@@ -35,7 +35,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: agent-communication-${{ github.ref }}-${{ inputs.protocol_only }}-${{ inputs.check_app }}-${{ inputs.capture_ui }}-${{ inputs.native_windows_only }}
+  group: agent-communication-${{ github.ref }}-${{ inputs.protocol_only }}-${{ inputs.check_app }}-${{ inputs.capture_ui }}-${{ inputs.native_windows_only }}-${{ inputs.network_only }}-${{ inputs.windows_only }}-${{ inputs.wsl_acceptance }}
   cancel-in-progress: true
 jobs:
   system-network:
@@ -253,6 +253,7 @@ jobs:
           cargo test -p warpai --lib terminal::view::wsl_peer::tests --locked
           cargo test -p warpai --lib native_bootstrap_reports_remote_shell_pid_on_every_desktop --locked
           cargo test -p warpai --lib remote_powershell_bootstrap --locked
+          cargo test -p warpai --lib parse_guarded_task_attachment_lifetime --locked
           cargo test -p warpai --lib subshell_init_scripts_enable_raw_input_for_injected_bootstrap --locked
           cargo test -p warpai --lib windows_ssh_powershell_seed_is_minified --locked
           cargo test -p warp_terminal remote_powershell_completions_follow_host_os --locked
@@ -279,13 +280,23 @@ jobs:
           cargo test -p warpai --lib file_location_respects_remote_path_flavor --locked
       - name: Prepare disposable WSL2
         if: ${{ inputs.wsl_acceptance }}
+        timeout-minutes: 10
         uses: Vampire/setup-wsl@d1da7f2c0322a5ee4f24975344f67fc0f5baf364 # v7.0.0
         with:
           distribution: Ubuntu-22.04
           wsl-version: 2
           set-as-default: 'false'
           wsl-shell-user: root
-          additional-packages: build-essential protobuf-compiler pkg-config libssl-dev zlib1g-dev git git-lfs curl
+      - name: Install WSL build dependencies
+        if: ${{ inputs.wsl_acceptance }}
+        timeout-minutes: 20
+        shell: wsl-bash_Ubuntu-22.04 {0}
+        run: |
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt=(apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30)
+          "${apt[@]}" -o Acquire::Languages=none -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false update
+          "${apt[@]}" install -y --no-install-recommends build-essential protobuf-compiler pkg-config libssl-dev zlib1g-dev git git-lfs curl
       - name: Build source-matched Linux Companion inside Windows WSL
         if: ${{ inputs.wsl_acceptance }}
         shell: wsl-bash_Ubuntu-22.04 {0}
@@ -299,7 +310,7 @@ jobs:
           WARP_TEST_WSL_ROOT: /home/warpai-test/project spaces 多语言
           WARP_TEST_WSL_COMPANION: /home/warpai-test/.config/warpai/wsl/bin/warpai-wsl-companion
         run: |
-          cargo test -p warp-agent-bus --test wsl_workspace --locked -- --ignored --nocapture
+          cargo test -p warp-agent-bus --test wsl_workspace --locked -- --ignored --nocapture --test-threads=1
           if ($LASTEXITCODE -ne 0) { throw 'Real WSL workspace acceptance failed' }
       - name: Build Windows native review executable
         if: ${{ inputs.capture_ui || inputs.native_windows_only }}
@@ -381,7 +392,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
       - name: Save Windows native Rust outputs
-        if: ${{ !cancelled() && steps.native-cache.outcome == 'success' && steps.native-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && (!inputs.wsl_acceptance || (success() && (!inputs.protocol_only || inputs.check_app || inputs.capture_ui || inputs.native_windows_only))) && steps.native-cache.outcome == 'success' && steps.native-cache.outputs.cache-hit != 'true' }}
         timeout-minutes: 15
         continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -474,6 +485,7 @@ jobs:
           cargo test -p warpai --lib terminal::view::wsl_peer::tests --locked
           cargo test -p warpai --lib native_bootstrap_reports_remote_shell_pid_on_every_desktop --locked
           cargo test -p warpai --lib remote_powershell_bootstrap --locked
+          cargo test -p warpai --lib parse_guarded_task_attachment_lifetime --locked
           cargo test -p warpai --lib subshell_init_scripts_enable_raw_input_for_injected_bootstrap --locked
           cargo test -p warpai --lib windows_ssh_powershell_seed_is_minified --locked
           cargo test -p warp_terminal remote_powershell_completions_follow_host_os --locked

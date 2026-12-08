@@ -70,7 +70,7 @@ async fn controlled_agent_terminal(profile: &SshProfile) {
     let launch = TerminalLaunch { fence: owner.fence().cloned(), session_id: Uuid::new_v4().to_string(),
         executable: "/bin/sh".into(), arguments: vec!["-c".into(),
             "printf 'REMOTE_ROOT=%s\\n' \"$PWD\"; while IFS= read -r input; do printf 'RECEIVED=%s\\n' \"$input\"; done".into()],
-        columns: 80, rows: 24, agent_program: None, working_directory: None };
+        columns: 80, rows: 24, agent_program: None, working_directory: None, guarded: false, label: None, session_kind: None };
     let state = owner.terminal_launch(launch.clone()).await.unwrap();
     assert_eq!(
         owner.terminal_launch(launch).await.unwrap().run_id,
@@ -86,7 +86,13 @@ async fn controlled_agent_terminal(profile: &SshProfile) {
         .to_vec();
     input.input_sequence = 1;
     next.terminal_control(input.clone()).await.unwrap();
-    assert!(next.terminal_control(input).await.is_err());
+    let retry = next.terminal_control(input.clone()).await.unwrap();
+    assert_eq!(retry.accepted_input_sequence, 1);
+    input.input.push(b'!');
+    assert_eq!(
+        next.terminal_control(input).await.unwrap_err(),
+        warp_agent_bus::ssh_remote::ConnectionError::Conflict
+    );
     terminal_output(
         &mut next,
         &attached,
@@ -224,6 +230,9 @@ async fn controlled_two_agents(profile: &SshProfile, receiver_profile: &SshProfi
                 columns: 1000,
                 rows: 24,
                 agent_program: Some("fixture".into()), working_directory: None,
+                guarded: false,
+                label: None,
+                session_kind: None,
             })
             .await
             .unwrap();
@@ -713,6 +722,7 @@ async fn controlled_remote_files(files: &warp_agent_bus::ssh_files::RemoteFiles)
         ConnectionError::ConnectionLost
     );
     files.reconnect().await.unwrap();
+    assert_eq!(files.current_hash(&absolute).await.unwrap(), hash);
     assert_eq!(
         std::fs::read(files.download(&absolute).await.unwrap().0).unwrap(),
         bytes
@@ -853,4 +863,122 @@ async fn native_ssh_file_tools_master_revokes_existing_clients_but_not_native_ss
     assert!(std::fs::read(cache).unwrap().is_empty());
     files.control(ProjectFilesRequest { action: ProjectFileAction::ProjectFileDelete as i32,
         path: relative, ..Default::default() }).await.unwrap();
+}
+#[path = "support/guarded_reconnect.rs"]
+mod guarded_reconnect;
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires a disposable Unix OpenSSH fixture"]
+async fn controlled_ssh_guardian_retains_exact_run_across_bridge_exit() {
+    fn quote(value: &str) -> String {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
+
+    let config = std::env::var_os("WARP_TEST_SSH_CONFIG").expect("Controlled SSH config");
+    let root = std::env::var("WARP_TEST_REMOTE_ROOT").expect("Remote fixture root");
+    let helper = std::env::var("WARP_TEST_COMPANION_PATH").expect("Owned companion path");
+    let state = tempfile::tempdir().unwrap();
+    let invocation = format!("env {} {}", quote(&format!("XDG_DATA_HOME={}", state.path().display())), quote(&helper));
+    let remote_command = format!(
+        "exec {invocation} --guardian-stdio ssh",
+    );
+    let tty_resume = |session_id: &str| {
+        let run = format!(
+            "before=$(stty -g) || exit 10; {invocation} ctl resume --id {}; result=$?; if [ \"$result\" -ne 0 ]; then printf 'GUARDIAN_CLI_TTY_ERROR=exit_%s\\n' \"$result\"; exit \"$result\"; fi; after=$(stty -g) || exit 11; if [ \"$after\" != \"$before\" ]; then printf '%s\\n' GUARDIAN_CLI_TTY_ERROR=mode_mismatch; exit 12; fi; printf '%s\\n' GUARDIAN_CLI_TTY_RESTORED",
+            quote(session_id),
+        );
+        let mut command = tokio::process::Command::new("ssh");
+        command.arg("-F").arg(&config)
+            .args(["-tt", "-o", "BatchMode=yes", "--", "warpai-test", &run]);
+        command
+    };
+    let bridge = || {
+        let mut command = tokio::process::Command::new("ssh");
+        command.arg("-F").arg(&config)
+            .args(["-T", "-o", "BatchMode=yes", "--", "warpai-test", &remote_command]);
+        command
+    };
+    let cli = |args: &[String], tty: bool| {
+        let arguments = args.iter().map(|argument| quote(argument)).collect::<Vec<_>>().join(" ");
+        let run = format!("cd {} && exec {invocation} ctl {arguments}", quote(&root));
+        let mut command = tokio::process::Command::new("ssh");
+        command.arg("-F").arg(&config)
+            .args([if tty { "-tt" } else { "-T" }, "-o", "BatchMode=yes", "--", "warpai-test", &run]);
+        command
+    };
+    guarded_reconnect::verify_cli_launch_and_resume(
+        cli, "/bin/sh",
+        vec!["-c".into(), "printf 'GUARDIAN_PID=%s\\nSTARTED\\n' \"$$\"; while IFS= read -r line; do printf 'GUARDIAN_ECHO=%s\\n' \"$line\"; done".into()],
+        std::time::Duration::from_secs(12),
+    ).await;
+    guarded_reconnect::verify_guarded_reconnect(
+        &root, std::time::Duration::from_secs(12), bridge, Some(&tty_resume),
+    ).await;
+    let agent = std::env::var("WARP_TEST_AGENT_FIXTURE").expect("Owned native Agent fixture executable");
+    guarded_reconnect::verify_detached_agent_delivery(&root, &agent, bridge).await;
+    guarded_reconnect::verify_cli_stop_survives_caller(&root, &helper, bridge()).await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "requires a disposable Windows OpenSSH fixture"]
+async fn controlled_windows_ssh_guardian_retains_exact_conpty() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let config = std::env::var_os("WARP_TEST_SSH_CONFIG").expect("Controlled SSH config");
+    let root = std::env::var("WARP_TEST_REMOTE_ROOT").expect("Remote fixture root");
+    let helper = std::env::var("WARP_TEST_COMPANION_PATH").expect("Owned companion path");
+    let powershell = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let encode = |script: &str| STANDARD.encode(
+        script.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>()
+    );
+    let ssh = |terminal: &str, script: &str| {
+        let remote = format!(
+            "powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -EncodedCommand {}", encode(script)
+        );
+        let mut command = tokio::process::Command::new("ssh");
+        command.arg("-F").arg(&config)
+            .args([terminal, "-o", "BatchMode=yes", "--", "warpai-test", &remote]);
+        command
+    };
+    let helper = helper.replace('\'', "''");
+    let bridge = || ssh("-T", &format!("& '{helper}' --guardian-stdio ssh; exit $LASTEXITCODE"));
+    let bootstrap = include_str!("../../../app/assets/bundled/bootstrap/pwsh.ps1")
+        .split_once("#region Warpai session control").unwrap().1
+        .split_once("#endregion").unwrap().0;
+    let bootstrap_file = std::path::Path::new(&root).parent().unwrap().join("warpai-control.ps1");
+    std::fs::write(&bootstrap_file, bootstrap).unwrap();
+    let resume = |session_id: &str| ssh("-tt", &format!(
+        "$before = [Console]::TreatControlCAsInput; & '{helper}' ctl resume --id '{session_id}'; \
+         if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}; \
+         if ([Console]::TreatControlCAsInput -ne $before) {{ exit 12 }}; \
+         [Console]::WriteLine('GUARDIAN_CLI_TTY_RESTORED')"
+    ));
+    let cli = |args: &[String], tty: bool| {
+        let literal = |value: &str| format!("'{}'", value.replace('\'', "''"));
+        let arguments = args.iter().map(|argument| literal(argument)).collect::<Vec<_>>().join(" ");
+        let invoke = if tty {
+            let source = literal(bootstrap_file.to_str().unwrap());
+            format!(". {source}; if (-not (Get-Command warpai -CommandType Function -ErrorAction SilentlyContinue)) {{ exit 13 }}; warpai {arguments}")
+        } else {
+            format!("& '{helper}' ctl {arguments}")
+        };
+        ssh(if tty { "-tt" } else { "-T" }, &format!(
+            "Set-Location -LiteralPath {}; {invoke}; exit $LASTEXITCODE",
+            literal(&root),
+        ))
+    };
+    let run_arguments = vec![
+        "-NoLogo".into(), "-NoProfile".into(), "-EncodedCommand".into(),
+        encode("$ErrorActionPreference='Stop'; [Console]::WriteLine('GUARDIAN_PID=' + $PID); [Console]::WriteLine('STARTED'); while ($null -ne ($line = [Console]::ReadLine())) { [Console]::WriteLine('GUARDIAN_ECHO=' + $line) }"),
+    ];
+    guarded_reconnect::verify_cli_launch_and_resume(
+        cli, powershell.to_str().unwrap(), run_arguments.clone(), std::time::Duration::from_secs(12),
+    ).await;
+    guarded_reconnect::verify_guarded_command(
+        &root, std::time::Duration::from_secs(12), bridge, Some(&resume),
+        powershell.to_str().unwrap(),
+        run_arguments,
+    ).await;
 }

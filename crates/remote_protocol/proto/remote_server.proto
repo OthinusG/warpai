@@ -47,7 +47,8 @@ message ServerMessage {
 
 // Managed SSH control is explicitly admitted; it never invokes legacy handlers.
 message ManagedRequest {
-  reserved 3, 6;
+  reserved 3, 6, 12;
+  reserved "account_catalog_watch";
   oneof operation {
     ManagedInitialize initialize = 1;
     ProjectOpen project_open = 2;
@@ -56,10 +57,17 @@ message ManagedRequest {
     ProjectTasksRequest project_tasks = 7;
     ProjectFilesRequest project_files = 8;
     GuestMcpBind guest_mcp_bind = 9;
+    AccountCatalogList account_catalog_list = 10;
+    AccountCatalogInspect account_catalog_inspect = 11;
+    AccountStop account_stop = 13;
+    GuardedProjectOpen guarded_project_open = 14;
+    AccountTaskRename account_task_rename = 15;
+    AccountCatalogInspect account_task_output = 16;
   }
 }
 message ManagedResponse {
-  reserved 3, 6;
+  reserved 3, 6, 12;
+  reserved "account_catalog_events";
   oneof result {
     ManagedInitialized initialized = 1;
     ProjectOpened project_opened = 2;
@@ -68,6 +76,10 @@ message ManagedResponse {
     ProjectTasksResult project_tasks = 7;
     ProjectFilesResult project_files = 8;
     GuestMcpBound guest_mcp_bound = 9;
+    AccountCatalogPage account_catalog_page = 10;
+    AccountCatalogRow account_catalog_row = 11;
+    AccountStopReceipts account_stop_receipts = 13;
+    AccountTaskOutput account_task_output = 16;
   }
 }
 // WSL guest-only admission; peer ancestry is verified by the private Linux service.
@@ -97,10 +109,109 @@ message ManagedInitialized {
   string architecture = 4;
   repeated string capabilities = 5;
   string account_id = 6;
+  // Present only on account-guardian admission; validated independently of ManagedFence.
+  AccountFence account_fence = 7;
+  CurrentGuardedSession current_guarded_session = 8;
+}
+message CurrentGuardedSession {
+  string session_id = 1;
+  string run_id = 2;
+}
+// Binds catalog operations to one verified guardian boot and connection.
+message AccountFence {
+  string guardian_id = 1;
+  string boot_id = 2;
+  string connection_id = 3;
+}
+// Logical scope and project only; never a filesystem path.
+message AccountCatalogFilter {
+  string scope_id = 1;
+  string project_id = 2;
+}
+message AccountCatalogList {
+  AccountFence fence = 1;
+  AccountCatalogFilter filter = 2;
+  // Default 16, maximum 32.
+  uint32 limit = 3;
+  string cursor = 4;
+}
+message AccountCatalogInspect {
+  AccountFence fence = 1;
+  string session_id = 2;
+  string run_id = 3;
+}
+message AccountTaskRename {
+  AccountCatalogInspect target = 1;
+  string label = 2;
+}
+message AccountTaskOutput {
+  bytes output = 1;
+  bool truncated = 2;
+}
+// Non-secret metadata only: no argv, environment, paths, screen or attachment tokens.
+message AccountCatalogRow {
+  string session_id = 1;
+  string run_id = 2;
+  string project_id = 3;
+  string kind = 4;
+  string policy = 5;
+  optional string label = 6;
+  string state = 7;
+  uint64 created_seq = 8;
+  uint64 mru_seq = 9;
+  int64 observed_ms = 10;
+  optional int32 exit_status = 11;
+  // Observed writer epoch; explicit takeover presents this generation.
+  uint64 attachment_generation = 12;
+  // Read-only observation for the matching live generation; omitted if unavailable.
+  optional bool writer_attached = 13;
+}
+message AccountCatalogPage {
+  repeated AccountCatalogRow rows = 1;
+  uint32 total = 2;
+  uint64 revision = 3;
+  optional string next = 4;
+}
+message AccountStopTarget {
+  string session_id = 1;
+  string run_id = 2;
+}
+message AccountStop {
+  AccountFence fence = 1;
+  // Empty target means the immediate recipient run set; never a wildcard scan.
+  AccountStopTarget target = 2;
+  string project_id = 3;
+}
+enum AccountStopOutcome {
+  ACCOUNT_STOP_OUTCOME_UNSPECIFIED = 0;
+  ACCOUNT_STOP_OUTCOME_REQUESTED = 1;
+  ACCOUNT_STOP_OUTCOME_OBSERVED = 2;
+  ACCOUNT_STOP_OUTCOME_UNKNOWN = 3;
+}
+message AccountStopReceipt {
+  string session_id = 1;
+  string run_id = 2;
+  AccountStopOutcome outcome = 3;
+  optional int32 exit_status = 4;
+}
+enum AccountStopStatus {
+  ACCOUNT_STOP_STATUS_UNSPECIFIED = 0;
+  ACCOUNT_STOP_STATUS_COMPLETED = 1;
+  ACCOUNT_STOP_STATUS_PARTIAL = 2;
+  ACCOUNT_STOP_STATUS_REJECTED = 3;
+}
+message AccountStopReceipts {
+  repeated AccountStopReceipt receipts = 1;
+  AccountStopStatus status = 2;
 }
 message ProjectOpen {
   ManagedFence fence = 1;
   string root = 2;
+}
+message GuardedProjectOpen {
+  ManagedFence fence = 1;
+  string session_id = 2;
+  string run_id = 3;
 }
 message ProjectOpened {
   ManagedFence fence = 1;
@@ -118,6 +229,10 @@ enum ManagedErrorCode {
   MANAGED_CONFLICT = 7;
   MANAGED_CAPACITY_EXCEEDED = 8;
   MANAGED_NOT_FOUND = 9;
+  // Same attachment sequence with different bytes, or a skipped/reversed sequence.
+  MANAGED_INPUT_CONFLICT = 10;
+  // The receipt is no longer retained; the input may or may not have been written.
+  MANAGED_DELIVERY_UNKNOWN = 11;
 }
 message ManagedError { ManagedErrorCode code = 1; }
 message ProjectTasksRequest {
@@ -192,6 +307,18 @@ message TerminalLaunch {
   optional string agent_program = 7;
   // Preserve native relative CLI arguments when the selected project differs from shell cwd.
   optional string working_directory = 8;
+  // Immutable launch-time policy; guarded runs survive connection loss.
+  bool guarded = 9;
+  // Nonsecret display label; labels are selectors, never task or authority IDs.
+  optional string label = 10;
+  // Required exactly when guarded; shell/command sessions create no Agent binding.
+  optional TerminalSessionKind session_kind = 11;
+}
+enum TerminalSessionKind {
+  TERMINAL_SESSION_KIND_UNSPECIFIED = 0;
+  TERMINAL_SESSION_KIND_AGENT = 1;
+  TERMINAL_SESSION_KIND_SHELL = 2;
+  TERMINAL_SESSION_KIND_COMMAND = 3;
 }
 enum TerminalAction {
   TERMINAL_ACTION_UNSPECIFIED = 0;
@@ -201,6 +328,10 @@ enum TerminalAction {
   TERMINAL_RESIZE = 5;
   TERMINAL_STOP = 6;
   TERMINAL_RELEASE = 7;
+  // Acquire the single writable attachment; conflicted writers require takeover.
+  TERMINAL_ATTACH = 8;
+  // Release the writable attachment and leave the native run alive.
+  TERMINAL_DETACH = 9;
 }
 message TerminalControl {
   reserved 4;
@@ -213,6 +344,12 @@ message TerminalControl {
   uint64 input_sequence = 8;
   uint32 columns = 9;
   uint32 rows = 10;
+  // Runtime-issued writer identity; empty on legacy connection-owned controls.
+  string attachment_id = 11;
+  uint64 attachment_generation = 12;
+  // Explicitly fence the observed writer generation on a conflicted attach.
+  bool takeover = 13;
+  uint64 resize_sequence = 14;
 }
 message TerminalState {
   reserved 4, 5;
@@ -229,6 +366,33 @@ message TerminalState {
   bool input_failed = 13;
   bool output_closed = 14;
   optional bool processes_active = 15;
+  // Recorded launch-time policy, writer identity and display label.
+  optional bool guarded = 16;
+  optional string label = 17;
+  uint64 attachment_generation = 18;
+  string attachment_id = 19;
+  // Receipt for the requested or most recent human input; legacy states omit it.
+  optional InputReceipt input_receipt = 20;
+  uint64 accepted_resize_sequence = 21;
+}
+// Queue acceptance is not native write completion, Agent acknowledgement or task
+// execution. A receipt is a selector, never an authority credential.
+enum InputDisposition {
+  INPUT_DISPOSITION_UNSPECIFIED = 0;
+  INPUT_ACCEPTED = 1;
+  INPUT_WRITING = 2;
+  INPUT_WRITTEN = 3;
+  INPUT_CANCELLED = 4;
+  INPUT_FAILED = 5;
+  INPUT_UNKNOWN = 6;
+}
+message InputReceipt {
+  uint64 attachment_generation = 1;
+  uint64 input_sequence = 2;
+  string receipt_id = 3;
+  InputDisposition disposition = 4;
+  // Bytes handed to the native writer; not proof that the program processed them.
+  uint64 written_bytes = 5;
 }
 // Legacy upstream protocol declarations below are retained for existing callers.
 message Initialize {}

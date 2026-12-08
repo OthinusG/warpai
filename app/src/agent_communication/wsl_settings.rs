@@ -2,7 +2,7 @@
 use super::{setup, AgentCommunication};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, sync::{Arc, Mutex}, time::{Duration, Instant}};
+use std::{collections::BTreeSet, path::PathBuf, sync::{Arc, Mutex}, time::{Duration, Instant}};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use warpui::{AppContext, ModelContext, SingletonEntity};
 
@@ -115,6 +115,8 @@ pub(crate) struct Preferences {
     pub distribution: Option<String>,
     #[serde(default)]
     pub user: Option<String>,
+    #[serde(default, rename = "guarded_accounts", skip_serializing)]
+    _legacy_guarded_accounts: BTreeSet<(String, String)>,
 }
 
 #[derive(Default)]
@@ -173,6 +175,7 @@ impl WslSettings {
                 && self.preferences.user.as_deref() == Some(target.user.as_str())
         })
     }
+
     pub fn load(path: PathBuf) -> Self {
         let preferences = std::fs::read(&path)
             .ok()
@@ -242,6 +245,7 @@ impl AgentCommunication {
     ) {
         self.configure_wsl_inner(enabled, target, None, None, ctx);
     }
+
 
     pub(crate) fn select_wsl_agent(&mut self, command: String, ctx: &mut ModelContext<Self>) {
         if self.wsl.busy || !self.wsl.preferences.enabled {
@@ -714,6 +718,8 @@ fn parse(bytes: &[u8], commands: &[String]) -> Result<(String, Vec<(String, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+
     #[test]
     fn installation_progress_accepts_only_fixed_phases_and_bounds_history() {
         let target = Target::new("Ubuntu Test", "guest", "/home/guest").unwrap();

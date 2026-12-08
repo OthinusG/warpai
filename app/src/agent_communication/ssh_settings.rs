@@ -1,7 +1,7 @@
 //! SSH account selection and remote-owned native MCP preferences.
 use super::{setup, AgentCommunication};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::{BTreeMap, BTreeSet}, path::PathBuf};
 use warp_agent_bus::{ssh_files::SshConnection, ssh_remote::SshProfile};
 use warpui::{AppContext, ModelContext, SingletonEntity};
 
@@ -37,6 +37,11 @@ impl Target {
 pub(crate) struct Preferences {
     pub enabled: bool,
     pub selected: Option<String>,
+    /// Development preference; never promoted to an unverified account.
+    #[serde(default, rename = "guardian", skip_serializing)]
+    _legacy_guardian: bool,
+    #[serde(default, rename = "guarded_services", skip_serializing)]
+    _legacy_guarded_services: BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -65,6 +70,7 @@ impl SshSettings {
     pub fn selected_target(&self) -> Option<&Target> {
         self.targets.iter().find(|target| Some(&target.key) == self.preferences.selected.as_ref())
     }
+
 }
 
 pub(crate) fn logged_in_views(app: &AppContext) -> Vec<warpui::ViewHandle<crate::terminal::TerminalView>> {
@@ -137,11 +143,15 @@ impl AgentCommunication {
         ctx.notify();
     }
 
-    fn save_ssh_preferences(&mut self) {
-        if self.ssh.path.as_os_str().is_empty() { return; }
+
+    fn save_ssh_preferences(&mut self) -> bool {
+        if self.ssh.path.as_os_str().is_empty() {
+            return true;
+        }
         let result = serde_json::to_vec_pretty(&self.ssh.preferences)
             .map_err(anyhow::Error::from).and_then(|bytes| setup::atomic_write(&self.ssh.path, &bytes));
         if result.is_err() { self.ssh.status = "Could not save SSH Remote preferences.".into(); }
+        result.is_ok()
     }
 
     pub(crate) fn configure_ssh(&mut self, action: warp_agent_bus::wsl_setup::Action,
@@ -261,7 +271,23 @@ mod tests {
         let settings = SshSettings::default();
         assert!(!settings.preferences.enabled);
         let value = serde_json::to_value(&settings.preferences).unwrap();
-        assert_eq!(value, serde_json::json!({"enabled":false,"selected":null}));
+        assert_eq!(
+            value,
+            serde_json::json!({"enabled":false,"selected":null})
+        );
+        let legacy: Preferences =
+            serde_json::from_str(r#"{"enabled":true,"selected":null}"#).unwrap();
+        assert!(legacy.enabled);
+    }
+
+    #[test]
+    fn superseded_guardian_preferences_keep_ordinary_ssh_enabled() {
+        let saved: Preferences = serde_json::from_str(
+            r#"{"enabled":true,"selected":null,"guardian":true,"guarded_services":["one"]}"#,
+        ).unwrap();
+        assert!(saved.enabled);
+        assert_eq!(serde_json::to_value(&saved).unwrap(),
+            serde_json::json!({"enabled":true,"selected":null}));
     }
 
     #[test]
