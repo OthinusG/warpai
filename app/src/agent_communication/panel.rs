@@ -10,6 +10,8 @@ mod usage;
 mod handoff;
 #[path = "panel_memory.rs"]
 mod memory;
+#[path = "panel_processes.rs"]
+mod processes;
 use serde::Deserialize;
 use std::{
     borrow::Cow,
@@ -500,10 +502,12 @@ pub(crate) struct CollaborationPanel {
     last_received: Option<Instant>,
     remote_buttons: [MouseStateHandle; 3],
     remote_connection: Option<SshConnection>,
+    processes: processes::Processes,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
+    GuardedProcess(processes::ProcessAction),
     CopyAgentName(String),
     UsageSettings,
     Memory(memory::MemoryAction),
@@ -632,6 +636,7 @@ impl CollaborationPanel {
             last_received: None,
             remote_buttons: Default::default(),
             remote_connection: None,
+            processes: Default::default(),
         }
     }
 
@@ -789,6 +794,9 @@ impl CollaborationPanel {
         }
         self.visible = visible;
         self.memory = None;
+        if !visible {
+            self.processes.reset();
+        }
         self.generation += 1;
         self.connected = false;
         if visible && !self.preview {
@@ -812,6 +820,7 @@ impl CollaborationPanel {
             let selected = self.selected_ssh(ctx);
             self.remote = selected.as_ref().map(|(profile, _)| profile.clone());
             self.remote_connection = selected.map(|(_, connection)| connection);
+            self.refresh_processes(ctx);
         }
         let enabled = self.communication_enabled(ctx);
         let context = enabled.then(|| self.current_context(ctx)).flatten();
@@ -1549,6 +1558,10 @@ impl TypedActionView for CollaborationPanel {
     type Action = Action;
     fn handle_action(&mut self, action: &Action, ctx: &mut ViewContext<Self>) {
         match action {
+            Action::GuardedProcess(action) => {
+                self.process_action(action, ctx);
+                return;
+            }
             Action::CopyAgentName(name) => {
                 ctx.clipboard().write(warpui::clipboard::ClipboardContent::plain_text(name.clone()));
                 return;
@@ -1975,7 +1988,7 @@ impl TypedActionView for CollaborationPanel {
                         .and_then(|snapshot| snapshot.agent_cursor.clone())
                 }
                 Action::FirstAgents => self.query.agent_after = None,
-                Action::NextFixture | Action::PreviousFixture | Action::UsageSettings | Action::RefreshUsage | Action::CopyAgentName(_) => {}
+                Action::NextFixture | Action::PreviousFixture | Action::UsageSettings | Action::RefreshUsage | Action::CopyAgentName(_) | Action::GuardedProcess(_) => {}
                 Action::Scroll(delta) => {
                     self.scroll.scroll_by((*delta).into_pixels());
                     ctx.notify();
@@ -2060,6 +2073,9 @@ impl View for CollaborationPanel {
     }
     fn render(&self, app: &AppContext) -> Box<dyn Element> {
         let appearance = Appearance::as_ref(app);
+        if self.processes.is_open() {
+            return self.processes.render(appearance);
+        }
         let builder = appearance.ui_builder();
         let theme = appearance.theme();
         if let Some(memory) = &self.memory {
@@ -2077,6 +2093,9 @@ impl View for CollaborationPanel {
             .is_some_and(|form| matches!(form.kind, controls::Kind::Send));
         let mut header = Flex::column().with_spacing(GAP_ROW);
         header.add_child(heading(appearance, warpui::localization::text("Agents Collaboration Mode")));
+        if let Some(entry) = self.processes.entry(appearance) {
+            header.add_child(entry);
+        }
         if !self.preview {
             let mut modes = Flex::row().with_spacing(GAP_ROW);
             for (index, (label, worktree)) in [("Project", false), ("Worktree", true)].into_iter().enumerate() {
@@ -6405,6 +6424,7 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
             .add_named_assertion("SSH tools recover without reconnecting the terminal", |app, window| {
                 warpui::async_assert!(app.read(|ctx| crate::remote_server::selected_session::selected_ssh(ctx, window).is_some()))
             }))
+        .with_steps(processes::guarded_resume_steps(false))
         .with_step(
             TestStep::new("exit owned SSH restores terminal-driven local cwd")
                 .with_action(|app, window, data| {
@@ -6948,8 +6968,48 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
     }));
     #[cfg(windows)]
     if std::env::var_os("WARP_TEST_WSL_ROOT").is_some() {
+        fn wsl_capture_phase(phase: &str) {
+            if let Some(directory) = std::env::var_os(warpui::integration::ARTIFACTS_DIR_ENV_VAR) {
+                let _ = std::fs::write(
+                    std::path::PathBuf::from(directory).join("checkpoint-wsl-phase.txt"),
+                    format!("Native WSL capture phase: {phase}"),
+                );
+            }
+        }
         filenames.extend(["live-wsl-file-explorer.png", "live-wsl-code-editor.png", "live-wsl-collaboration.png", "live-wsl-markdown-preview.png", "live-wsl-file-review.png", "live-wsl-native-pane-switch.png", "settings-wsl-communication.png", "fixture-wsl-installation-running.png", "fixture-wsl-installation-failed.png"].map(str::to_owned));
-        driver = driver.with_step(TestStep::new("select confirmed owned WSL environment").with_action(|app, window, _| {
+        let guest_source_directory = worktree_fixture.clone();
+        driver = driver.with_step(TestStep::new("start an isolated Windows terminal for WSL")
+            .set_timeout(std::time::Duration::from_secs(30))
+            .with_action(move |app, window, data| {
+                wsl_capture_phase("start-terminal");
+                let root = app.root_view::<RootView>(window).unwrap();
+                let workspace = root.read(app, |root, _| root.workspace_view().unwrap().clone());
+                workspace.update(app, |workspace, ctx| workspace.add_tab_with_pane_layout(
+                    crate::pane_group::PanesLayout::SingleTerminal(Box::new(crate::pane_group::NewTerminalOptions {
+                        initial_directory: Some(guest_source_directory.clone()),
+                        hide_homepage: true,
+                        ..Default::default()
+                    })),
+                    std::sync::Arc::new(std::collections::HashMap::new()), None, ctx,
+                ));
+                let group = workspace.read(app, |workspace, _| workspace.active_tab_pane_group().clone());
+                let terminal = group.read(app, |group, ctx| group.active_session_view(ctx).unwrap());
+                data.insert("owned-wsl-source-terminal", terminal.id());
+            })
+            .add_named_assertion_with_data_from_prior_step("isolated Windows terminal is ready", |app, window, data| {
+                let id = *data.get::<_, warpui::EntityId>("owned-wsl-source-terminal").unwrap();
+                warpui::async_assert!(app.read(|ctx| ctx.view_with_id::<crate::terminal::TerminalView>(window, id)
+                    .is_some_and(|terminal| {
+                        let terminal = terminal.as_ref(ctx);
+                        let model = terminal.model.lock();
+                        let blocks = model.block_list();
+                        terminal.is_login_shell_bootstrapped()
+                            && blocks.is_bootstrapping_precmd_done()
+                            && blocks.active_block().prompt_and_command_grid().grid_handler().reset_grid_ready()
+                    })))
+            }))
+        .with_step(TestStep::new("select confirmed owned WSL environment").with_action(|app, window, data| {
+            wsl_capture_phase("configure-guest");
             std::env::set_var("WARP_TEST_REMOTE_ROOT", std::env::var("WARP_TEST_WSL_ROOT").unwrap());
             app.update(|ctx| super::AgentCommunication::handle(ctx).update(ctx, |model, ctx| {
                 model.wsl.preferences.enabled = true;
@@ -6958,7 +7018,8 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
                 model.wsl.preferences.user = Some(std::env::var("WARP_TEST_WSL_USER").unwrap());
                 ctx.notify();
             }));
-            let terminal = app.views_of_type::<crate::terminal::TerminalView>(window).unwrap()[0].clone();
+            let id = *data.get::<_, warpui::EntityId>("owned-wsl-source-terminal").unwrap();
+            let terminal = app.read(|ctx| ctx.view_with_id::<crate::terminal::TerminalView>(window, id)).unwrap();
             let root = app.root_view::<RootView>(window).unwrap();
             let workspace = root.read(app, |root, _| root.workspace_view().unwrap().clone());
             workspace.update(app, |workspace, ctx| {
@@ -6968,10 +7029,9 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
                     terminal.update(app, |terminal, _| {
                         use crate::terminal::model::ansi::{Handler, InitShellValue, BootstrappedValue, PreexecValue, PrecmdValue};
                         let command = format!("wsl --distribution {}", std::env::var("WARP_TEST_WSL_DISTRIBUTION").unwrap());
+                        wsl_capture_phase("seed-guest-session");
                         let mut model = terminal.model.lock();
                         model.block_list_mut().active_block_mut().start();
-                        // A fresh Windows prompt expects its shell's Reset Grid OSC before input.
-                        model.on_reset_grid();
                         for character in command.chars() {
                             model.block_list_mut().input(character);
                         }
@@ -7014,6 +7074,7 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
                             ..Default::default()
                         });
                     });
+            wsl_capture_phase("wait-for-guest-selection");
         }).add_named_assertion("confirmed WSL selection carries guest user", |app, window| {
             warpui::async_assert!(app.update(|ctx| crate::remote_server::selected_session::selected_ssh(ctx, window)
                 .is_some_and(|(profile, connection)| profile.remote_root == std::env::var("WARP_TEST_WSL_ROOT").unwrap()
@@ -7021,6 +7082,7 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
         }))
         // Guest probe and subsequent RPCs can exceed the default 10-second UI step budget.
         .with_step(TestStep::new("open existing Explorer on WSL").set_post_step_pause(std::time::Duration::from_secs(5)).set_timeout(std::time::Duration::from_secs(60)).with_action(|app, window, _| {
+            wsl_capture_phase("open-guest-explorer");
             let panel = app.views_of_type::<LeftPanelView>(window).unwrap()[0].clone();
             panel.update(app, |panel, ctx| panel.handle_action_with_force_open(&LeftPanelAction::ProjectExplorer, false, ctx));
             let tree = panel.read(app, |panel, ctx| panel.active_file_tree_view(ctx)).unwrap();
@@ -7194,6 +7256,7 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
                 .is_some_and(|views| views.iter().any(|view| view.read(app, |view, ctx| view.wsl_checkpoint_ready(ctx))));
             warpui::async_assert!(guest && preview)
         }))
+        .with_steps(processes::guarded_resume_steps(true))
         .with_step(TestStep::new("show current-account WSL MCP settings").set_timeout(std::time::Duration::from_secs(60)).with_action(|app, window, _| {
             app.update(|ctx| super::AgentCommunication::handle(ctx).update(ctx, |model, ctx| {
                 model.refresh_wsl_targets(ctx);
@@ -7265,6 +7328,17 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
                 });
             }
             if let Some(assertion) = data.get("failed_assertion_name") {
+                for name in [
+                    "confirmed guardian exposes the named process",
+                    "the same PID is attached only in a new split",
+                    "guarded process view returns to its shell",
+                    "source terminal focus and visible panes are restored",
+                    "isolated Windows terminal is ready",
+                ] {
+                    if assertion == name {
+                        let _ = std::fs::write(directory.join("checkpoint-assertion.txt"), name);
+                    }
+                }
                 if assertion == "native run and isolated scope" {
                     eprintln!("Native checkpoint failed: native run and isolated scope");
                     let _ = std::fs::write(directory.join("checkpoint-assertion.txt"), assertion);

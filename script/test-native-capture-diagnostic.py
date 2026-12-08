@@ -29,6 +29,8 @@ with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     (root / "capture").mkdir()
     (root / "capture/checkpoint-assertion.txt").write_text("owned remote tree populated")
+    (root / "processes").mkdir()
+    (root / "processes/checkpoint-assertion.txt").write_text("guarded process view returns to its shell")
     (root / "capture/checkpoint-tree.txt").write_text("Native SSH tree: active=true, current=false, selected=true, attached=false, error=false, roots=0, entries=0\nOwned SSH master alive after capture: False\nunrelated runtime payload")
     (root / "capture/checkpoint-panic.txt").write_text("app/src/agent_communication/panel.rs:4485:1\nunrelated runtime payload")
     (root / "capture/checkpoint-singleton.txt").write_text("Native missing singleton: warpai::terminal::cli_agent_sessions::CLIAgentSessionsModel\nNative missing singleton: settings::Preferences\nNative missing singleton: settings::Setting<warpai::settings::Language>\nNative missing singleton: runtime payload\nNative missing singleton: settings::Preferences/token")
@@ -41,10 +43,11 @@ with tempfile.TemporaryDirectory() as directory:
     (root / "capture/checkpoint-private-git.txt").write_text("Native private Git error: code=7\nunrelated runtime payload")
     (root / "capture/checkpoint-private-git-runner.txt").write_text("Native private Git runner: stage=2, exit=128\nunrelated runtime payload")
     (root / "capture/checkpoint-deadline.txt").write_text("Native collaboration capture exceeded its 420-second deadline\nunrelated runtime payload")
+    (root / "capture/checkpoint-wsl-phase.txt").write_text("Native WSL capture phase: seed-guest-session\nNative WSL capture phase: runtime payload")
     (root / "log").write_text('Owned SSH fixture stage: direct-tests\nOwned SSH fixture stage: secret\nsubprocess.TimeoutExpired: runtime payload\n  File "C:/fixture/verify-ssh-file-tools.py", line 99, in main\nNative SSH file failure: ConnectionLost\nNative SSH file failure: runtime payload\nwarning: crates/agent_bus/src/companion_tasks.rs:637:37\n')
     subprocess.run([sys.executable, str(Path(__file__).with_name("native-capture-diagnostic.py")), "--log", str(root / "log"), "--output", str(root / "diagnostic.json"), "--exit-code", "1"], check=True, stdout=subprocess.DEVNULL)
     diagnostic = json.loads((root / "diagnostic.json").read_text())
-    assert diagnostic["failed_assertions"] == ["owned remote tree populated"]
+    assert diagnostic["failed_assertions"] == ["guarded process view returns to its shell", "owned remote tree populated"]
     assert diagnostic["ssh_master_alive"] == [False]
     assert diagnostic["fixture_stages"] == ["direct-tests"]
     assert diagnostic["fixture_trace_lines"] == [99]
@@ -61,5 +64,6 @@ with tempfile.TemporaryDirectory() as directory:
     assert diagnostic["private_git_errors"] == [7]
     assert diagnostic["private_git_runner"] == [dict(stage=2, exit=128)]
     assert diagnostic["deadline_exceeded"] is True
+    assert diagnostic["wsl_phases"] == ["seed-guest-session"]
     assert "runtime payload" not in json.dumps(diagnostic)
 print("Native capture diagnostic redaction passed")
