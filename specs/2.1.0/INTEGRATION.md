@@ -14,3 +14,17 @@ implementation. Their CLI, product, and wire contracts are recorded in
 - Dispatch communication and remote Companion validation on the integration
   branch, including desktop builds and native capture where supported.
   Keep release workflows outside this validation.
+
+## Collaboration layout correction
+
+Use the existing desktop design tokens and the two annotated overview captures
+as the reference for the affected states. Tasks, Memory, and Agents share a
+heading inset and full-width section rules. The Project overview keeps the
+agent list or empty state, local focus actions, Send to Agent, and History in
+the same section on local, SSH, and WSL projects. Preserve existing button
+availability and the history and task detail flows.
+
+In Features settings, retain the native separator and give it the same
+standard gap above and below the Agent communication, Memory backup, SSH
+Remote, WSL communication, and Data usage boundaries. Check the existing
+native local, SSH, WSL, and settings captures on the corrected commit.

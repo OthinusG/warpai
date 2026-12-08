@@ -6,7 +6,7 @@ use crate::{
         features_page::FeaturesPageView,
         settings_page::{
             render_body_item, render_body_item_label_with_icon, build_toggle_element,
-            render_separator, render_sub_header, LocalOnlyIconState, SettingsWidget, ToggleState,
+            render_separator, render_sub_header, LocalOnlyIconState, SettingsWidget, ToggleState, HEADER_PADDING,
         },
     },
     ui_components::blended_colors,
@@ -280,7 +280,7 @@ impl CommunicationSettingsView {
         } else if let Some(status) = &self.memory_status {
             body.add_child(secondary_text(appearance, status.clone(), None));
         }
-        Container::new(body.finish()).with_margin_bottom(12.).finish()
+        body.finish()
     }
 
     fn update_ssh_dropdown(&self, ctx: &mut ViewContext<Self>) {
@@ -391,6 +391,11 @@ impl View for CommunicationSettingsView {
             .switch(self.switch.clone())
             .check(model.preferences.enabled);
         let switch = if model.busy { switch.disable() } else { switch };
+        let separator = || {
+            Container::new(render_separator(appearance))
+                .with_margin_top(HEADER_PADDING)
+                .finish()
+        };
         let mut body = Flex::column();
         body.add_child(render_sub_header(appearance, text("Agent communication"), None));
         body.add_child(render_body_item::<Action>(
@@ -515,9 +520,9 @@ impl View for CommunicationSettingsView {
                 .finish(),
             );
         }
-        body.add_child(render_separator(appearance));
+        body.add_child(separator());
         body.add_child(self.render_memory_backup(appearance));
-        body.add_child(render_separator(appearance));
+        body.add_child(separator());
         body.add_child(render_sub_header(appearance, text("SSH Remote"), None));
         let ssh = &model.ssh;
         let switch = builder.switch(self.ssh_switch.clone()).check(ssh.preferences.enabled);
@@ -573,7 +578,7 @@ impl View for CommunicationSettingsView {
         }
         #[cfg(windows)]
         {
-            body.add_child(render_separator(appearance));
+            body.add_child(separator());
             body.add_child(render_sub_header(appearance, text("WSL communication"), None));
             let wsl_switch = builder.switch(self.wsl_switch.clone()).check(model.wsl.preferences.enabled);
             let wsl_switch = if model.wsl.busy { wsl_switch.disable() } else { wsl_switch };
@@ -641,7 +646,7 @@ impl View for CommunicationSettingsView {
             }
         }
         Container::new(body.finish())
-            .with_margin_bottom(16.)
+            .with_margin_bottom(HEADER_PADDING)
             .finish()
     }
 }

@@ -32,6 +32,8 @@ Updated 2026-11-17. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
   WSL. Processes follows the confirmed route and resumes in a new split.
   Desktop and CLI share one writer per run; ordinary shells keep their lifecycle.
   Preserve the separate Guardian state and the 2.0.2 account memory library.
+  Project overview sections share full-width rules and a heading inset.
+  Keep Send and History with Agents. Features separators use equal gaps.
 
 - On December 2, 2026, the owner authorized integrating validated Warpai 2.0.0
   and starting the draft workflow. Companion 6.2.0 carries the new memory

@@ -5,13 +5,13 @@ use crate::{
     editor::{EditorView, SingleLineEditorOptions, TextOptions},
     settings_view::{
         features_page::FeaturesPageView,
-        settings_page::{render_sub_header, SettingsWidget},
+        settings_page::{render_sub_header, SettingsWidget, HEADER_PADDING},
     },
     view_components::{Dropdown, DropdownItem},
 };
 use std::{cell::RefCell, collections::HashMap};
 use warpui::{
-    elements::{ChildView, Flex, MouseStateHandle, ParentElement, Shrinkable},
+    elements::{ChildView, Container, Flex, MouseStateHandle, ParentElement, Shrinkable},
     ui_components::{
         button::ButtonVariant,
         components::{UiComponent, UiComponentStyles},
@@ -327,7 +327,9 @@ impl View for UsageSettingsView {
         }
         body.add_child(builder.paragraph(warpui::localization::text("Other agents: usage unsupported.").to_owned())
             .with_style(UiComponentStyles { font_size: Some(12.), ..Default::default() }).build().finish());
-        body.finish()
+        Container::new(body.finish())
+            .with_margin_bottom(HEADER_PADDING)
+            .finish()
     }
 }
 pub(crate) struct UsageWidget(pub(crate) ViewHandle<UsageSettingsView>);

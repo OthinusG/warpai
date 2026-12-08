@@ -53,6 +53,13 @@ const MEMORY_ENTRY_POSITION: &str = "collaboration-memory-entry";
 #[cfg(debug_assertions)]
 const AGENTS_SECTION_POSITION: &str = "collaboration-agents-section";
 
+#[cfg(debug_assertions)]
+const TASKS_SECTION_POSITION: &str = "collaboration-tasks-section";
+#[cfg(debug_assertions)]
+const MEMORY_SECTION_POSITION: &str = "collaboration-memory-section";
+#[cfg(debug_assertions)]
+const AGENT_ACTIONS_POSITION: &str = "collaboration-agent-actions";
+
 fn task_state_label(state: &str, archived: bool, language: warpui::localization::Language) -> String {
     let state = warpui::localization::text_in(language, state);
     if archived {
@@ -113,9 +120,14 @@ fn heading(appearance: &Appearance, text: impl Into<Cow<'static, str>>) -> Box<d
 }
 
 fn section(appearance: &Appearance, content: Box<dyn Element>) -> Box<dyn Element> {
-    Container::new(content)
-        .with_padding(Padding::uniform(GAP_SECTION))
-        .with_border(Border::bottom(1.).with_border_fill(appearance.theme().outline()))
+    Flex::column()
+        .with_child(content)
+        .with_child(
+            Container::new(warpui::elements::Empty::new().finish())
+                .with_border(Border::bottom(1.).with_border_fill(appearance.theme().outline()))
+                .with_margin_top(GAP_SECTION)
+                .finish(),
+        )
         .finish()
 }
 
@@ -1502,7 +1514,7 @@ impl CollaborationPanel {
                     })
                     .collect(),
             });
-            if snapshot.agents.is_empty() {
+            if !snapshot.agents.iter().any(|agent| agent.online) {
                 fixture.sections.push(Section { title: "No participating agents".into(), rows: vec![if self.remote.is_some() { warpui::localization::text("Start an Agent in this remote project.") } else { warpui::localization::text("Start an Agent in this project.") }.into()] });
             }
         }
@@ -2156,6 +2168,49 @@ impl View for CollaborationPanel {
             header.add_child(connection_controls.finish());
         }
         let mut body = Flex::column().with_spacing(GAP_SECTION);
+        let project_overview = !self.preview
+            && !self.worktree_mode
+            && self.form.is_none()
+            && !self.query.history
+            && !self.show_messages
+            && !self.show_spaces
+            && self.query.selected_task.is_none()
+            && live.sections.iter().any(|section| section.title == "Agents");
+        let render_agent_actions = || {
+            let mut actions = Flex::column().with_spacing(GAP_TIGHT);
+            if let Some(snapshot) = &self.snapshot {
+                for row in &snapshot.agents {
+                    if self.remote.is_none()
+                        && row.online
+                        && super::VIEWS
+                            .get()
+                            .and_then(|views| views.lock().ok())
+                            .is_some_and(|views| {
+                                views
+                                    .values()
+                                    .any(|(terminal, _)| terminal == &row.agent.terminal)
+                            })
+                    {
+                        let id = row.agent.id.clone();
+                        actions.add_child(
+                            builder
+                                .button(ButtonVariant::Text, self.focus_buttons[&id].clone())
+                                .with_text_label(format!(
+                                    "Focus {}",
+                                    row.agent.name.chars().take(12).collect::<String>()
+                                ))
+                                .build()
+                                .on_click(move |ctx, _, _| {
+                                    ctx.dispatch_typed_action(Action::FocusAgent(id.clone()))
+                                })
+                                .finish(),
+                        );
+                    }
+                }
+            }
+            actions.add_child(self.render_controls(app));
+            actions.finish()
+        };
         let render_section = |section: &Section| {
             let mut column = Flex::column().with_spacing(GAP_TIGHT);
             column.add_child(heading(appearance, warpui::localization::text(&section.title).to_owned()));
@@ -2176,6 +2231,18 @@ impl View for CollaborationPanel {
                     ).with_padding_left(SECTION_ICON_WIDTH + GAP_ROW).finish()
                 } else { record });
             }
+            if project_overview && section.title == "Agents" {
+                if let Some(empty) = fixture.sections.iter().find(|section| section.title == "No participating agents") {
+                    column.add_child(heading(appearance, warpui::localization::text(&empty.title).to_owned()));
+                    for row in &empty.rows {
+                        column.add_child(detail(appearance, row.clone()));
+                    }
+                }
+                let actions = render_agent_actions();
+                #[cfg(debug_assertions)]
+                let actions = warpui::elements::SavePosition::new(actions, AGENT_ACTIONS_POSITION).finish();
+                column.add_child(actions);
+            }
             let rendered = self::section(appearance, column.finish());
             #[cfg(debug_assertions)]
             if section.title == "Agents" {
@@ -2191,10 +2258,7 @@ impl View for CollaborationPanel {
         let leading_status = !self.worktree_mode && !self.preview && self.remote.is_some() && self.form.is_none();
         if leading_status {
             for section in fixture.sections.iter().filter(|section| {
-                matches!(
-                    section.title.as_str(),
-                    "SSH project" | "Agents" | "No participating agents"
-                )
+                section.title == "SSH project"
             }) {
                 body.add_child(render_section(section));
             }
@@ -2462,13 +2526,14 @@ impl View for CollaborationPanel {
                             }
                         }
                     }
-                    body.add_child(heading(appearance, warpui::localization::text("Tasks")));
+                    let mut tasks = Flex::column().with_spacing(GAP_TIGHT);
+                    tasks.add_child(heading(appearance, warpui::localization::text("Tasks")));
                     if snapshot.tasks.is_empty() {
-                        body.add_child(note(appearance, warpui::localization::text("No tasks on this page.")));
+                        tasks.add_child(note(appearance, warpui::localization::text("No tasks on this page.")));
                     }
                     for task in &snapshot.tasks {
                         let id = task.id.clone();
-                        body.add_child(
+                        tasks.add_child(
                             builder
                                 .button(ButtonVariant::Text, self.task_buttons[&task.id].clone())
                                 .with_custom_label(
@@ -2488,7 +2553,7 @@ impl View for CollaborationPanel {
                                 })
                                 .finish(),
                         );
-                        body.add_child(
+                        tasks.add_child(
                             builder
                                 .span(format!(
                                     "{} · {}",
@@ -2500,7 +2565,7 @@ impl View for CollaborationPanel {
                                 .finish(),
                         );
                         if self.worktree_mode && task.state == "accepted" {
-                            body.add_child(note(appearance, match &task.integration {
+                            tasks.add_child(note(appearance, match &task.integration {
                                 Some(integration) => match &integration.commit {
                                     Some(commit) => {
                                         let __warpai_locale_argument_0 = &(commit.chars().take(8).collect::<String>());
@@ -2566,8 +2631,12 @@ impl View for CollaborationPanel {
                         }
                     }
                     if let Some(buttons) = button_row(buttons) {
-                        body.add_child(buttons);
+                        tasks.add_child(buttons);
                     }
+                    let tasks = section(appearance, tasks.finish());
+                    #[cfg(debug_assertions)]
+                    let tasks = warpui::elements::SavePosition::new(tasks, TASKS_SECTION_POSITION).finish();
+                    body.add_child(tasks);
                     if self.form.is_none() {
                         let button = builder
                             .button(ButtonVariant::Secondary, self.memory_button.clone())
@@ -2578,18 +2647,17 @@ impl View for CollaborationPanel {
                         }).finish();
                         #[cfg(debug_assertions)]
                         let entry = warpui::elements::SavePosition::new(entry, MEMORY_ENTRY_POSITION).finish();
-                        body.add_child(section(
+                        let memory = section(
                             appearance,
                             Flex::column()
                                 .with_spacing(GAP_TIGHT)
                                 .with_child(heading(appearance, warpui::localization::text("Memory")))
-                                .with_child(
-                                    Container::new(Flex::row().with_child(entry).finish())
-                                        .with_padding_left(SECTION_ICON_WIDTH + GAP_ROW)
-                                        .finish(),
-                                )
+                                .with_child(entry)
                                 .finish(),
-                        ));
+                        );
+                        #[cfg(debug_assertions)]
+                        let memory = warpui::elements::SavePosition::new(memory, MEMORY_SECTION_POSITION).finish();
+                        body.add_child(memory);
                     }
                 }
                 if !hide_navigation {
@@ -2618,15 +2686,13 @@ impl View for CollaborationPanel {
             {
                 continue;
             }
-            if section.rows.is_empty() {
+            if project_overview && section.title == "No participating agents" {
                 continue;
             }
-            if leading_status
-                && matches!(
-                    section.title.as_str(),
-                    "SSH project" | "Worktree collaboration" | "Agents" | "No participating agents"
-                )
-            {
+            if section.rows.is_empty() && !(project_overview && section.title == "Agents") {
+                continue;
+            }
+            if leading_status && section.title == "SSH project" {
                 continue;
             }
             body.add_child(render_section(section));
@@ -2825,38 +2891,8 @@ impl View for CollaborationPanel {
                 }
             }
         }
-        if !self.preview && self.form.is_none() && self.snapshot.is_some() {
-            if let Some(snapshot) = &self.snapshot {
-                for row in &snapshot.agents {
-                    if self.remote.is_none()
-                        && row.online
-                        && super::VIEWS
-                            .get()
-                            .and_then(|views| views.lock().ok())
-                            .is_some_and(|views| {
-                                views
-                                    .values()
-                                    .any(|(terminal, _)| terminal == &row.agent.terminal)
-                            })
-                    {
-                        let id = row.agent.id.clone();
-                        body.add_child(
-                            builder
-                                .button(ButtonVariant::Text, self.focus_buttons[&id].clone())
-                                .with_text_label(format!(
-                                    "Focus {}",
-                                    row.agent.name.chars().take(12).collect::<String>()
-                                ))
-                                .build()
-                                .on_click(move |ctx, _, _| {
-                                    ctx.dispatch_typed_action(Action::FocusAgent(id.clone()))
-                                })
-                                .finish(),
-                        );
-                    }
-                }
-            }
-            body.add_child(self.render_controls(app));
+        if !project_overview && !self.preview && self.form.is_none() && self.snapshot.is_some() {
+            body.add_child(render_agent_actions());
         }
         let scroll = ClippedScrollable::vertical(
             self.scroll.clone(),
@@ -2897,6 +2933,28 @@ impl View for CollaborationPanel {
         })
         .finish()
     }
+}
+
+#[cfg(debug_assertions)]
+fn overview_sections_aligned(app: &warpui::App, window: warpui::WindowId) -> bool {
+    app.read(|ctx| {
+        let bounds = |id| ctx.element_position_by_id_at_last_frame(window, id);
+        let (Some(tasks), Some(memory), Some(agents), Some(actions)) = (
+            bounds(TASKS_SECTION_POSITION),
+            bounds(MEMORY_SECTION_POSITION),
+            bounds(AGENTS_SECTION_POSITION),
+            bounds(AGENT_ACTIONS_POSITION),
+        ) else {
+            return false;
+        };
+        [tasks, memory].iter().all(|section| {
+            (section.min_x() - agents.min_x()).abs() < 1.
+                && (section.max_x() - agents.max_x()).abs() < 1.
+        }) && tasks.max_y() <= memory.min_y()
+            && memory.max_y() <= agents.min_y()
+            && actions.min_y() > agents.min_y()
+            && actions.max_y() < agents.max_y()
+    })
 }
 
 #[cfg(debug_assertions)]
@@ -4025,6 +4083,8 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
                     });
                     ctx.notify();
                 });
+            }).add_named_assertion("overview aligns section edges and keeps Agent actions inside Agents", |app, window| {
+                warpui::async_assert!(overview_sections_aligned(app, window))
             }).with_take_screenshot("live-memory-entry.png"));
         let project_keys = ["capture-project-a", "capture-project-b"];
         let global_keys = ["capture-global-a", "capture-global-b"];
@@ -5784,6 +5844,9 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
                             ))
                             && checkpoint_draft(app, window) == "unsent collaboration draft"
                     )
+                })
+                .add_named_assertion("SSH overview keeps the same section alignment and Agent actions", |app, window| {
+                    warpui::async_assert!(overview_sections_aligned(app, window))
                 })
                 .with_take_screenshot("live-ssh-agent.png"),
         )
