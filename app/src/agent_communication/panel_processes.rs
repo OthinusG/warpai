@@ -442,7 +442,7 @@ pub(super) fn guarded_resume_steps(wsl: bool) -> Vec<warpui::integration::TestSt
             ActiveSession, WorkspaceAction,
         },
     };
-    use warpui::integration::TestStep;
+    use warpui::integration::{AssertionOutcome, TestStep};
 
     let scope = if wsl { "WSL" } else { "SSH" };
     let label = format!("ui-guardian-{}", uuid::Uuid::new_v4().simple());
@@ -558,9 +558,10 @@ pub(super) fn guarded_resume_steps(wsl: bool) -> Vec<warpui::integration::TestSt
             )
     };
 
-    let resume = || {
+    let resume = |attempt| {
         let expected = expected.clone();
         let original = original.clone();
+        let diagnostic = Arc::new(std::sync::Mutex::new(String::new()));
         TestStep::new(&format!("Resume the {scope} task from the process panel"))
             .set_timeout(Duration::from_secs(75))
             .with_action({
@@ -590,6 +591,8 @@ pub(super) fn guarded_resume_steps(wsl: bool) -> Vec<warpui::integration::TestSt
             })
             .add_named_assertion(
                 "the same PID is attached only in a new split",
+                {
+                let diagnostic = diagnostic.clone();
                 move |app, window| {
                     let original = original.lock().unwrap();
                     let (pane, count, terminal, _) = original.as_ref().unwrap();
@@ -601,33 +604,43 @@ pub(super) fn guarded_resume_steps(wsl: bool) -> Vec<warpui::integration::TestSt
                     let group = workspace.read(app, |view, _| view.active_tab_pane_group().clone());
                     let correct = group.read(app, |group, ctx| {
                         let focused = group.focused_pane_id(ctx);
-                        group.visible_pane_ids().len() == count + 1
-                            && focused != *pane
-                            && group
-                                .terminal_view_from_pane_id(*pane, ctx)
-                                .is_some_and(|view| {
+                        let split = group.visible_pane_ids().len() == count + 1;
+                        let new_focus = focused != *pane;
+                        let source = group.terminal_view_from_pane_id(*pane, ctx)
+                            .is_some_and(|view| {
                                     view.id() == *terminal
                                         && !view
                                             .as_ref(ctx)
                                             .model
                                             .lock()
                                             .has_guarded_task_attachment()
-                                })
-                            && group
-                                .terminal_view_from_pane_id(focused, ctx)
-                                .is_some_and(|view| {
-                                    let model = view.as_ref(ctx).model.lock();
-                                    model.has_guarded_task_attachment()
-                                        && model
-                                            .block_list()
-                                            .active_block()
-                                            .output_to_string()
-                                            .contains(marker)
-                                })
+                            });
+                        let (pending, attached, pid) = group.terminal_view_from_pane_id(focused, ctx)
+                            .map_or((false, false, false), |view| {
+                                let view = view.as_ref(ctx);
+                                let pending = view.has_pending_command_or_awaiting_completion(ctx);
+                                let model = view.model.lock();
+                                let pid = model.block_list().active_block().output_to_string().contains(marker);
+                                (pending, model.has_guarded_task_attachment(), pid)
+                            });
+                        *diagnostic.lock().unwrap() = format!(
+                            "Native guardian resume: scope={scope}, attempt={attempt}, split={split}, focus={new_focus}, source={source}, pending={pending}, attached={attached}, pid={pid}"
+                        );
+                        split && new_focus && source && attached && pid
                     });
                     warpui::async_assert!(correct)
+                }
                 },
             )
+            .set_on_failure_handler("record native guardian resume state", move |_, _| {
+                if let Some(directory) = std::env::var_os(warpui::integration::ARTIFACTS_DIR_ENV_VAR) {
+                    let _ = std::fs::write(
+                        std::path::PathBuf::from(directory).join("checkpoint-guardian-resume.txt"),
+                        diagnostic.lock().unwrap().as_bytes(),
+                    );
+                }
+                AssertionOutcome::failure("The resumed pane did not show the original process.".into())
+            })
     };
 
     let release = |finish| {
@@ -706,11 +719,11 @@ pub(super) fn guarded_resume_steps(wsl: bool) -> Vec<warpui::integration::TestSt
     let mut steps = vec![
         seed,
         open(),
-        resume(),
+        resume(1),
         release(false),
         restore,
         open(),
-        resume(),
+        resume(2),
         release(true),
     ];
 

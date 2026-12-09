@@ -37,7 +37,7 @@ def main() -> None:
     for checkpoint in args.output.parent.rglob("checkpoint-assertion.txt"):
         log += "\nNative checkpoint failed: " + checkpoint.read_text(errors="replace")
     panic_records = "\n".join(checkpoint.read_text(errors="replace") for checkpoint in args.output.parent.rglob("checkpoint-panic.txt"))
-    for name in ["checkpoint-panic.txt", "checkpoint-singleton.txt", "checkpoint-agent-projection.txt", "checkpoint-deadline.txt", "checkpoint-tree.txt", "checkpoint-worktree.txt", "checkpoint-worktree-creation.txt", "checkpoint-worktree-error.txt", "checkpoint-private-git.txt", "checkpoint-private-git-runner.txt", "checkpoint-wsl-phase.txt"]:
+    for name in ["checkpoint-panic.txt", "checkpoint-singleton.txt", "checkpoint-agent-projection.txt", "checkpoint-deadline.txt", "checkpoint-tree.txt", "checkpoint-worktree.txt", "checkpoint-worktree-creation.txt", "checkpoint-worktree-error.txt", "checkpoint-private-git.txt", "checkpoint-private-git-runner.txt", "checkpoint-wsl-phase.txt", "checkpoint-guardian-resume.txt"]:
         for checkpoint in args.output.parent.rglob(name):
             log += "\n" + checkpoint.read_text(errors="replace")
     locations = sorted({location for location in re.findall(r"((?:app|crates)/[A-Za-z0-9_./-]+\.rs:\d+:\d+)", panic_records.replace("\\", "/")) if (source.parents[3] / location.rsplit(":", 2)[0]).is_file()})
@@ -68,6 +68,14 @@ def main() -> None:
             r"^Native WSL capture phase: (start-terminal|configure-guest|seed-guest-session|wait-for-guest-selection|open-guest-explorer|check-local-collaboration|return-to-guest-pane|start-guarded-process|resume-guarded-process|check-guest-settings)$",
             log, re.MULTILINE,
         ))),
+        "guardian_resume": [dict(
+            scope=scope, attempt=int(attempt),
+            **dict(zip(("split", "focus", "source", "pending", "attached", "pid"),
+                       (value == "true" for value in flags))),
+        ) for scope, attempt, *flags in re.findall(
+            r"^Native guardian resume: scope=(SSH|WSL), attempt=([12]), split=(true|false), focus=(true|false), source=(true|false), pending=(true|false), attached=(true|false), pid=(true|false)$",
+            log, re.MULTILINE,
+        )],
         "remote_editors": [dict(zip(["source", "cache", "loaded"], [value == "true" for value in values])) for values in re.findall(r"Remote editor diagnostic: source=(true|false), cache=(true|false), loaded=(true|false)", log)],
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
