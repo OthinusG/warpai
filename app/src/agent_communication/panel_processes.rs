@@ -456,6 +456,10 @@ pub(super) fn guarded_resume_steps(wsl: bool) -> Vec<warpui::integration::TestSt
         TestStep::new(&format!("Start a real guarded {scope} process"))
             .set_timeout(Duration::from_secs(75))
             .with_action(move |app, window, _| {
+                #[cfg(windows)]
+                if wsl {
+                    super::wsl_capture_phase("start-guarded-process");
+                }
                 let source = app.read(|ctx| {
                     let terminal = ActiveSession::as_ref(ctx).terminal_view_id(window).unwrap();
                     let (profile, connection) = crate::remote_server::selected_session::selected_ssh(ctx, window).unwrap();
@@ -562,6 +566,10 @@ pub(super) fn guarded_resume_steps(wsl: bool) -> Vec<warpui::integration::TestSt
             .with_action({
                 let expected = expected.clone();
                 move |app, window, _| {
+                    #[cfg(windows)]
+                    if wsl {
+                        super::wsl_capture_phase("resume-guarded-process");
+                    }
                     let panel = app.views_of_type::<CollaborationPanel>(window).unwrap()[0].clone();
                     let id = expected.lock().unwrap().as_ref().unwrap().0.clone();
                     panel.update(app, |panel, ctx| {

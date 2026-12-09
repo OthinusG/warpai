@@ -3274,6 +3274,17 @@ impl CollaborationPanel {
 
 /// Exercises fixed fixtures and deterministic local operations in an isolated debug profile.
 #[cfg(debug_assertions)]
+#[cfg(windows)]
+fn wsl_capture_phase(phase: &str) {
+    if let Some(directory) = std::env::var_os(warpui::integration::ARTIFACTS_DIR_ENV_VAR) {
+        let _ = std::fs::write(
+            std::path::PathBuf::from(directory).join("checkpoint-wsl-phase.txt"),
+            format!("Native WSL capture phase: {phase}"),
+        );
+    }
+}
+
+#[cfg(debug_assertions)]
 pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Result<()> {
     use crate::{
         root_view::RootView,
@@ -3343,13 +3354,20 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
         "../../../specs/agent-communication-v2/panel-fixtures.json"
     ))?;
     // Cover startup stalls too; the driver's watchdog starts only after initialization.
+    // WSL runs another workspace and guarded terminal round trip in the same process.
+    let capture_seconds = if cfg!(windows) && std::env::var_os("WARP_TEST_WSL_ROOT").is_some() {
+        540
+    } else {
+        420
+    };
     let deadline_directory = directory.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(420));
+        std::thread::sleep(std::time::Duration::from_secs(capture_seconds));
         // Windows GUI processes may not retain redirected stderr.
+        let message = format!("Native collaboration capture exceeded its {capture_seconds}-second deadline");
         let _ = std::fs::write(deadline_directory.join("checkpoint-deadline.txt"),
-            "Native collaboration capture exceeded its 420-second deadline");
-        eprintln!("Native collaboration capture exceeded its 420-second deadline");
+            &message);
+        eprintln!("{message}");
         std::process::exit(1);
     });
     let output = directory.clone();
@@ -7040,14 +7058,6 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
     }));
     #[cfg(windows)]
     if std::env::var_os("WARP_TEST_WSL_ROOT").is_some() {
-        fn wsl_capture_phase(phase: &str) {
-            if let Some(directory) = std::env::var_os(warpui::integration::ARTIFACTS_DIR_ENV_VAR) {
-                let _ = std::fs::write(
-                    std::path::PathBuf::from(directory).join("checkpoint-wsl-phase.txt"),
-                    format!("Native WSL capture phase: {phase}"),
-                );
-            }
-        }
         filenames.extend(["live-wsl-file-explorer.png", "live-wsl-code-editor.png", "live-wsl-collaboration.png", "live-wsl-markdown-preview.png", "live-wsl-file-review.png", "live-wsl-native-pane-switch.png", "settings-wsl-communication.png", "fixture-wsl-installation-running.png", "fixture-wsl-installation-failed.png"].map(str::to_owned));
         let guest_source_directory = worktree_fixture.clone();
         driver = driver.with_step(TestStep::new("start an isolated Windows terminal for WSL")
@@ -7308,6 +7318,7 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
             warpui::async_assert!(native_tree && native_review)
         }).set_post_step_pause(std::time::Duration::from_secs(5)).with_take_screenshot("live-wsl-native-pane-switch.png"))
         .with_step(TestStep::new("local communication after WSL focus").with_action(|app, window, _| {
+            wsl_capture_phase("check-local-collaboration");
             let panel = app.views_of_type::<LeftPanelView>(window).unwrap()[0].clone();
             panel.update(app, |panel, ctx| panel.handle_action_with_force_open(&LeftPanelAction::Collaboration, false, ctx));
         }).add_named_assertion("communication uses native project", |app, window| {
@@ -7316,6 +7327,7 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
                 && panel.remote_connection.is_none() && panel.snapshot.is_some()))
         }))
         .with_step(TestStep::new("return to original WSL pane without replacing its previews").with_action(|app, window, data| {
+            wsl_capture_phase("return-to-guest-pane");
             let terminal = *data.get::<_, warpui::EntityId>("mixed-wsl-terminal").unwrap();
             let root = app.root_view::<RootView>(window).unwrap();
             let workspace = root.read(app, |root, _| root.workspace_view().unwrap().clone());
@@ -7330,6 +7342,7 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
         }))
         .with_steps(processes::guarded_resume_steps(true))
         .with_step(TestStep::new("show current-account WSL MCP settings").set_timeout(std::time::Duration::from_secs(60)).with_action(|app, window, _| {
+            wsl_capture_phase("check-guest-settings");
             app.update(|ctx| super::AgentCommunication::handle(ctx).update(ctx, |model, ctx| {
                 model.refresh_wsl_targets(ctx);
                 model.maintain_wsl(false, ctx);

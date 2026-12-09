@@ -350,7 +350,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Bundled WSL installation acceptance failed' }
       - name: Capture Windows static collaboration UI
         if: ${{ inputs.capture_ui || inputs.native_windows_only }}
-        timeout-minutes: 30
+        timeout-minutes: 35
         shell: pwsh
         env:
           WARP_COLLABORATION_CAPTURE: ${{ runner.temp }}/collaboration-ui-windows

@@ -167,6 +167,7 @@ def main():
                     print("Owned SSH fixture stage: installed-tests", flush=True)
                     checked_run(test, env=env, timeout=120)
                     executable = args.capture.resolve()
+                    capture_timeout = 570 if windows and env.get("WARP_TEST_WSL_ROOT") else 450
                     for language in args.languages:
                         print("Owned SSH fixture stage: capture", flush=True)
                         env["WARPAI_CAPTURE_LANGUAGE"] = language
@@ -183,7 +184,7 @@ def main():
                                     assert master.poll() is None, "Owned SSH master exited before capture"
                                     # Match the native shell hook instead of hiding home expansion behind an absolute fixture.
                                     env["WARP_TEST_SSH_SOCKET"] = "~/.ssh/" + socket.name
-                                checked_run([str(executable)], cwd=executable.parent, env=env, timeout=450)
+                                checked_run([str(executable)], cwd=executable.parent, env=env, timeout=capture_timeout)
                             finally:
                                 if master is not None:
                                     print(f"Owned SSH master alive after capture: {master.poll() is None}", flush=True)
