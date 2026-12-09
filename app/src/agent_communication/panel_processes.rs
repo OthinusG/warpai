@@ -615,16 +615,21 @@ pub(super) fn guarded_resume_steps(wsl: bool) -> Vec<warpui::integration::TestSt
                                             .lock()
                                             .has_guarded_task_attachment()
                             });
-                        let (pending, attached, pid) = group.terminal_view_from_pane_id(focused, ctx)
-                            .map_or((false, false, false), |view| {
+                        let (pending, attached, pid, writer_busy) = group.terminal_view_from_pane_id(focused, ctx)
+                            .map_or((false, false, false, false), |view| {
                                 let view = view.as_ref(ctx);
                                 let pending = view.has_pending_command_or_awaiting_completion(ctx);
                                 let model = view.model.lock();
-                                let pid = model.block_list().active_block().output_to_string().contains(marker);
-                                (pending, model.has_guarded_task_attachment(), pid)
+                                let blocks = model.block_list();
+                                let output = blocks.active_block().output_to_string();
+                                let writer_busy = output.contains("Session is owned by another writer")
+                                    || blocks.blocks().last().is_some_and(|block| {
+                                        block.output_to_string().contains("Session is owned by another writer")
+                                    });
+                                (pending, model.has_guarded_task_attachment(), output.contains(marker), writer_busy)
                             });
                         *diagnostic.lock().unwrap() = format!(
-                            "Native guardian resume: scope={scope}, attempt={attempt}, split={split}, focus={new_focus}, source={source}, pending={pending}, attached={attached}, pid={pid}"
+                            "Native guardian resume: scope={scope}, attempt={attempt}, split={split}, focus={new_focus}, source={source}, pending={pending}, attached={attached}, pid={pid}, writer_busy={writer_busy}"
                         );
                         split && new_focus && source && attached && pid
                     });

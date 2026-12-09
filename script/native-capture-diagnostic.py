@@ -70,10 +70,10 @@ def main() -> None:
         ))),
         "guardian_resume": [dict(
             scope=scope, attempt=int(attempt),
-            **dict(zip(("split", "focus", "source", "pending", "attached", "pid"),
+            **dict(zip(("split", "focus", "source", "pending", "attached", "pid", "writer_busy"),
                        (value == "true" for value in flags))),
         ) for scope, attempt, *flags in re.findall(
-            r"^Native guardian resume: scope=(SSH|WSL), attempt=([12]), split=(true|false), focus=(true|false), source=(true|false), pending=(true|false), attached=(true|false), pid=(true|false)$",
+            r"^Native guardian resume: scope=(SSH|WSL), attempt=([12]), split=(true|false), focus=(true|false), source=(true|false), pending=(true|false), attached=(true|false), pid=(true|false), writer_busy=(true|false)$",
             log, re.MULTILINE,
         )],
         "remote_editors": [dict(zip(["source", "cache", "loaded"], [value == "true" for value in values])) for values in re.findall(r"Remote editor diagnostic: source=(true|false), cache=(true|false), loaded=(true|false)", log)],

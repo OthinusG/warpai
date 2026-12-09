@@ -901,17 +901,8 @@ async fn attach_loop(client: &mut HostClient, state: &mut TerminalState, resume:
         signal = signals.recv() => Err(signal),
         result = attach_inner(client, state, resume, &mut alternate) => Ok(result),
     };
-    if alternate {
-        let _ = stdout.write_all(b"\x1b[?1049l").await;
-    }
-    if is_terminal {
-        let _ = stdout.write_all(b"\x1b]9278;g;0\x07").await;
-    }
-    if alternate || is_terminal {
-        let _ = stdout.flush().await;
-    }
-    drop(raw);
-    match result {
+    // Finish releasing the writer before the desktop sees the detach marker.
+    let exit = match result {
         Ok(result) => {
             detach(client, state).await;
             result.unwrap_or_else(|code| code)
@@ -922,7 +913,18 @@ async fn attach_loop(client: &mut HostClient, state: &mut TerminalState, resume:
             client.disconnect();
             128 + signal
         }
+    };
+    if alternate {
+        let _ = stdout.write_all(b"\x1b[?1049l").await;
     }
+    if is_terminal {
+        let _ = stdout.write_all(b"\x1b]9278;g;0\x07").await;
+    }
+    if alternate || is_terminal {
+        let _ = stdout.flush().await;
+    }
+    drop(raw);
+    exit
 }
 
 #[cfg(unix)]
@@ -1183,7 +1185,7 @@ fn filter_detach_signal(bytes: &[u8], matched: &mut usize) -> (Vec<u8>, bool) {
 }
 
 async fn detach(client: &mut HostClient, state: &TerminalState) {
-    let _ = client
+    if client
         .terminal_control(TerminalControl {
             fence: client.fence().cloned(),
             session_id: state.session_id.clone(),
@@ -1193,7 +1195,11 @@ async fn detach(client: &mut HostClient, state: &TerminalState) {
             attachment_generation: state.attachment_generation,
             ..Default::default()
         })
-        .await;
+        .await
+        .is_err()
+    {
+        client.disconnect();
+    }
 }
 
 async fn stop(project: Option<String>, selection: Selection) -> i32 {
