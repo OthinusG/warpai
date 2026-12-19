@@ -27,8 +27,8 @@ Updated 2026-12-19. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
 
 ## Published releases and maintenance
 
-- Warpai 2.1.0 flat desktop and Companion branding preserves the notebook
-  mark and connection arrows. Asset scope and test packaging: specs/APP-ICON.md.
+- Warpai 2.1.0 uses the approved navy and silver folded-page desktop icon.
+  Companion retains the flat two-arrow design. See specs/APP-ICON.md.
 
 - Guardian CLI and Processes integration: specs/2.1.0/INTEGRATION.md.
   Explicit `warpai run` tasks use account-owned native PTYs on SSH and direct
