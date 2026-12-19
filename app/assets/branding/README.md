@@ -1,5 +1,15 @@
 # Warpai branding
 
+## Flat artwork for 2.1.0
+
+The current desktop and Companion PNG masters use a solid charcoal tile and
+the geometry from `warpai-mark.svg` in off-white. The Companion adds two
+opposing curved arrows. Native ICNS/ICO, desktop channel PNGs and the Windows
+wizard header are exports of these masters. The Windows wizard sidebar
+retains its existing illustrated banner.
+
+## Original artwork provenance
+
 `warpai.png` is the owner's selected bound-page/terminal design, edited with the
 built-in imagegen tool. Final directions: retain the white asymmetric panels,
 six links, left slots and right terminal glyph; use a black liquid-material tile;

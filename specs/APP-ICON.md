@@ -67,3 +67,17 @@ Native review covered warm vertical-tab live workspace/SSH, warm settings at
 125%, narrow Light/Dark panels, toolbar masks and Windows native equivalents.
 No overlapping primary controls were found; long content retains native scroll.
 README images now use unmodified macOS frames from this run.
+
+## 2.1.0 flat application and Companion icons
+
+Use solid charcoal and off-white fills on the rounded tile. Retain transparent
+margins, the two notebook pages, six binding links, two slots and the terminal
+prompt. The Companion uses the same design with a two-arrow connection emblem
+in the lower-right corner.
+
+Update the PNG, ICNS and ICO resources used by the desktop and Companion
+packagers, along with the desktop channel PNGs and Windows wizard header.
+Inspect both designs on light and dark backgrounds, including at small icon
+sizes. Run the existing macOS workflow in artifact-only mode from the icon
+commit. Accept the macOS arm64 DMG and the Linux, macOS and Windows Companion
+packages following the workflow's native installer checks.

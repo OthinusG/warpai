@@ -1,6 +1,6 @@
 # Project Memory
 
-Updated 2026-11-17. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
+Updated 2026-12-19. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
 
 - MCP renames must migrate local/SSH/WSL persisted add/get/remove argv and
   server_name together; QoderCN may return status-zero for not-found. See specs/RELEASE.md.
@@ -26,6 +26,9 @@ Updated 2026-11-17. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
 - Fork LFS quota exhausted: pull `*.pdb` via temporary upstream `lfs.url`, then unset and `git reset`.
 
 ## Published releases and maintenance
+
+- Warpai 2.1.0 flat desktop and Companion branding preserves the notebook
+  mark and connection arrows. Asset scope and test packaging: specs/APP-ICON.md.
 
 - Guardian CLI and Processes integration: specs/2.1.0/INTEGRATION.md.
   Explicit `warpai run` tasks use account-owned native PTYs on SSH and direct
