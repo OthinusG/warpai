@@ -11,7 +11,8 @@
 ## Decisions & Context
 
 - The bilingual site uses the 256px stable desktop icon from Warpai
-  `5fbac698d` for navigation and favicons. Its social preview matches the
+  `5fbac698d` for navigation. Both layouts use an opaque, full-bleed 128px favicon
+  to avoid a pale surround in dark browser chrome. The social preview matches the
   README cover from `7059ca097`. Keep both under `assets/images/`.
 
 - The Warpai 2.0 Shared Memory guides live at `/docs/memory.html` and
