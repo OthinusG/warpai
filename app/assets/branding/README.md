@@ -4,7 +4,8 @@
 
 The owner-selected 1254 × 1254 RGBA desktop master uses silver folded pages
 on a navy tile. Export ICNS, ICO, channel PNGs and the Windows wizard header
-from `warpai.png`. Companion uses the separate flat charcoal two-arrow master.
+from `warpai.png`. Companion adds opposing silver arrows at the lower right.
+Its installer resources derive from `warpai-companion.png`.
 The Windows wizard sidebar retains its existing illustrated banner.
 
 ## Original artwork provenance

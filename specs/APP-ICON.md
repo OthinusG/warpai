@@ -74,4 +74,5 @@ Use the owner-selected navy tile with silver pages for Warpai. Keep the
 single curved fold on the right page, six links and terminal prompt. Preserve
 the approved PNG bytes and verify native icon sizes, transparent edges and
 light/dark previews. Export the desktop channel PNGs and Windows wizard
-header from the same master. Companion retains its flat two-arrow icon.
+header from the same master. Companion adds two opposing silver arrows
+at the lower right. Verify the installer PNG, ICNS and ICO at small sizes.

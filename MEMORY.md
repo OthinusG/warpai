@@ -28,7 +28,7 @@ Updated 2026-12-19. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
 ## Published releases and maintenance
 
 - Warpai 2.1.0 uses the approved navy and silver folded-page desktop icon.
-  Companion retains the flat two-arrow design. See specs/APP-ICON.md.
+  Companion adds silver connection arrows to the same design. See specs/APP-ICON.md.
 
 - Guardian CLI and Processes integration: specs/2.1.0/INTEGRATION.md.
   Explicit `warpai run` tasks use account-owned native PTYs on SSH and direct
