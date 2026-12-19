@@ -10,6 +10,10 @@
 
 ## Decisions & Context
 
+- The bilingual site uses the 256px stable desktop icon from Warpai
+  `5fbac698d` for navigation and favicons. Its social preview matches the
+  README cover from `7059ca097`. Keep both under `assets/images/`.
+
 - The Warpai 2.0 Shared Memory guides live at `/docs/memory.html` and
   `/zh/docs/memory.html`. Both homepages introduce Memory in the hero and link
   to the matching guide from feature 03. Short-term and Long-term describe
