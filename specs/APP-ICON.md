@@ -76,3 +76,7 @@ the approved PNG bytes and verify native icon sizes, transparent edges and
 light/dark previews. Export the desktop channel PNGs and Windows wizard
 header from the same master. Companion adds two opposing silver arrows
 at the lower right. Verify the installer PNG, ICNS and ICO at small sizes.
+
+For macOS, export the approved desktop artwork centered at 111% over opaque
+navy (sRGB 0.16, 0.18, 0.27) in each ICNS representation. Let macOS mask the
+edges. The Dock plugin uses the same export to prevent a second light frame.

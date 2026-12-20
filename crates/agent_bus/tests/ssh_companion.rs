@@ -916,7 +916,13 @@ async fn controlled_ssh_guardian_retains_exact_run_across_bridge_exit() {
         &root, std::time::Duration::from_secs(12), bridge, Some(&tty_resume),
     ).await;
     let agent = std::env::var("WARP_TEST_AGENT_FIXTURE").expect("Owned native Agent fixture executable");
-    guarded_reconnect::verify_detached_agent_delivery(&root, &agent, bridge).await;
+    let retention = |directory: &str, action: &str, name: &str| {
+        let run = format!("cd {} && exec {invocation} ctl {} {}", quote(directory), quote(action), quote(name));
+        let mut command = tokio::process::Command::new("ssh");
+        command.arg("-F").arg(&config).args(["-T", "-o", "BatchMode=yes", "--", "warpai-test", &run]);
+        command
+    };
+    guarded_reconnect::verify_detached_agent_delivery(&root, &agent, bridge, retention).await;
     guarded_reconnect::verify_cli_stop_survives_caller(&root, &helper, bridge()).await;
 }
 

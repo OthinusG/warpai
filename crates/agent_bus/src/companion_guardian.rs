@@ -604,10 +604,11 @@ pub(crate) async fn serve_at(
                 if let Ok(mut catalog) = catalog.lock() {
                     let _ = catalog.prune_ended(unix_millis() - guardian_catalog::ENDED_TTL_MS);
                 }
-                if handshakes.available_permits() != SLOTS
+                // active() also reaps disconnected runs while other clients stay connected.
+                if terminals.active()
+                    || handshakes.available_permits() != SLOTS
                     || bridges.available_permits() != SLOTS
                     || operators.available_permits() != OPERATOR_SLOTS
-                    || terminals.active()
                     || admitted_new
                 {
                     idle_since = Instant::now();

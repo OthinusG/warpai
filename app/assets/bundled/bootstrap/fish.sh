@@ -744,6 +744,21 @@ if status --is-login
   end
 end
 
+# Local Fish sessions use the same verified control function as Bash and Zsh.
+if status is-interactive; and test -t 0; and not type -q warpai; and test -x /bin/bash
+  set -l helper "$HOME/.config/warpai/bin/warpai-companion"
+  if begin; test "$WARP_IS_SSH" = 1; or not set -q WSL_DISTRO_NAME; end; and test -f "$helper"; and test -x "$helper"; and not test -L "$helper"
+    function warpai --inherit-variable helper
+      command env -u BASH_ENV -u ENV /bin/bash --noprofile --norc -c '@@WARPAI_VERIFIED_CONTROL@@' warpai "$helper" $argv
+    end
+    if warpai __supports-foreground >/dev/null 2>&1
+      function __warpai_foreground_agent
+        warpai __foreground $argv
+      end
+    end
+  end
+end
+
 warp_bootstrapped
 
 set -g WARP_BOOTSTRAPPED 1

@@ -1378,5 +1378,5 @@ esac
           warp_send_json_message "$escaped_json"
         fi
     }
-    warp_bootstrapped
+    __warpai_report_bootstrap=1
 fi

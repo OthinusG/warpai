@@ -63,8 +63,30 @@ def main():
             guest.write_bytes(original)
             guest.chmod(0o700)
             shutil.copyfile(binary.with_name("companion-manifest.json"), guest.with_name("companion-manifest.json"))
+        bootstrap = Path("app/assets/bundled/bootstrap")
+        source = (bootstrap / "warpai_control.sh").read_text()
+        function = source.split("# BEGIN VERIFIED CONTROL")[1].split("# END VERIFIED CONTROL")[0]
+        panel = '__warpai_ctl_executable="$HOME/.config/warpai/bin/warpai-companion"\n' + function + '\nwarpai "$@"'
+        result = subprocess.run(
+            ["/bin/bash", "--noprofile", "--norc", "-c", panel, "warpai", "run", "a'b c", "$HOME", "--background"],
+            env={"HOME": str(account), "PATH": "/usr/bin:/bin"}, capture_output=True, text=True, timeout=15,
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines() == ["<ctl>", "<run>", "<a'b c>", "<$HOME>", "<--background>"]
         for shell in shells:
+            script = (bootstrap / f"{shell}.sh").read_text()
+            body = (bootstrap / f"{shell}_body.sh").read_text()
+            assert script.index("warpai_control.sh") < script.index("; warp_bootstrapped;")
+            assert "warp_bootstrapped" not in {line.strip() for line in body.splitlines()}
+            report = "compgen -A function" if shell == "bash" else "builtin print -l -- ${(ok)functions}"
+            result = run(shell, account, {}, "SOURCE; " + report)
+            assert "warpai" in result.stdout.splitlines(), result.stderr
+            assert "__warpai_foreground_agent" in result.stdout.splitlines()
+            result = run(shell, account, {}, "SOURCE; __warpai_foreground_agent codex")
+            assert result.stdout.splitlines() == ["<ctl>", "<__foreground>", "<codex>"]
             remote = {"WARP_IS_SSH": "1"}
+            result = run(shell, account, remote, "SOURCE; __warpai_foreground_agent qodercn")
+            assert result.stdout.splitlines() == ["<ctl>", "<__foreground>", "<qodercn>"]
             result = run(shell, account, remote, "before=$PATH; SOURCE; [ \"$PATH\" = \"$before\" ] && warpai resume '含 空格' '$(echo ignored)'")
             assert result.returncode == 0, result.stderr
             assert result.stdout.splitlines() == ["<ctl>", "<resume>", "<含 空格>", "<$(echo ignored)>"], result.stdout
@@ -73,8 +95,9 @@ def main():
             assert result.stdout.splitlines() == [
                 "<ctl>", "<run>", "</tmp/program with spaces>", "<>", "<$HOME>", "<--name>", "<任务一>",
             ], result.stdout
-            result = run(shell, account, {}, "SOURCE; ! command -v warpai")
+            result = run(shell, account, {}, "SOURCE; warpai list")
             assert result.returncode == 0, result.stderr
+            assert result.stdout.splitlines() == ["<ctl>", "<list>"]
             result = run(shell, account, remote, "SOURCE; ! command -v warpai", interactive=False)
             assert result.returncode == 0, result.stderr
             result = run(shell, account, remote, "alias warpai='echo original'; SOURCE; eval warpai")

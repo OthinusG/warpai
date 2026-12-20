@@ -7,7 +7,7 @@ with the `-bundle` flag.  See the Makefile for more details.
 
 The plugin is installed into the app bundle at `Contents/PlugIns/WarpDockTilePlugin.docktileplugin` and is bundled using the script/mac/bundle script.  It is built as a universal binary for both arm64 and x86_64.
 
-The master image is `app/assets/branding/warpai.png`; the Makefile copies it as
+The Makefile exports the full-bleed `app/assets/branding/warpai.icns` as
 `warpai.png` into the plugin. Legacy icon preference values resolve to this same
 artwork, preserving stored settings without restoring historical Warp icons.
 

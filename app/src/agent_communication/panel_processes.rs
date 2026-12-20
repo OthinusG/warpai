@@ -2,12 +2,15 @@ use super::*;
 use crate::editor::EditorView;
 use crate::terminal::TerminalView;
 use warp_agent_bus::companion_ctl::GuardedProcess;
-use warpui::elements::ChildView;
+use warpui::elements::{ChildView, CrossAxisAlignment};
 use warpui::WeakViewHandle;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ProcessAction {
     Open,
+    New,
+    Cancel,
+    Create,
     Back,
     Resume(String),
     Rename(String),
@@ -21,18 +24,133 @@ fn process_can_resume(row: &GuardedProcess) -> bool {
     row.state == "live" && row.attached != Some(true)
 }
 
+#[derive(Clone, PartialEq)]
+enum Target {
+    Remote(SshProfile, SshConnection),
+    Local(std::path::PathBuf, Option<String>),
+}
+
+impl Target {
+    async fn cli(&self, args: &[&str]) -> Option<(i32, Vec<u8>)> {
+        match self {
+            Self::Remote(profile, connection) => connection.guardian_cli(profile, args).await.ok(),
+            Self::Local(directory, path) => {
+                let mut command = local_control(args)?;
+                if args.first() == Some(&"run") {
+                    if let Some(path) = path {
+                        command.env("PATH", path);
+                    }
+                }
+                command
+                    .current_dir(directory)
+                    .kill_on_drop(true)
+                    .env_remove("VIBE_MCP_SERVERS");
+                warp_agent_bus::session::without_terminal_binding(&mut command);
+                warp_agent_bus::ssh_files::guarded_output(command, None)
+                    .await
+                    .ok()
+            }
+        }
+    }
+
+    fn resume(&self, id: uuid::Uuid) -> Option<Vec<String>> {
+        match self {
+            Self::Remote(profile, connection) => connection.guardian_resume_argv(profile, id).ok(),
+            Self::Local(..) => Some(vec![
+                "warpai".into(),
+                "resume".into(),
+                "--id".into(),
+                id.to_string(),
+            ]),
+        }
+    }
+}
+
+// Share the bootstrap's ownership, permissions and manifest checks without loading profiles.
+fn local_control(args: &[&str]) -> Option<tokio::process::Command> {
+    #[cfg(windows)]
+    let source = include_str!("../../assets/bundled/bootstrap/pwsh.ps1");
+    #[cfg(not(windows))]
+    let source = include_str!("../../assets/bundled/bootstrap/warpai_control.sh");
+    let function = crate::terminal::verified_control(source);
+    #[cfg(not(windows))]
+    {
+        let mut command = tokio::process::Command::new("/bin/bash");
+        command
+            .env_remove("BASH_ENV")
+            .env_remove("ENV")
+            .args(["--noprofile", "--norc", "-c"])
+            .arg(format!(
+                r#"__warpai_ctl_executable="$HOME/.config/warpai/bin/warpai-companion"
+{function}
+warpai "$@""#
+            ))
+            .arg("warpai")
+            .args(args);
+        Some(command)
+    }
+    #[cfg(windows)]
+    {
+        use base64::Engine;
+        let payload =
+            base64::engine::general_purpose::STANDARD.encode(serde_json::to_vec(args).ok()?);
+        if payload.len() > 16384 {
+            return None;
+        }
+        let mut command = tokio::process::Command::new(
+            std::path::PathBuf::from(std::env::var_os("SystemRoot")?)
+                .join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+        );
+        command
+            .creation_flags(0x08000000)
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(format!(
+                "{function}\nwarpai --encoded-argv '{payload}'; exit $LASTEXITCODE"
+            ));
+        Some(command)
+    }
+}
+
+fn active_processes(bytes: &[u8]) -> Option<Vec<GuardedProcess>> {
+    let mut rows = serde_json::from_slice::<Vec<GuardedProcess>>(bytes).ok()?;
+    rows.retain(|row| row.state == "live" && uuid::Uuid::parse_str(&row.id).is_ok());
+    (rows.len() <= 64).then_some(rows)
+}
+
+fn launch_arguments(command: &str, name: &str) -> Option<Vec<String>> {
+    let mut args = vec!["run".to_owned()];
+    let words = shell_words::split(command).ok()?;
+    if words.is_empty() || command.chars().any(char::is_control) {
+        return None;
+    }
+    args.extend(words);
+    if !name.trim().is_empty() {
+        args.extend(["--name".to_owned(), name.trim().to_owned()]);
+    }
+    args.push("--background".to_owned());
+    let warp_agent_bus::companion_ctl::Command::Launch {
+        background: true, ..
+    } = warp_agent_bus::companion_ctl::parse(&args).ok()?
+    else {
+        return None;
+    };
+    Some(args)
+}
+
 #[derive(Default)]
 pub(super) struct Processes {
-    target: Option<(SshProfile, SshConnection)>,
+    target: Option<Target>,
+    create: Option<(ViewHandle<EditorView>, ViewHandle<EditorView>)>,
     generation: u64,
     rows: Option<Vec<GuardedProcess>>,
+    pub(super) local_agents: Vec<PanelAgent>,
     resuming: HashMap<String, WeakViewHandle<TerminalView>>,
     open: bool,
     pending: bool,
     last_poll: Option<Instant>,
     rename: Option<(String, ViewHandle<EditorView>)>,
     stop: Option<String>,
-    logs: Option<String>,
+    logs: Option<(String, String)>,
     message: Option<&'static str>,
     scroll: ClippedScrollStateHandle,
     buttons: std::cell::RefCell<HashMap<ProcessAction, MouseStateHandle>>,
@@ -58,10 +176,16 @@ impl Processes {
         action: ProcessAction,
         enabled: bool,
     ) -> Box<dyn Element> {
-        let style = if matches!(action, ProcessAction::ConfirmStop) {
-            ButtonVariant::Secondary
+        let style = if matches!(
+            action,
+            ProcessAction::Create
+                | ProcessAction::New
+                | ProcessAction::ConfirmStop
+                | ProcessAction::SaveName
+        ) {
+            ButtonVariant::Accent
         } else {
-            ButtonVariant::Text
+            ButtonVariant::Secondary
         };
         let state = self
             .buttons
@@ -72,7 +196,7 @@ impl Processes {
         let button = appearance
             .ui_builder()
             .button(style, state)
-            .with_text_label(warpui::localization::text(label).into());
+            .with_centered_text_label(warpui::localization::text(label).into());
         let button = if enabled { button } else { button.disabled() };
         button
             .build()
@@ -84,15 +208,28 @@ impl Processes {
 
     pub(super) fn entry(&self, appearance: &Appearance) -> Option<Box<dyn Element>> {
         self.rows.as_ref()?;
-        Some(self.button(appearance, "Warpai Processes", ProcessAction::Open, true))
+        Some(
+            Flex::column()
+                .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .with_spacing(GAP_ROW)
+                .with_child(heading(
+                    appearance,
+                    warpui::localization::text("Warpai Processes"),
+                ))
+                .with_child(self.button(appearance, "Manage processes", ProcessAction::Open, true))
+                .finish(),
+        )
     }
 
     pub(super) fn render(&self, appearance: &Appearance) -> Box<dyn Element> {
-        let mut body = Flex::column().with_spacing(GAP_ROW);
+        let mut body = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(GAP_ROW);
         if let Some(message) = self.message {
             body.add_child(note(appearance, warpui::localization::text(message)));
         }
-        if let Some(logs) = &self.logs {
+        body.add_child(self.button(appearance, "New process", ProcessAction::New, !self.pending));
+        if let Some((_, logs)) = &self.logs {
             body.add_child(detail(appearance, logs.clone()));
         }
         if let Some((_, editor)) = &self.rename {
@@ -114,29 +251,7 @@ impl Processes {
                     warpui::localization::text("No guarded processes"),
                 ));
             }
-            for row in rows {
-                let live = row.state == "live";
-                let available = live || row.state == "ended";
-                let mut buttons = Wrap::row()
-                    .with_spacing(GAP_ROW)
-                    .with_run_spacing(GAP_TIGHT);
-                for (caption, action, enabled) in [
-                    (
-                        "Resume",
-                        ProcessAction::Resume(row.id.clone()),
-                        process_can_resume(row) && !self.resuming.contains_key(&row.id),
-                    ),
-                    ("Rename", ProcessAction::Rename(row.id.clone()), available),
-                    ("Logs", ProcessAction::Logs(row.id.clone()), available),
-                    ("Stop", ProcessAction::Stop(row.id.clone()), live),
-                ] {
-                    buttons.add_child(self.button(
-                        appearance,
-                        caption,
-                        action,
-                        enabled && !self.pending,
-                    ));
-                }
+            for (index, row) in rows.iter().enumerate() {
                 let mut item = Flex::column().with_spacing(GAP_TIGHT);
                 item.add_child(heading(
                     appearance,
@@ -152,8 +267,30 @@ impl Processes {
                     appearance,
                     warpui::localization::text(&row.state).to_owned(),
                 ));
-                item.add_child(buttons.finish());
-                body.add_child(section(appearance, item.finish()));
+                let resume = process_can_resume(row) && !self.resuming.contains_key(&row.id);
+                for pair in [
+                    [
+                        ("Resume", ProcessAction::Resume(row.id.clone()), resume),
+                        ("Rename", ProcessAction::Rename(row.id.clone()), true),
+                    ],
+                    [
+                        ("Logs", ProcessAction::Logs(row.id.clone()), true),
+                        ("Stop", ProcessAction::Stop(row.id.clone()), true),
+                    ],
+                ] {
+                    let mut buttons = Flex::row().with_spacing(GAP_ROW);
+                    for (caption, action, enabled) in pair {
+                        let button =
+                            self.button(appearance, caption, action, enabled && !self.pending);
+                        buttons.add_child(Expanded::new(1., button).finish());
+                    }
+                    item.add_child(buttons.finish());
+                }
+                body.add_child(if index + 1 < rows.len() {
+                    section(appearance, item.finish())
+                } else {
+                    item.finish()
+                });
             }
         }
         let theme = appearance.theme();
@@ -167,8 +304,9 @@ impl Processes {
         )
         .with_overlayed_scrollbar()
         .finish();
-        Container::new(
+        let panel = Container::new(
             Flex::column()
+                .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
                 .with_spacing(GAP_ROW)
                 .with_child(self.button(appearance, "Back", ProcessAction::Back, true))
                 .with_child(heading(
@@ -179,24 +317,99 @@ impl Processes {
                 .finish(),
         )
         .with_padding(Padding::uniform(GAP_SECTION))
-        .finish()
+        .finish();
+        let Some((command, name)) = &self.create else {
+            return panel;
+        };
+        use warpui::elements::{Align, Dismiss, Stack};
+        let mut dialog = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(GAP_ROW);
+        dialog.add_child(heading(
+            appearance,
+            warpui::localization::text("New process"),
+        ));
+        dialog.add_child(note(
+            appearance,
+            warpui::localization::text("Command and arguments"),
+        ));
+        dialog.add_child(ChildView::new(command).finish());
+        dialog.add_child(note(
+            appearance,
+            warpui::localization::text("Name (optional)"),
+        ));
+        dialog.add_child(ChildView::new(name).finish());
+        if let Some(message) = self.message {
+            dialog.add_child(note(appearance, warpui::localization::text(message)));
+        }
+        dialog.add_child(self.button(
+            appearance,
+            "Run in background",
+            ProcessAction::Create,
+            !self.pending,
+        ));
+        dialog.add_child(self.button(appearance, "Cancel", ProcessAction::Cancel, !self.pending));
+        let modal = Container::new(dialog.finish())
+            .with_background(theme.surface_1())
+            .with_padding(Padding::uniform(GAP_SECTION))
+            .finish();
+        Stack::new()
+            .with_child(panel)
+            .with_child(
+                Container::new(warpui::elements::Empty::new().finish())
+                    .with_background_color(pathfinder_color::ColorU::new(0, 0, 0, 150))
+                    .finish(),
+            )
+            .with_child(
+                Dismiss::new(Align::new(modal).finish())
+                    .on_dismiss(|ctx, _| {
+                        ctx.dispatch_typed_action(Action::GuardedProcess(ProcessAction::Cancel));
+                    })
+                    .finish(),
+            )
+            .finish()
     }
 }
 
 impl CollaborationPanel {
+    fn process_target(&self, ctx: &ViewContext<Self>) -> Option<Target> {
+        if let Some((profile, connection)) = self.selected_ssh(ctx) {
+            return Some(Target::Remote(profile, connection));
+        }
+        let active = crate::workspace::ActiveSession::as_ref(ctx);
+        let session = active.session(self.window)?;
+        if !session.is_local()
+            || active.remote_pending(self.window)
+            || session.ssh_arguments().is_some()
+            || session.is_legacy_ssh_session()
+            || !session.functions().contains("warpai")
+        {
+            return None;
+        }
+        #[cfg(windows)]
+        if session.is_wsl() {
+            return None;
+        }
+        Some(Target::Local(
+            active.path_if_local(self.window)?.to_owned(),
+            session.path().clone(),
+        ))
+    }
+
     pub(super) fn refresh_processes(&mut self, ctx: &mut ViewContext<Self>) {
         if self.prune_resuming_processes(ctx) {
             ctx.notify();
         }
-        let target = self.selected_ssh(ctx);
+        let target = self.process_target(ctx);
         if self.processes.target != target {
             self.processes.reset();
             self.processes.target = target;
         }
-        let Some((profile, connection)) = self.processes.target.clone() else {
+        let Some(target) = self.processes.target.clone() else {
             return;
         };
         if self.processes.pending
+            || self.processes.create.is_some()
             || self
                 .processes
                 .last_poll
@@ -206,22 +419,47 @@ impl CollaborationPanel {
         }
         let generation = self.processes.generation;
         self.processes.last_poll = Some(Instant::now());
+        if let Target::Local(directory, _) = &target {
+            if !self.processes.open {
+                self.processes.rows.get_or_insert_with(Vec::new);
+                let Some(root) = directory.to_str().map(str::to_owned) else {
+                    return;
+                };
+                ctx.spawn(
+                    async move {
+                        let value = tokio::time::timeout(
+                            Duration::from_secs(3),
+                            warp_agent_bus::companion_ctl::local_agent_panel(&root),
+                        )
+                        .await
+                        .ok()??;
+                        serde_json::from_value::<Vec<PanelAgent>>(value).ok()
+                    },
+                    move |panel, agents, ctx| {
+                        if panel.process_target_current(generation, ctx) {
+                            panel.processes.local_agents = agents
+                                .unwrap_or_default()
+                                .into_iter()
+                                .filter(|agent| agent.online)
+                                .collect();
+                            ctx.notify();
+                        }
+                    },
+                );
+                return;
+            }
+        }
         self.processes.pending = true;
         ctx.spawn(
             async move {
-                let (code, bytes) = connection
-                    .guardian_cli(&profile, &["list", "--json"])
-                    .await
-                    .ok()?;
+                let (code, bytes) = target.cli(&["list", "--json"]).await?;
                 if code != 0 {
-                    return None;
+                    // The first run starts Guardian. Probe installation without starting it.
+                    let (status, version) = target.cli(&["version"]).await?;
+                    return (status == 0 && version.starts_with(b"warpai-companion "))
+                        .then(Vec::new);
                 }
-                let mut rows = serde_json::from_slice::<Vec<GuardedProcess>>(&bytes).ok()?;
-                if rows.len() > 64 {
-                    return None;
-                }
-                rows.retain(|row| uuid::Uuid::parse_str(&row.id).is_ok());
-                Some(rows)
+                active_processes(&bytes)
             },
             move |panel, rows, ctx| {
                 if !panel.process_target_current(generation, ctx) {
@@ -229,6 +467,29 @@ impl CollaborationPanel {
                 }
                 panel.processes.pending = false;
                 if let Some(rows) = &rows {
+                    let missing = |id: &String| !rows.iter().any(|row| &row.id == id);
+                    if panel.processes.stop.as_ref().is_some_and(missing) {
+                        panel.processes.stop = None;
+                    }
+                    if panel
+                        .processes
+                        .rename
+                        .as_ref()
+                        .is_some_and(|(id, _)| missing(id))
+                    {
+                        panel.processes.rename = None;
+                    }
+                    if panel
+                        .processes
+                        .logs
+                        .as_ref()
+                        .is_some_and(|(id, _)| missing(id))
+                    {
+                        panel.processes.logs = None;
+                    }
+                    if panel.processes.message == Some("Guarded processes unavailable") {
+                        panel.processes.message = None;
+                    }
                     panel
                         .processes
                         .buttons
@@ -252,7 +513,7 @@ impl CollaborationPanel {
     fn process_target_current(&self, generation: u64, ctx: &ViewContext<Self>) -> bool {
         self.visible
             && self.processes.generation == generation
-            && self.processes.target == self.selected_ssh(ctx)
+            && self.processes.target == self.process_target(ctx)
     }
 
     fn prune_resuming_processes(&mut self, app: &AppContext) -> bool {
@@ -272,12 +533,21 @@ impl CollaborationPanel {
         if !self.process_target_current(generation, ctx) {
             return;
         }
-        let Some((profile, connection)) = self.processes.target.clone() else {
+        let Some(target) = self.processes.target.clone() else {
             return;
         };
+        if self.processes.create.is_some()
+            && !matches!(action, ProcessAction::Create | ProcessAction::Cancel)
+        {
+            return;
+        }
         match action {
             ProcessAction::Open => {
                 self.processes.open = self.processes.rows.is_some();
+                if matches!(target, Target::Local(..)) {
+                    self.processes.last_poll = None;
+                    self.refresh_processes(ctx);
+                }
                 ctx.notify();
                 return;
             }
@@ -293,7 +563,46 @@ impl CollaborationPanel {
             _ if !self.processes.open || self.processes.pending => return,
             _ => (),
         }
-        let (operation, id, name) = match action {
+        let (operation, id, extra) = match action {
+            ProcessAction::New => {
+                let field = |label: &'static str, ctx: &mut ViewContext<Self>| {
+                    ctx.add_typed_action_view(|ctx| {
+                        let mut editor = EditorView::single_line(Default::default(), ctx);
+                        editor.set_placeholder_text(warpui::localization::text(label), ctx);
+                        editor
+                    })
+                };
+                let command = field("Command and arguments", ctx);
+                let name = field("Name (optional)", ctx);
+                ctx.focus(&command);
+                self.processes.rename = None;
+                self.processes.stop = None;
+                self.processes.logs = None;
+                self.processes.create = Some((command, name));
+                self.processes.message = None;
+                ctx.notify();
+                return;
+            }
+            ProcessAction::Cancel => {
+                self.processes.create = None;
+                self.processes.message = None;
+                ctx.notify();
+                return;
+            }
+            ProcessAction::Create => {
+                let Some((command, name)) = &self.processes.create else {
+                    return;
+                };
+                let Some(args) = launch_arguments(
+                    &command.as_ref(ctx).buffer_text(ctx),
+                    &name.as_ref(ctx).buffer_text(ctx),
+                ) else {
+                    self.processes.message = Some("Invalid command or name");
+                    ctx.notify();
+                    return;
+                };
+                ("run", String::new(), Some(args))
+            }
             ProcessAction::Resume(id) => {
                 self.prune_resuming_processes(ctx);
                 let can_resume = self.processes.rows.as_ref().is_some_and(|rows| {
@@ -305,7 +614,7 @@ impl CollaborationPanel {
                 }
                 let terminal = uuid::Uuid::parse_str(id)
                     .ok()
-                    .and_then(|task| connection.guardian_resume_argv(&profile, task).ok())
+                    .and_then(|task| target.resume(task))
                     .and_then(|arguments| self.resume_in_new_pane(arguments, ctx));
                 if let Some(terminal) = terminal {
                     self.processes.resuming.insert(id.clone(), terminal);
@@ -361,11 +670,11 @@ impl CollaborationPanel {
                     ctx.notify();
                     return;
                 }
-                ("rename", id.clone(), Some(name))
+                ("rename", id.clone(), Some(vec![name]))
             }
             _ => return,
         };
-        if uuid::Uuid::parse_str(&id).is_err() {
+        if operation != "run" && uuid::Uuid::parse_str(&id).is_err() {
             return;
         }
         self.processes.pending = true;
@@ -373,16 +682,20 @@ impl CollaborationPanel {
         self.processes.logs = None;
         ctx.spawn(
             async move {
-                let mut arguments = vec![operation, "--id", id.as_str()];
-                arguments.extend(name.as_deref());
-                let (code, bytes) = connection.guardian_cli(&profile, &arguments).await.ok()?;
+                let mut arguments = if operation == "run" {
+                    vec![]
+                } else {
+                    vec![operation, "--id", id.as_str()]
+                };
+                arguments.extend(extra.iter().flatten().map(String::as_str));
+                let (code, bytes) = target.cli(&arguments).await?;
                 let output = String::from_utf8_lossy(&bytes).into_owned();
                 (code == 0
                     || (operation == "stop"
                         && output
                             .lines()
                             .any(|line| line.starts_with(&id) && line.ends_with(" requested"))))
-                .then_some(output)
+                .then_some((id, output))
             },
             move |panel, output, ctx| {
                 if !panel.process_target_current(generation, ctx) {
@@ -392,10 +705,11 @@ impl CollaborationPanel {
                 if !panel.processes.open {
                     return;
                 }
-                if let Some(output) = output {
+                if let Some((id, output)) = output {
                     if operation == "logs" {
-                        panel.processes.logs = Some(output);
+                        panel.processes.logs = Some((id, output));
                     } else {
+                        panel.processes.create = None;
                         panel.processes.rename = None;
                         panel.processes.last_poll = None;
                         panel.refresh_processes(ctx);
@@ -615,6 +929,7 @@ pub(super) fn guarded_resume_steps(wsl: bool) -> Vec<warpui::integration::TestSt
                                             .lock()
                                             .has_guarded_task_attachment()
                             });
+                        let mut outcome = String::new();
                         let (pending, attached, pid, writer_busy) = group.terminal_view_from_pane_id(focused, ctx)
                             .map_or((false, false, false, false), |view| {
                                 let view = view.as_ref(ctx);
@@ -622,6 +937,16 @@ pub(super) fn guarded_resume_steps(wsl: bool) -> Vec<warpui::integration::TestSt
                                 let model = view.model.lock();
                                 let blocks = model.block_list();
                                 let output = blocks.active_block().output_to_string();
+                                // Never persist shell output, paths or command arguments.
+                                if let Some(block) = blocks.blocks().iter().rev().find(|block| block.is_done()) {
+                                    let text = block.output_to_string().to_ascii_lowercase();
+                                    let category = [
+                                        ("permission denied", "permission"), ("connection", "connection"),
+                                        ("guardian", "guardian"), ("session", "session"),
+                                        ("terminal", "terminal"), ("ssh", "ssh"), ("", "other"),
+                                    ].into_iter().find(|(needle, _)| text.contains(*needle)).unwrap().1;
+                                    outcome = format!("\nNative resume exit: code={}, category={category}", block.exit_code().value());
+                                }
                                 let writer_busy = output.contains("Session is owned by another writer")
                                     || blocks.blocks().last().is_some_and(|block| {
                                         block.output_to_string().contains("Session is owned by another writer")
@@ -629,7 +954,7 @@ pub(super) fn guarded_resume_steps(wsl: bool) -> Vec<warpui::integration::TestSt
                                 (pending, model.has_guarded_task_attachment(), output.contains(marker), writer_busy)
                             });
                         *diagnostic.lock().unwrap() = format!(
-                            "Native guardian resume: scope={scope}, attempt={attempt}, split={split}, focus={new_focus}, source={source}, pending={pending}, attached={attached}, pid={pid}, writer_busy={writer_busy}"
+                            "Native guardian resume: scope={scope}, attempt={attempt}, split={split}, focus={new_focus}, source={source}, pending={pending}, attached={attached}, pid={pid}, writer_busy={writer_busy}{outcome}"
                         );
                         split && new_focus && source && attached && pid
                     });
@@ -775,4 +1100,40 @@ pub(super) fn guarded_resume_steps(wsl: bool) -> Vec<warpui::integration::TestSt
 
     steps.push(cleanup);
     steps
+}
+
+#[cfg(test)]
+mod process_tests {
+    use super::*;
+
+    #[test]
+    fn creation_preserves_literal_arguments_and_requires_a_program() {
+        assert_eq!(
+            launch_arguments(r#"python "two words" '$HOME'"#, "").unwrap(),
+            ["run", "python", "two words", "$HOME", "--background"]
+        );
+        assert_eq!(
+            launch_arguments("sleep 60", " task ").unwrap(),
+            ["run", "sleep", "60", "--name", "task", "--background"]
+        );
+        for invalid in ["", "  ", "unterminated '", "--", "a\nb"] {
+            assert!(launch_arguments(invalid, "").is_none());
+        }
+        assert!(local_control(&["list", "--json"]).is_some());
+    }
+
+    #[test]
+    fn history_and_invalid_ids_do_not_appear_in_active_processes() {
+        let rows = active_processes(
+            br#"[
+            {"id":"12345678-0000-4000-8000-000000000001","state":"ended"},
+            {"id":"bad","state":"live"},
+            {"id":"12345678-0000-4000-8000-000000000002","state":"live"}
+        ]"#,
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].id.ends_with('2'));
+        assert!(active_processes(b"invalid").is_none());
+    }
 }

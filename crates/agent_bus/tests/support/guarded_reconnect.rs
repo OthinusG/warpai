@@ -315,7 +315,10 @@ async fn verify_cli_tty(mut command: Command, pid: u32) {
 }
 
 #[cfg(unix)]
-pub async fn verify_detached_agent_delivery(root: &str, executable: &str, command: impl Fn() -> Command) {
+pub async fn verify_detached_agent_delivery(
+    root: &str, executable: &str, command: impl Fn() -> Command,
+    retention: impl Fn(&str, &str, &str) -> Command,
+) {
     use warp_agent_bus::Operation;
 
     fn control(fence: &ManagedFence, run: &TerminalState, action: TerminalAction) -> TerminalControl {
@@ -341,7 +344,7 @@ pub async fn verify_detached_agent_delivery(root: &str, executable: &str, comman
         }
     }
 
-    async fn launch(bridge: &mut Bridge, fence: &ManagedFence, executable: &str) -> TerminalState {
+    async fn launch(bridge: &mut Bridge, fence: &ManagedFence, executable: &str, kind: TerminalSessionKind) -> TerminalState {
         let result = bridge.call(managed_request::Operation::TerminalLaunch(TerminalLaunch {
             fence: Some(fence.clone()),
             session_id: Uuid::new_v4().to_string(),
@@ -351,7 +354,7 @@ pub async fn verify_detached_agent_delivery(root: &str, executable: &str, comman
             rows: 24,
             guarded: true,
             agent_program: Some("fixture".into()),
-            session_kind: Some(TerminalSessionKind::Agent as i32),
+            session_kind: Some(kind as i32),
             ..Default::default()
         })).await;
         let managed_response::Result::TerminalState(run) = result else {
@@ -395,16 +398,41 @@ pub async fn verify_detached_agent_delivery(root: &str, executable: &str, comman
     }
 
     let root = tempfile::tempdir_in(root).unwrap();
-    let path = root.path().to_str().unwrap();
+    // Keep CLI project discovery inside this fixture even when the SSH parent is a checkout.
+    for args in [
+        &["init", "--initial-branch=main"][..],
+        &["commit", "--allow-empty", "-m", "SSH retention fixture"],
+    ] {
+        let status = std::process::Command::new(warp_agent_bus::installation::git_executable().unwrap())
+            .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "-c", "commit.gpgsign=false", "-c", "core.hooksPath="])
+            .args(args).current_dir(root.path()).status().unwrap();
+        assert!(status.success(), "SSH retention fixture requires a valid checkout");
+    }
+    let canonical = root.path().canonicalize().unwrap();
+    let path = canonical.to_str().unwrap();
+    assert_eq!(warp_agent_bus::project_root(root.path()).unwrap(), path);
     let mut sender = Bridge::connect(command());
     let (sender_fence, account) = sender.open(path).await;
-    let mut sender_run = launch(&mut sender, &sender_fence, executable).await;
+    let mut sender_run = launch(&mut sender, &sender_fence, executable, TerminalSessionKind::Agent).await;
     let mut receiver = Bridge::connect(command());
     let (receiver_fence, _) = receiver.open(path).await;
-    let mut receiver_run = launch(&mut receiver, &receiver_fence, executable).await;
+    let mut receiver_run = launch(&mut receiver, &receiver_fence, executable, TerminalSessionKind::ForegroundAgent).await;
     let ready = operation(&mut receiver, &receiver_fence, &mut receiver_run, 1, Operation::AgentReady).await;
     assert_eq!(ready["ready"], true);
 
+    let name = format!("fixture-{}", receiver_run.session_id);
+    let wrong = tempfile::tempdir_in(path).unwrap();
+    std::fs::create_dir(wrong.path().join(".git")).unwrap();
+    assert!(!retention(wrong.path().to_str().unwrap(), "keep", &name).output().await.unwrap().status.success());
+    assert!(!retention(path, "keep", "fixture-00000000").output().await.unwrap().status.success());
+    let mut first = retention(path, "keep", &name);
+    let mut second = retention(path, "keep", &name);
+    let (one, two) = tokio::join!(first.output(), second.output());
+    for output in [one.unwrap(), two.unwrap()] {
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("may close"));
+    }
     receiver.child.kill().await.unwrap();
     drop(receiver);
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -423,6 +451,7 @@ pub async fn verify_detached_agent_delivery(root: &str, executable: &str, comman
         sleep(Duration::from_millis(20)).await;
     }
 
+    assert!(!retention(path, "unkeep", &name).output().await.unwrap().status.success());
     let sent = operation(&mut sender, &sender_fence, &mut sender_run, 1, Operation::AgentSend {
         to: format!("fixture-{}", receiver_run.session_id),
         body: "Remote fixture message".into(),
@@ -447,6 +476,8 @@ pub async fn verify_detached_agent_delivery(root: &str, executable: &str, comman
     assert_eq!(rejoined.service_boot_id, receiver_fence.service_boot_id);
     assert_ne!(rejoined.connection_id, receiver_fence.connection_id);
     let mut attached = attach(&mut receiver, &rejoined, &receiver_run).await;
+    assert!(retention(path, "unkeep", &name).output().await.unwrap().status.success());
+    assert!(retention(path, "keep", &name).output().await.unwrap().status.success());
     let retained = output(&mut receiver, &rejoined, &attached, "PEER_NOTIFICATION_RECEIVED").await;
     assert_eq!(retained.matches("PEER_NOTIFICATION_RECEIVED").count(), 1);
     let inbox = operation(&mut receiver, &rejoined, &mut attached, 2, Operation::AgentInbox { cursor: None, limit: None }).await;
@@ -666,14 +697,12 @@ pub async fn verify_cli_launch_and_resume(
     loop {
         let list = command(&["list".into()], false).output().await.unwrap();
         assert!(list.status.success());
-        if String::from_utf8_lossy(&list.stdout).lines()
-            .any(|line| line.contains(&renamed) && line.contains(" ended ") && line.starts_with(id)) { break; }
+        if !String::from_utf8_lossy(&list.stdout).lines().any(|line| line.starts_with(id)) { break; }
         assert!(Instant::now() < deadline, "Native CLI stop must be observed");
         sleep(Duration::from_millis(50)).await;
     }
     let captured = timeout(Duration::from_secs(10), command(&logs, false).output()).await.unwrap().unwrap();
-    assert!(captured.status.success());
-    assert!(String::from_utf8_lossy(&captured.stdout).contains("GUARDIAN_ECHO=after-cli-run"));
+    assert!(!captured.status.success(), "Exited runs must leave task management");
 
     launch.push("--background".into());
     let started = timeout(Duration::from_secs(10), command(&launch, false).output()).await.unwrap().unwrap();
@@ -687,6 +716,10 @@ pub async fn verify_cli_launch_and_resume(
     assert!(String::from_utf8_lossy(&background.stdout).lines().any(|line| {
         line.starts_with(background_id) && line.contains(" live ") && line.contains(" free ")
     }));
+    let unkeep = ["unkeep".into(), "--id".into(), background_id.into()];
+    let denied = timeout(Duration::from_secs(10), command(&unkeep, false).output()).await.unwrap().unwrap();
+    assert!(!denied.status.success());
+    assert!(String::from_utf8_lossy(&denied.stderr).contains("Resume the task"));
     let args = ["stop".into(), "--id".into(), background_id.into()];
     let stopped = timeout(Duration::from_secs(10), command(&args, false).output()).await.unwrap().unwrap();
     let receipt = String::from_utf8_lossy(&stopped.stdout);
@@ -696,9 +729,35 @@ pub async fn verify_cli_launch_and_resume(
     loop {
         let list = command(&args, false).output().await.unwrap();
         assert!(list.status.success());
-        if String::from_utf8_lossy(&list.stdout).lines()
-            .any(|line| line.starts_with(background_id) && line.contains(" ended ")) { break; }
+        if !String::from_utf8_lossy(&list.stdout).lines().any(|line| line.starts_with(background_id)) { break; }
         assert!(Instant::now() < deadline, "Background task exit must be observed");
         sleep(Duration::from_millis(50)).await;
     }
+
+    launch.pop();
+    let mut foreground = command(&launch, true).stdin(Stdio::piped()).stdout(Stdio::piped())
+        .kill_on_drop(true).spawn().unwrap();
+    wait_for(foreground.stdout.as_mut().unwrap(), "STARTED").await;
+    let list = command(&["list".into(), "--json".into()], false).output().await.unwrap();
+    let rows: Vec<warp_agent_bus::companion_ctl::GuardedProcess> = serde_json::from_slice(&list.stdout).unwrap();
+    let run = rows.iter().find(|row| row.state == "live" && row.name.as_ref() == Some(&label)).unwrap();
+    for args in [vec!["unkeep".into(), label.clone()], vec!["unkeep".into(), "--id".into(), run.id.clone()]] {
+        let result = timeout(Duration::from_secs(10), command(&args, false).output()).await.unwrap().unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        assert!(String::from_utf8_lossy(&result.stdout).contains(&run.id));
+    }
+    foreground.stdin.as_mut().unwrap().write_all(b"after-unkeep\r").await.unwrap();
+    wait_for(foreground.stdout.as_mut().unwrap(), "GUARDIAN_ECHO=after-unkeep").await;
+    foreground.stdin.as_mut().unwrap().write_all(signal).await.unwrap();
+    timeout(Duration::from_secs(10), foreground.wait()).await.unwrap().unwrap();
+    let args = ["list".into(), "--id".into(), run.id.clone()];
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let list = command(&args, false).output().await.unwrap();
+            assert!(list.status.success());
+            if !String::from_utf8_lossy(&list.stdout).lines().any(|line| line.starts_with(&run.id)) { break; }
+            sleep(Duration::from_millis(100)).await;
+        }
+    }).await.expect("Unkept run must stop on detach");
+
 }

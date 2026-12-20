@@ -26,3 +26,13 @@ The Windows capture starts its WSL fixture in a fresh native terminal after
 the SSH checkpoints finish.
 The native CLI fixture also checks that a second writer is refused and a
 subsequent resume after detach accepts input in the same process.
+
+## Local control and creation
+
+Register the shell function before reporting function names. Reuse the
+verified native account installation and its existing Guardian route locally.
+Never fall back from remote contexts to local execution. Keep bounded output,
+timeouts, generation checks and literal argv. Use ctl run ... --background
+for creation, preserving CLI validation. Test empty, quoted and invalid input,
+absent installations, command collisions, active filtering and account changes.
+Check rendered section alignment, form dismissal, and resume in native CI.

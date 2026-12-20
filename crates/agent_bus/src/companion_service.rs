@@ -286,7 +286,7 @@ async fn serve_native(#[cfg(windows)] guarded: bool) -> Result<(), ProtocolError
                         project_reaper = Some(tokio::task::spawn_blocking(move || projects.reap_idle_brokers()));
                     }
                 }
-                if slots.available_permits() != 32 || terminals.active() { idle_since = Instant::now(); }
+                if terminals.active() || slots.available_permits() != 32 { idle_since = Instant::now(); }
                 if tasks.guests.reap_and_active() { idle_since = Instant::now(); }
                 if idle_since.elapsed() >= Duration::from_secs(60) { break; }
                 continue;

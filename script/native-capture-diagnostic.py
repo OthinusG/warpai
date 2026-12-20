@@ -68,6 +68,10 @@ def main() -> None:
             r"^Native WSL capture phase: (start-terminal|configure-guest|seed-guest-session|wait-for-guest-selection|open-guest-explorer|check-local-collaboration|return-to-guest-pane|start-guarded-process|resume-guarded-process|check-guest-settings)$",
             log, re.MULTILINE,
         ))),
+        "resume_exit": [dict(code=int(code), category=category) for code, category in re.findall(
+            r"^Native resume exit: code=(-?\d{1,10}), category=(permission|connection|guardian|session|terminal|ssh|other)$",
+            log, re.MULTILINE,
+        )],
         "guardian_resume": [dict(
             scope=scope, attempt=int(attempt),
             **dict(zip(("split", "focus", "source", "pending", "attached", "pid", "writer_busy"),

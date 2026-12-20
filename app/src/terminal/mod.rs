@@ -32,6 +32,7 @@ pub mod block_list_viewport;
 pub mod blockgrid_element;
 mod blockgrid_renderer;
 mod bootstrap;
+pub(crate) use bootstrap::verified_control;
 #[cfg(feature = "warp_platform")]
 mod buy_credits_banner;
 pub mod color;

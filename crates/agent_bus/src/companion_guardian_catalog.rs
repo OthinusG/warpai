@@ -12,8 +12,8 @@ use std::path::Path;
 pub const APPLICATION_ID: i32 = 0x5747_4341;
 pub const USER_VERSION: i32 = 2;
 const MAX_ROWS: i64 = 64;
-/// Resolved ended rows are catalog history, never retained work.
-pub const ENDED_TTL_MS: i64 = 24 * 60 * 60 * 1000;
+/// Briefly allow in-flight stop requests to observe the exit receipt.
+pub const ENDED_TTL_MS: i64 = 5_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {

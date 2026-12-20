@@ -31,7 +31,7 @@ signal. Companion treats ordinary keystrokes as task input.
 The catalog stores only identity, optional display name, route/project,
 sequence and observed lifecycle. Review, file transfer, editor, shell model and
 rendering state stay outside the guardian. On an unclean guardian restart any
-previous live record becomes interrupted. Keep bounded ended output and shut
+previous live record becomes interrupted. Drain final output, discard exit receipts after five seconds and shut
 down the account service after the idle period.
 
 Background launch takes the regular launch path and releases its initial
@@ -46,3 +46,29 @@ same-PID reattach, stop of descendants, and unguarded compatibility. Measure
 resident memory, CPU time, threads and context switches separately from the
 native programs. Validate the installed helper and shell gates on the same
 source as those tests.
+
+## On-demand Agent retention
+
+For supported native, SSH and direct WSL Agent launches, acquire a Guardian PTY
+before exec. Initially stop on writer loss. Keep ordinary shells and explicit
+run semantics. Resolve keep/unkeep by exact active broker name in the invoking
+account, route and project. Reject missing, ambiguous, unmanaged or ended
+bindings. Serialize retention changes with detach and disconnect. Only confirm
+safe closure after a positive acknowledgement. Require a writer for unkeep.
+Resume by the same identity through the existing fenced attach path, preserving
+the native PID, broker run and tasks. Never replay launch after uncertain IO.
+
+Verify matching and denial, repeated and racing requests, attached input,
+disconnect before and after keep, same-run resume, logs/list/stop, Processes
+and Agents status, shell compatibility and both desktop builds.
+
+## 2026-12-20 lifecycle and responsiveness
+
+Show only live runs in CLI text and JSON. Drop exited records and output after
+a short internal exit acknowledgement window. Drain attached output first.
+Keep requires an authenticated foreground run in the current project. Test
+direct QoderCN launch, wrong project, detach and resume without PID changes.
+Back off empty reads, wake immediately on input, preserve resize and replay.
+Verify shell control registration, SSH file hover against the open capability,
+Processes heading artwork and full-bleed macOS icon exports. Preserve the
+approved desktop master and all non-macOS exports.

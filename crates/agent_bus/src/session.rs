@@ -468,6 +468,10 @@ pub async fn launch(binding: &NativeLaunch, mut args: Vec<OsString>) -> Result<i
     }
     // Inherit the launcher's actual project directory; never force a repository or daemon frontend.
     let mut command = Command::new(executable);
+    if relay.is_some() {
+        // The forwarder uses its private endpoint, so vendor children need no terminal binding.
+        without_terminal_binding(&mut command);
+    }
     if matches!(name, "vibe" | "vibe-acp") && bound {
         let installed = crate::setup::remote_installed(name, executable, companion.as_deref()
             .ok_or_else(|| anyhow::anyhow!("Native Companion unavailable"))?)?;

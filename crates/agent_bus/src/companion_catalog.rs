@@ -27,7 +27,7 @@ impl SessionKind {
     /// Explicit wire kind; unspecified/unknown never select a catalog entry.
     pub(crate) fn from_proto(value: i32) -> Option<Self> {
         match TerminalSessionKind::try_from(value).ok()? {
-            TerminalSessionKind::Agent => Some(Self::Agent),
+            TerminalSessionKind::Agent | TerminalSessionKind::ForegroundAgent => Some(Self::Agent),
             TerminalSessionKind::Shell => Some(Self::Shell),
             TerminalSessionKind::Command => Some(Self::Command),
             TerminalSessionKind::Unspecified => None,

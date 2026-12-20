@@ -20,7 +20,7 @@ const MAX_INPUT_BYTES: usize = 4096;
 const MAX_INPUT_RECEIPTS: usize = 64;
 const MAX_PENDING_INPUT_BYTES: usize = 64 * 1024;
 const GUARDED_BUFFER_BUDGET: usize = 64 * 1024 * 1024;
-const ENDED_RETENTION: Duration = Duration::from_secs(5 * 60);
+const ENDED_RETENTION: Duration = Duration::from_secs(5);
 const WAKE_PACING: Duration = Duration::from_millis(300);
 const WAKE_RECONCILE: Duration = Duration::from_secs(5);
 
@@ -458,6 +458,7 @@ impl Output {
 }
 struct Session {
     launch: TerminalLaunch,
+    retain_on_loss: bool,
     guarded_root: Option<PathBuf>,
     policy: Policy,
     label: Option<String>,
@@ -624,7 +625,7 @@ fn may_control(session: &Session, fence: &ManagedFence, request: &TerminalContro
     }
 }
 
-/// Ended output stays briefly for an exact resume, within the admission ceiling.
+/// Allow in-flight exit acknowledgement after the writer drains final output.
 fn retain_session(session: &mut Session, now: Instant) -> bool {
     let owned = session.pty.is_active().unwrap_or(true);
     if !owned {
@@ -780,6 +781,11 @@ impl Terminals {
                 && Path::new(directory).is_absolute() => {
                 let directory = Path::new(directory).canonicalize().map_err(path_error)?;
                 if !directory.is_dir() { return Err(Error::ManagedInvalidInput); }
+                if request.session_kind == Some(TerminalSessionKind::ForegroundAgent as i32)
+                    && crate::project_root(&directory).map_err(|_| Error::ManagedInvalidInput)?
+                        != crate::project_root(root).map_err(|_| Error::ManagedInvalidInput)? {
+                    return Err(Error::ManagedPermissionDenied);
+                }
                 directory
             }
             Some(_) => return Err(Error::ManagedInvalidInput),
@@ -1070,6 +1076,7 @@ impl Terminals {
         };
         let label = request.label.clone();
         let mut session = Session {
+            retain_on_loss: request.guarded && request.session_kind != Some(TerminalSessionKind::ForegroundAgent as i32),
             launch: request,
             guarded_root: (policy == Policy::Guarded).then(|| root.to_owned()),
             policy,
@@ -1308,6 +1315,10 @@ impl Terminals {
                 if !may_control(&session, fence, &request) {
                     return Err(Error::ManagedStaleAttachment);
                 }
+                if !session.retain_on_loss {
+                    session.pty.stop().map_err(path_error)?;
+                    session.stop_requested = true;
+                }
                 // The attachment identity survives so the same writer can reattach after a transport loss.
                 session.connection = None;
                 session.writer.cancel_input();
@@ -1417,6 +1428,69 @@ impl Terminals {
         Ok(stopped)
     }
 
+    pub(super) fn unkeep_run(
+        &self, fence: &ManagedFence, run: &CurrentGuardedSession, generation: u64,
+    ) -> Result<(), Error> {
+        let owner = lock(&self.owners)?.get(&run.session_id).cloned().ok_or(Error::ManagedNotFound)?;
+        // Serialize the policy change with writer rotation, detach and transport loss.
+        let mut session = lock(&owner)?;
+        if session.service_id != fence.service_id || session.boot_id != fence.service_boot_id
+            || session.project_id != fence.project_id || session.run_id != run.run_id
+            || session.policy != Policy::Guarded || session.launch.agent_program.is_some()
+        {
+            return Err(Error::ManagedNotFound);
+        }
+        if session.connection.is_none() || generation == 0
+            || session.writer.attachment.load(Ordering::SeqCst) != generation
+            || session.stop_requested || !session.pty.is_active().map_err(path_error)?
+        {
+            return Err(Error::ManagedStaleAttachment);
+        }
+        session.retain_on_loss = false;
+        Ok(())
+    }
+
+    pub(super) fn agent_retention(
+        &self, fence: &ManagedFence, name: &str, keep: Option<bool>,
+    ) -> Result<CurrentGuardedSession, Error> {
+        if name.is_empty() || name.len() > 64 {
+            return Err(Error::ManagedInvalidInput);
+        }
+        let owners = lock(&self.owners)?;
+        let mut matched = None;
+        for owner in owners.values() {
+            let session = lock(owner)?;
+            if session.service_id != fence.service_id || session.boot_id != fence.service_boot_id
+                || session.project_id != fence.project_id || session.stop_requested
+                || session.launch.session_kind != Some(TerminalSessionKind::ForegroundAgent as i32)
+            {
+                continue;
+            }
+            let Some(binding) = &session.binding else { continue };
+            if binding.broker.agent_retention(&binding.terminal, &session.run_id, name, None)
+                .map_err(|_| Error::ManagedUnavailable)? && matched.replace(session).is_some()
+            {
+                return Err(Error::ManagedConflict);
+            }
+        }
+        let mut session = matched.ok_or(Error::ManagedNotFound)?;
+        if !session.pty.is_active().map_err(path_error)?
+            || (session.connection.is_none() && (keep == Some(false) || !session.retain_on_loss))
+            || (keep.is_none() && !session.retain_on_loss)
+        {
+            return Err(Error::ManagedConflict);
+        }
+        let binding = session.binding.as_ref().ok_or(Error::ManagedNotFound)?;
+        if !binding.broker.agent_retention(&binding.terminal, &session.run_id, name, keep)
+            .map_err(|_| Error::ManagedUnavailable)? {
+            return Err(Error::ManagedNotFound);
+        }
+        if let Some(keep) = keep { session.retain_on_loss = keep; }
+        Ok(CurrentGuardedSession {
+            session_id: session.launch.session_id.clone(), run_id: session.run_id.clone(),
+        })
+    }
+
     pub(super) fn disconnect(&self, connection: &str) {
         let Ok(owners) = self
             .owners
@@ -1435,8 +1509,7 @@ impl Terminals {
                 if let Ok(mut ledger) = session.ledger.lock() {
                     ledger.cancel_pending();
                 }
-                if session.policy == Policy::Guarded {
-                    // Transport loss detaches a guarded run; its process and attachment stay live.
+                if session.retain_on_loss {
                     continue;
                 }
                 session.revoked.store(true, Ordering::Release);
@@ -2222,6 +2295,14 @@ mod tests {
             launch_kind(true, kind(TerminalSessionKind::Agent), true),
             Ok(Some(SessionKind::Agent))
         );
+        assert_eq!(
+            launch_kind(true, kind(TerminalSessionKind::ForegroundAgent), true),
+            Ok(Some(SessionKind::Agent))
+        );
+        assert!(matches!(
+            launch_kind(true, kind(TerminalSessionKind::ForegroundAgent), false),
+            Err(Error::ManagedInvalidInput)
+        ));
         assert_eq!(
             launch_kind(true, kind(TerminalSessionKind::Shell), false),
             Ok(Some(SessionKind::Shell))

@@ -1083,6 +1083,8 @@ impl CollaborationPanel {
         let appearance = Appearance::as_ref(app);
         let builder = appearance.ui_builder();
         let mut body = Flex::column().with_spacing(GAP_SECTION);
+        let direct = self.snapshot.as_ref().and_then(|s| s.task_runtime.as_ref()).is_some_and(|r| r.offline_cancel);
+        let label = |kind: Kind| if direct && kind == Kind::Cancel { "Cancel task" } else { kind.label() };
         if let Some(form) = &self.form {
             if form.kind == Kind::SelectCoordinator {
             if !form.error.is_empty() { body.add_child(detail(appearance, warpui::localization::text(&form.error).to_owned())); }
@@ -1095,7 +1097,7 @@ impl CollaborationPanel {
                 }
                 return body.finish();
             }
-            body.add_child(heading(appearance, warpui::localization::text(form.kind.label())));
+            body.add_child(heading(appearance, warpui::localization::text(label(form.kind))));
             if form.kind == Kind::Assign {
                 let checkbox = builder.checkbox(form.track_button.clone(), None).check(form.track_task);
                 let checkbox = if form.submitting || form.submitted_fields.is_some() { checkbox.disabled() } else { checkbox };
@@ -1329,7 +1331,8 @@ impl CollaborationPanel {
                 match task.state.as_str() {
                     "queued" | "blocked" => kinds.extend([Kind::Cancel, Kind::Reassign]),
                     "running" | "cancel_requested" => {
-                        kinds.extend([Kind::Cancel, Kind::ForceCancel])
+                        kinds.push(Kind::Cancel);
+                        if !direct { kinds.push(Kind::ForceCancel); }
                     }
                     "submitted" => kinds.extend([Kind::Accept, Kind::Revise, Kind::Cancel]),
                     "failed" | "expired" | "cancelled" => kinds.extend([
@@ -1346,14 +1349,15 @@ impl CollaborationPanel {
                 if matches!(task.state.as_str(), "accepted" | "failed" | "expired" | "cancelled") { kinds.push(Kind::Delete); }
             }
             if self.worktree_mode {
-                kinds.retain(|kind| !matches!(kind, Kind::Cancel | Kind::ForceCancel | Kind::Reassign | Kind::ReassignOverride | Kind::Retry | Kind::RetryOverride));
+                // Closing work is an operator action even after the Coordinator exits.
+                kinds.retain(|kind| !matches!(kind, Kind::Reassign | Kind::ReassignOverride | Kind::Retry | Kind::RetryOverride));
             }
 
             let mut buttons = Vec::new();
             for (index, kind) in kinds.into_iter().enumerate() {
                 let button = builder
                     .button(ButtonVariant::Secondary, self.control_buttons[index].clone())
-                    .with_text_label(warpui::localization::text(kind.label()).into());
+                    .with_text_label(warpui::localization::text(label(kind)).into());
                 let button = if self.connected {
                     button
                 } else {

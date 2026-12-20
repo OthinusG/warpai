@@ -182,6 +182,13 @@ pub fn script_for_shell(shell_type: ShellType, assets: &dyn AssetProvider) -> Co
                 })
                 .join("\n");
 
+            if script.contains("@@WARPAI_VERIFIED_CONTROL@@") {
+                let function = verified_control(include_str!("../../assets/bundled/bootstrap/warpai_control.sh"));
+                let body = format!("__warpai_ctl_executable=$1; shift\n{function}\nwarpai \"$@\"");
+                script = script.replace("@@WARPAI_VERIFIED_CONTROL@@",
+                    &body.replace('\\', "\\\\").replace('\'', "\\'"));
+            }
+
             if script.contains("@@WARP_SSH_POWERSHELL_INIT@@") {
                 let init = assets.get("bundled/bootstrap/pwsh_init_shell.ps1")
                     .expect("PowerShell SSH init asset");
@@ -209,6 +216,11 @@ pub fn script_for_shell(shell_type: ShellType, assets: &dyn AssetProvider) -> Co
             script.into_bytes()
         })
         .into()
+}
+
+pub(crate) fn verified_control(source: &'static str) -> &'static str {
+    let (_, source) = source.split_once("# BEGIN VERIFIED CONTROL").expect("control start");
+    source.split_once("# END VERIFIED CONTROL").expect("control end").0
 }
 
 /// Generates a cryptographically random session ID for use as both a session

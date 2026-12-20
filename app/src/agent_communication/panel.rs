@@ -88,6 +88,7 @@ fn heading_icon(text: &str, language: warpui::localization::Language) -> Option<
         text == *source || text == warpui::localization::text_in(language, source));
     match () {
         _ if matches(&["Agents", "Coordinator", "Agents Collaboration Mode"]) => Some(Icon::Users),
+        _ if matches(&["Warpai Processes"]) => Some(Icon::GuardedProcesses),
         _ if matches(&["Memory"]) => Some(Icon::BookOpen),
         _ if matches(&["Worktrees", "Worktree collaboration"]) => Some(Icon::GitBranch),
         _ if matches(&["History"]) => Some(Icon::History),
@@ -202,6 +203,8 @@ struct Section {
 struct PanelAgent {
     agent: Agent,
     #[serde(default)]
+    kept: bool,
+    #[serde(default)]
     run: Option<String>,
     online: bool,
     activity: Option<warp_agent_bus::readiness::Activity>,
@@ -228,6 +231,8 @@ struct PanelAgent {
 #[derive(Deserialize)]
 struct PanelTask {
     #[serde(default)]
+    assignee_online: Option<bool>,
+    #[serde(default)]
     integration: Option<WorktreeIntegration>,
     id: String,
     #[serde(default)]
@@ -242,12 +247,22 @@ struct PanelTask {
 struct WorktreeIntegration { commit: Option<String> }
 #[derive(Deserialize)]
 struct TaskRuntime {
+    #[serde(default)]
+    last_report: Option<TaskReport>,
+    #[serde(default)]
+    offline_cancel: bool,
     online: bool,
     interrupted: bool,
     #[serde(default)]
     delivery_phase: Option<String>,
     #[serde(default)]
     delivery_retained: Option<bool>,
+}
+#[derive(Deserialize)]
+struct TaskReport {
+    revision: u32,
+    kind: String,
+    text: String,
 }
 #[derive(Default, Deserialize)]
 struct AttentionPage {
@@ -1293,6 +1308,21 @@ impl CollaborationPanel {
         }
         if let Some(task) = &snapshot.task {
             fixture.state = "task detail".into();
+            if let Some(runtime) = &snapshot.task_runtime {
+                if let Some(report) = runtime.last_report.as_ref().filter(|report|
+                    report.revision != task.revision || task.result.is_none()
+                ) {
+                    let label = match report.kind.as_str() {
+                        "task_submitted" => "Submitted result",
+                        "task_failed" => "Failure reason",
+                        _ => "Last saved progress",
+                    };
+                    fixture.sections.push(Section {
+                        title: label.into(),
+                        rows: vec![format!("v{} · {}", report.revision, report.text)],
+                    });
+                }
+            }
             fixture.sections.extend(self.handoff_sections(task));
             fixture.sections.extend([
                 Section {
@@ -1318,9 +1348,11 @@ impl CollaborationPanel {
                                 ],
                             )
                         },
-                        task.wait_reason.clone().unwrap_or_else(|| {
-                            warpui::localization::text("No recorded dependency or delivery blocker.").into()
-                        }),
+                        if snapshot.task_runtime.as_ref().is_some_and(|runtime| runtime.offline_cancel) {
+                            warpui::localization::text("The original session is offline. You can cancel this task directly. Its progress is saved and the process may still be running.").into()
+                        } else {
+                            task.wait_reason.clone().unwrap_or_else(|| warpui::localization::text("No recorded dependency or delivery blocker.").into())
+                        },
                         snapshot
                             .task_runtime
                             .as_ref()
@@ -1496,6 +1528,7 @@ impl CollaborationPanel {
                     .agents
                     .iter()
                     .filter(|row| row.online)
+                    .chain(self.processes.local_agents.iter())
                     .map(|row| {
                         let activity = row
                             .activity
@@ -1513,13 +1546,14 @@ impl CollaborationPanel {
                                 warp_agent_bus::readiness::Activity::Error => warpui::localization::text("error"),
                             })
                             .unwrap_or(warpui::localization::text("unknown activity"));
-                        format!("{} · {}{}", row.agent.name,
+                        format!("{} · {}{}{}", row.agent.name,
+                            if row.kept { format!("{} · ", warpui::localization::text("Kept alive")) } else { String::new() },
                             if self.remote.is_some() && !self.connected { warpui::localization::text("disconnected") } else { activity },
                             if row.blocked { warpui::localization::text(" · approval required") } else if row.paused { warpui::localization::text(" · paused") } else { "" })
                     })
                     .collect(),
             });
-            if !snapshot.agents.iter().any(|agent| agent.online) {
+            if self.processes.local_agents.is_empty() && !snapshot.agents.iter().any(|agent| agent.online) {
                 fixture.sections.push(Section { title: "No participating agents".into(), rows: vec![if self.remote.is_some() { warpui::localization::text("Start an Agent in this remote project.") } else { warpui::localization::text("Start an Agent in this project.") }.into()] });
             }
         }
@@ -2110,9 +2144,6 @@ impl View for CollaborationPanel {
             .is_some_and(|form| matches!(form.kind, controls::Kind::Send));
         let mut header = Flex::column().with_spacing(GAP_ROW);
         header.add_child(heading(appearance, warpui::localization::text("Agents Collaboration Mode")));
-        if let Some(entry) = self.processes.entry(appearance) {
-            header.add_child(entry);
-        }
         if !self.preview {
             let mut modes = Flex::row().with_spacing(GAP_ROW);
             for (index, (label, worktree)) in [("Project", false), ("Worktree", true)].into_iter().enumerate() {
@@ -2125,6 +2156,9 @@ impl View for CollaborationPanel {
                 modes.add_child(Expanded::new(1., button.build().on_click(move |ctx, _, _| ctx.dispatch_typed_action(Action::Mode(worktree))).finish()).finish());
             }
             header.add_child(modes.finish());
+            if let Some(entry) = self.processes.entry(appearance) {
+                header.add_child(entry);
+            }
         }
         if self.preview {
             header.add_child(note(appearance, {
@@ -2561,9 +2595,12 @@ impl View for CollaborationPanel {
                         tasks.add_child(
                             builder
                                 .span(format!(
-                                    "{} · {}",
+                                    "{} · {}{}",
                                     warpui::localization::text(&task.state),
-                                    snapshot.participant_label(&task.assignee)
+                                    snapshot.participant_label(&task.assignee),
+                                    if task.assignee_online == Some(false) {
+                                        format!(" · {}", warpui::localization::text("offline"))
+                                    } else { String::new() }
                                 ))
                                 .with_soft_wrap()
                                 .build()
@@ -3356,7 +3393,7 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
     // Cover startup stalls too; the driver's watchdog starts only after initialization.
     // WSL runs another workspace and guarded terminal round trip in the same process.
     let capture_seconds = if cfg!(windows) && std::env::var_os("WARP_TEST_WSL_ROOT").is_some() {
-        540
+        720
     } else {
         420
     };
@@ -7515,6 +7552,7 @@ mod tests {
         use crate::ui_components::icons::Icon;
         use warpui::localization::{text_in, Language};
         for language in Language::ALL {
+            assert!(matches!(super::heading_icon(text_in(language, "Warpai Processes"), language), Some(Icon::GuardedProcesses)));
             assert!(matches!(super::heading_icon(text_in(language, "Agents"), language), Some(Icon::Users)));
             assert!(matches!(super::heading_icon(text_in(language, "Memory"), language), Some(Icon::BookOpen)));
             assert!(matches!(super::heading_icon(text_in(language, "Project"), language), Some(Icon::Folder)));

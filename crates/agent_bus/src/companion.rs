@@ -157,6 +157,7 @@ impl Companion {
             capabilities.push("account_catalog".into());
             if self.account_operator || cfg!(test) {
                 capabilities.push("guarded_remote_sessions_v1".into());
+                capabilities.push("agent_retention_v1".into());
             }
         }
         if self.wsl_route() {
@@ -225,7 +226,7 @@ impl Companion {
         let kind = TerminalSessionKind::try_from(request.session_kind.unwrap_or_default())
             .map_err(|_| ManagedErrorCode::ManagedInvalidInput)?;
         let kind = match kind {
-            TerminalSessionKind::Agent => "agent",
+            TerminalSessionKind::Agent | TerminalSessionKind::ForegroundAgent => "agent",
             TerminalSessionKind::Shell => "shell",
             TerminalSessionKind::Command => "command",
             TerminalSessionKind::Unspecified => return Err(ManagedErrorCode::ManagedInvalidInput),
@@ -389,7 +390,7 @@ impl Companion {
                     &self.fence,
                     &self.project.as_ref().unwrap().root,
                     &self.tasks,
-                    self.wsl_route(),
+                    self.wsl_route() || (self.account_operator && recorded.session_kind == Some(TerminalSessionKind::ForegroundAgent as i32)),
                     self.catalog.is_some(),
                     |run_id, reserve| self.record_catalog_launch(&recorded, run_id, None, reserve),
                 )?;
@@ -401,6 +402,24 @@ impl Companion {
                     );
                 }
                 Ok(managed_response::Result::TerminalState(state))
+            }
+            Some(managed_request::Operation::AgentRetention(request)) => {
+                self.check_project(request.fence.as_ref())?;
+                if !self.account_operator || self.account_guardian.is_none() {
+                    return Err(ManagedErrorCode::ManagedPermissionDenied);
+                }
+                if let Some(run) = request.explicit_run {
+                    if !request.name.is_empty() || request.keep != Some(false) {
+                        return Err(ManagedErrorCode::ManagedInvalidInput);
+                    }
+                    self.terminals.unkeep_run(&self.fence, &run, request.writer_generation)?;
+                    return Ok(managed_response::Result::ResolvedAgent(run));
+                }
+                if request.writer_generation != 0 {
+                    return Err(ManagedErrorCode::ManagedInvalidInput);
+                }
+                self.terminals.agent_retention(&self.fence, &request.name, request.keep)
+                    .map(managed_response::Result::ResolvedAgent)
             }
             Some(managed_request::Operation::TerminalControl(request)) => {
                 self.check_project(request.fence.as_ref())?;

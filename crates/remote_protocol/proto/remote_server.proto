@@ -46,6 +46,15 @@ message ServerMessage {
 }
 
 // Managed SSH control is explicitly admitted; it never invokes legacy handlers.
+message AgentRetention {
+  ManagedFence fence = 1;
+  string name = 2;
+  // Absent resolves a kept Agent without changing its policy.
+  optional bool keep = 3;
+  // Only for unkeep of an attached explicit run. Legacy servers reject an empty name.
+  CurrentGuardedSession explicit_run = 4;
+  uint64 writer_generation = 5;
+}
 message ManagedRequest {
   reserved 3, 6, 12;
   reserved "account_catalog_watch";
@@ -63,6 +72,7 @@ message ManagedRequest {
     GuardedProjectOpen guarded_project_open = 14;
     AccountTaskRename account_task_rename = 15;
     AccountCatalogInspect account_task_output = 16;
+    AgentRetention agent_retention = 17;
   }
 }
 message ManagedResponse {
@@ -80,6 +90,7 @@ message ManagedResponse {
     AccountCatalogRow account_catalog_row = 11;
     AccountStopReceipts account_stop_receipts = 13;
     AccountTaskOutput account_task_output = 16;
+    CurrentGuardedSession resolved_agent = 17;
   }
 }
 // WSL guest-only admission; peer ancestry is verified by the private Linux service.
@@ -320,6 +331,7 @@ enum TerminalSessionKind {
   TERMINAL_SESSION_KIND_AGENT = 1;
   TERMINAL_SESSION_KIND_SHELL = 2;
   TERMINAL_SESSION_KIND_COMMAND = 3;
+  TERMINAL_SESSION_KIND_FOREGROUND_AGENT = 4;
 }
 enum TerminalAction {
   TERMINAL_ACTION_UNSPECIFIED = 0;

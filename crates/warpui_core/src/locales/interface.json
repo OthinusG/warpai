@@ -1,4 +1,10 @@
 {
+  "Kept alive": ["已保活", "已保留執行"],
+  "Manage processes": ["管理进程", "管理程序"],
+  "New process": ["新建进程", "新增程序"],
+  "Command and arguments": ["命令及参数", "指令與參數"],
+  "Run in background": ["后台运行", "背景執行"],
+  "Invalid command or name": ["命令或名称无效", "指令或名稱無效"],
   "Warpai Processes": ["Warpai 进程", "Warpai 程序"],
   "No guarded processes": ["没有守护进程", "沒有受守護的程序"],
   "Unknown process": ["未知进程", "未知程序"],
@@ -7402,6 +7408,26 @@
   "Restricted due to payment issue": [
     "因付款问题而受限",
     "因付款問題而受限"
+  ],
+  "Cancel task": [
+    "取消任务",
+    "取消任務"
+  ],
+  "The original session is offline. You can cancel this task directly. Its progress is saved and the process may still be running.": [
+    "原会话已离线，可直接取消任务。已记录的进度会保留，进程可能仍在运行。",
+    "原工作階段已離線，可直接取消任務。已記錄的進度會保留，程序可能仍在執行。"
+  ],
+  "Last saved progress": [
+    "最近保存的进度",
+    "最近儲存的進度"
+  ],
+  "Submitted result": [
+    "已提交的结果",
+    "已提交的結果"
+  ],
+  "Failure reason": [
+    "失败原因",
+    "失敗原因"
   ],
   "Result and review": [
     "结果与审查",

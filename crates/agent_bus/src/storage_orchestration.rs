@@ -155,7 +155,7 @@ impl Store {
                         self.mutate(&Self::operator(&actor.project), OPERATOR_EPOCH, &Operation::AgentSend { content: None, expects_result: false,
                             to:previous.agent.clone(), body, subject:Some("Coordinator changed".into()),
                             thread_id:None, reply_to:None, task_id:None, request_id:Uuid::new_v4().to_string(),
-                        })?;
+                        }, None)?;
                     }
                 }
                 diesel::sql_query(
@@ -185,7 +185,7 @@ impl Store {
                         to:actor.id.clone(), body:format!("You now coordinate {pending} unfinished project tasks. Read warp_task_list for all pages and warp_task_get for current ownership and evidence. Existing assignees and reviewers remain responsible."),
                         subject:Some("Coordinator handoff".into()), thread_id:None, reply_to:None, task_id:None,
                         request_id:Uuid::new_v4().to_string(),
-                    })?;
+                    }, None)?;
                 }
             }
             self.record(

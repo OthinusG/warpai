@@ -2402,7 +2402,9 @@ impl FileTreeView {
         let is_selected = self.selected_item.as_ref() == Some(id);
         let is_expanded = self.is_item_expanded(&id.root, item);
         let render_state = item.to_render_state(is_expanded, appearance);
-        let is_remote_file = root_dir.is_remote() && matches!(item, FileTreeItem::File { .. });
+        let remote_open_unavailable = root_dir.is_remote() && matches!(item, FileTreeItem::File { .. });
+        #[cfg(feature = "local_fs")]
+        let remote_open_unavailable = remote_open_unavailable && self.ssh_files.is_none();
 
         let item_display_name = render_state.display_name.clone();
         let item_position_id = format!("file_tree_item:{item_display_name}");
@@ -2431,7 +2433,7 @@ impl FileTreeView {
                 editor_view,
             );
 
-            if is_remote_file && mouse_state.is_hovered() {
+            if remote_open_unavailable && mouse_state.is_hovered() {
                 let tooltip = ui_builder
                     .tool_tip(warpui::localization::text("Opening files is unavailable for remote sessions").to_string())
                     .build()
@@ -2472,7 +2474,7 @@ impl FileTreeView {
             },
         )
         // Remote files can't be opened in the editor, so use the default cursor.
-        .with_cursor(if is_remote_file {
+        .with_cursor(if remote_open_unavailable {
             Cursor::Arrow
         } else {
             Cursor::PointingHand

@@ -19,4 +19,5 @@
  read -r -d '' WARP_BOOTSTRAP_VAR << 'EOM'; command -p stty sane; eval "$WARP_BOOTSTRAP_VAR"; unset WARP_BOOTSTRAP_VAR
 #include bundled/bootstrap/zsh_body.sh
 #include bundled/bootstrap/warpai_control.sh
+if [ "${__warpai_report_bootstrap:-}" = 1 ]; then unset __warpai_report_bootstrap; warp_bootstrapped; fi
 EOM

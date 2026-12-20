@@ -91,6 +91,8 @@ impl ScreenContext {
 }
 
 struct Live {
+    idle_peers: Option<HashMap<String, String>>,
+    kept: bool,
     origin_agent: Option<Agent>,
     program: String,
     project: String,
@@ -119,6 +121,11 @@ struct Live {
 }
 
 impl Live {
+    fn idle_for_assignment(&self) -> bool {
+        self.activity.is_idle() && self.draft.is_empty() && !self.rich_draft
+            && self.wake_ready_at().is_some_and(|ready| ready <= Instant::now())
+    }
+
     fn wake_ready_at(&self) -> Option<Instant> {
         if self.waiting || self.paused || self.expired || self.started.elapsed() >= MUTATION_EPOCH
             || self.blocked || self.wake.is_some()
@@ -147,6 +154,20 @@ struct State {
     programs: Option<HashSet<String>>,
 }
 impl State {
+    // Sample presence under the same Broker lock as the versioned transition.
+    fn execute_scoped(&self, actor: &Agent, run: &str, operation: &Operation) -> Result<Value> {
+        let online = matches!(operation, Operation::ProjectBootstrap { .. }
+            | Operation::SupervisionIndex { .. } | Operation::TaskCancel { .. })
+            .then(|| self.terminals.values().filter(|binding| !binding.revoked)
+                .filter_map(|binding| binding.live.as_ref())
+                .filter(|live| !live.expired && live.started.elapsed() < MUTATION_EPOCH)
+                .filter_map(|live| {
+                    let peer = live.agent.as_ref()?;
+                    (peer.project == actor.project).then_some((peer.id.as_str(), live.run.as_str()))
+                }).collect::<Vec<_>>());
+        self.store.execute_with_presence(actor, run, operation, online.as_deref())
+    }
+
     fn wake_candidate(&self, terminal: &str, live: &Live) -> Option<(u64, Option<String>, Wake)> {
         if live.wake_ready_at()? > Instant::now() {
             return None;
@@ -534,6 +555,8 @@ impl Broker {
         let binding = state.terminals.get_mut(terminal).unwrap();
         if physical_root.is_some() { binding.physical_root = physical_root; }
         binding.live = Some(Live {
+            idle_peers: None,
+            kept: false,
             origin_agent: None,
             program: program.into(),
             project,
@@ -563,6 +586,24 @@ impl Broker {
         self.shared.notify_change();
         Ok(())
     }
+    pub(crate) fn agent_retention(&self, terminal: &str, run: &str, name: &str, keep: Option<bool>) -> Result<bool> {
+        if let Some(broker) = self.forwarded(terminal) {
+            return broker.agent_retention(terminal, run, name, keep);
+        }
+        let mut state = self.store()?;
+        let Some(live) = state.terminals.get_mut(terminal).filter(|t| !t.revoked)
+            .and_then(|t| t.live.as_mut())
+            .filter(|live| !live.expired && live.started.elapsed() < MUTATION_EPOCH
+                && live.run == run && live.agent.as_ref().is_some_and(|agent| agent.name == name))
+        else { return Ok(false) };
+        if let Some(keep) = keep {
+            live.kept = keep;
+            drop(state);
+            self.shared.notify_change();
+        }
+        Ok(true)
+    }
+
     /// Only the owning companion admits a native remote process to private MCP.
     pub(crate) fn prepare_remote_run(
         &self, terminal: &str, program: &str, root: &Path, run: &str,
@@ -1263,6 +1304,20 @@ impl Broker {
             .clone()
             .ok_or_else(|| invalid_state("Register before using communication tools"))?;
         state.store.authorize_orchestration(&actor, &run, &request.operation)?;
+        // A discovered ID is bound to the observed run. Explicit named queues keep their semantics.
+        if let Operation::TaskAssign { to, request_id, .. } = &request.operation {
+            if let Some(peers) = &live.idle_peers {
+                if Uuid::parse_str(to).is_ok() && !state.store.request_seen(&actor.id, request_id)? {
+                    let eligible = peers.get(to).is_some_and(|run| state.terminals.values()
+                        .filter(|binding| !binding.revoked)
+                        .filter_map(|binding| binding.live.as_ref())
+                        .any(|peer| &peer.run == run && peer.idle_for_assignment()
+                            && peer.agent.as_ref().is_some_and(|agent| &agent.id == to)));
+                    ensure!(eligible && state.store.inbox_count(to)? == 0 && !state.store.running_task(to)?,
+                        invalid_state("Assignee no longer idle. Refresh warp_agent_list."));
+                }
+            }
+        }
         let recipients: Vec<&str> = match &request.operation {
             Operation::AgentSend { to, .. } => vec![to.as_str()],
             Operation::TaskAssign { to, reviewer, .. } => {
@@ -1281,7 +1336,9 @@ impl Broker {
             let live_match = state
                 .terminals
                 .values()
+                .filter(|terminal| !terminal.revoked)
                 .filter_map(|t| t.live.as_ref())
+                .filter(|live| !live.expired && live.started.elapsed() < MUTATION_EPOCH)
                 .any(|live| {
                     live.agent.as_ref().is_some_and(|agent| {
                         state.store.authorize(agent).is_ok() && agent.project == actor.project
@@ -1290,6 +1347,11 @@ impl Broker {
                 });
             if live_match {
                 continue;
+            }
+            if let Operation::TaskAssign { to, request_id, .. } = &request.operation {
+                if recipient == to && !state.store.request_seen(&actor.id, request_id)? {
+                    return Err(invalid_state("Assignee offline. Refresh warp_agent_list before assigning."));
+                }
             }
             // Offline teammates remain addressable while their program stays enabled.
             let known = state.store.agent(&actor.project, recipient).ok();
@@ -1385,7 +1447,7 @@ impl Broker {
             _ => false,
         };
         let changes = state.store.mutation_count()?;
-        let mut result = state.store.execute(&actor, &run, &request.operation)?;
+        let mut result = state.execute_scoped(&actor, &run, &request.operation)?;
         if let Operation::AgentAsk { reply_to:Some(parent), .. } = &request.operation {
             state.terminals.get_mut(&request.terminal).unwrap().live.as_mut().unwrap().delivered.insert(parent.clone());
         }
@@ -1433,6 +1495,7 @@ impl Broker {
                             .is_some_and(|a| Some(a.id.as_str()) == agent["id"].as_str())
                     })
             });
+            let mut idle_peers = HashMap::new();
             for agent in result.as_array_mut().unwrap() {
                 let online = state
                     .terminals
@@ -1483,9 +1546,21 @@ impl Broker {
                     let stored = state.store.task(&actor, task["id"].as_str().unwrap())?;
                     task["interrupted"] = json!(task_runtime(&state, &stored).1);
                 }
-                agent["can_start_task"] = json!(agent["can_auto_submit"] == true && !state.store.running_task(agent["id"].as_str().unwrap())?);
+                let id = agent["id"].as_str().unwrap();
+                if let Some(peer) = online.filter(|peer| peer.idle_for_assignment()) {
+                    if pending == 0 && !state.store.running_task(id)? {
+                        idle_peers.insert(id.to_owned(), peer.run.clone());
+                    }
+                }
+                agent["can_start_task"] = json!(idle_peers.contains_key(id));
                 agent["tasks"] = json!(tasks);
             }
+            if let Some(caller) = state.terminals.get_mut(&request.terminal).and_then(|t| t.live.as_mut()) {
+                caller.idle_peers = Some(idle_peers);
+            }
+        }
+        if matches!(&request.operation, Operation::TaskList { .. }) {
+            annotate_task_availability(&state, &mut result);
         }
         if let Operation::TaskGet { task_id } = &request.operation {
             let task = state.store.task(&actor, task_id)?;
@@ -1524,9 +1599,7 @@ impl Broker {
     pub fn operator(&self, project: &str, operation: &Operation) -> Result<Value> {
         let state = self.store()?;
         let changes = state.store.mutation_count()?;
-        let result = state
-            .store
-            .execute(&Store::operator(project), crate::storage::OPERATOR_EPOCH, operation);
+        let result = state.execute_scoped(&Store::operator(project), crate::storage::OPERATOR_EPOCH, operation);
         if changes != state.store.mutation_count()? {
             self.shared.notify_change();
         }
@@ -1715,7 +1788,7 @@ impl Broker {
                 .unwrap_or_else(|| "local".into());
             let workspace = state.store.physical_root(&agent).ok();
             let observed = live.map(|live| live.observed.elapsed().as_millis() as u64);
-            json!({"agent": agent, "online": live.is_some(), "run": live.map(|live| &live.run),
+            json!({"agent": agent, "kept": live.is_some_and(|live| live.kept), "online": live.is_some(), "run": live.map(|live| &live.run),
                 "device": device, "workspace": workspace, "last_observed_ms": observed,
                 "observation_source": if live.is_some() { Some("local observation") } else { None },
                 "delivery_phase": live.and_then(|live| live.delivery.as_ref()).map(|(_, phase, _)| *phase),
@@ -1728,6 +1801,7 @@ impl Broker {
                 "readiness_source": live.map(|live| live.readiness_source)})
         }).collect();
         let mut tasks = state.store.operator_tasks(&project, query.task_state.as_deref(), query.task_assignee.as_deref(), same_scope.then_some(query.task_after).flatten(), Some(50), query.include_archived, !query.history && !query.include_archived && query.task_state.is_none())?;
+        annotate_task_availability(&state, &mut tasks);
         let attention = state.store.operator_attention_page(&project, query.task_state.as_deref(),
             query.task_assignee.as_deref(), query.include_archived,
             same_scope.then_some(query.attention_after).flatten(), Some(50))?;
@@ -1743,13 +1817,14 @@ impl Broker {
         }
         let task = query.selected_task.as_ref().filter(|_| same_scope).map(|id| state.store.operator_task(&project, id))
             .transpose()?;
+        let last_report = task.as_ref().map(|task| state.store.last_task_report(task)).transpose()?.flatten();
         let runtime = task.as_ref().map(|task| {
             let (online, interrupted) = task_runtime(&state, task);
             let delivery = state.terminals.values().filter_map(|binding| binding.live.as_ref())
                 .filter(|live| live.agent.as_ref().is_some_and(|actor| actor.id == task.assignee))
                 .filter_map(|live| live.delivery.as_ref())
                 .find(|(wake, _, _)| wake.task_id.as_deref() == Some(task.id.as_str()) && wake.revision == Some(task.revision));
-            json!({"online": online, "interrupted": interrupted,
+            json!({"online": online, "interrupted": interrupted, "offline_cancel": interrupted, "last_report": last_report,
                 "delivery_phase": delivery.map(|(_, phase, _)| *phase),
                 "delivery_retained": delivery.map(|(_, _, retained)| *retained)})
         });
@@ -1821,8 +1896,19 @@ fn dispatched_pools(state: &State) -> HashSet<String> {
         .flatten()
         .collect()
 }
-fn task_runtime(state: &State, task: &Task) -> (bool, bool) {
-    let live = state
+fn annotate_task_availability(state: &State, page: &mut Value) {
+    if let Some(rows) = page["tasks"].as_array_mut() {
+        for row in rows {
+            if let Some(id) = row["assignee"].as_str().filter(|id| !id.is_empty()) {
+                let online = live_assignee(state, id).is_some();
+                row["assignee_online"] = json!(online);
+            }
+        }
+    }
+}
+
+fn live_assignee<'a>(state: &'a State, id: &str) -> Option<&'a Live> {
+    state
         .terminals
         .values()
         .filter(|binding| !binding.revoked)
@@ -1831,8 +1917,12 @@ fn task_runtime(state: &State, task: &Task) -> (bool, bool) {
         .find(|live| {
             live.agent
                 .as_ref()
-                .is_some_and(|agent| agent.id == task.assignee)
-        });
+                .is_some_and(|agent| agent.id == id)
+        })
+}
+
+fn task_runtime(state: &State, task: &Task) -> (bool, bool) {
+    let live = live_assignee(state, &task.assignee);
     (
         live.is_some(),
         matches!(task.state.as_str(), "running" | "cancel_requested")

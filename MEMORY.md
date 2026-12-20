@@ -1,6 +1,16 @@
 # Project Memory
 
-Updated 2026-12-19. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
+Updated 2026-12-20. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
+
+- SSH retention fixtures nested under a checkout need an independent Git repository
+  with a valid HEAD so CLI discovery and Guardian admission agree on the project.
+- Offline task cancellation is a coordination decision. Match the original Agent
+  and run under the Broker lock. A new session cannot acknowledge an old run.
+  Preserve uncertain effects and require separate approval for overlapping work.
+  Project recovery rows do not transfer ownership. See specs/2.1.0/TASK-RECOVERY.md.
+- Windows native-only captures run per language. SSH resume intermittently missed
+  the original PID even on an isolated runner (50523141863, passed on retry).
+  A zero exit code alone does not prove reattachment.
 
 - MCP renames must migrate local/SSH/WSL persisted add/get/remove argv and
   server_name together; QoderCN may return status-zero for not-found. See specs/RELEASE.md.
@@ -32,8 +42,16 @@ Updated 2026-12-19. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
   Bilingual README cover and website asset mapping: docs/images/SOCIAL-PREVIEW.md.
 
 - Guardian CLI and Processes integration: specs/2.1.0/INTEGRATION.md.
-  Explicit `warpai run` tasks use account-owned native PTYs on SSH and direct
-  WSL. Processes follows the confirmed route and resumes in a new split.
+  Local Guardian is opt-in via the native Companion install. Register control
+  before the shell function snapshot. Native local and SSH share the same
+  account route. Never fall back to local when SSH or WSL is unconfirmed.
+  Processes shows live runs and resumes in a new split. CLI management is live-only. Exit receipts have a short internal grace period.
+  Direct Agent launches start attached and stop on loss until keep succeeds.
+  Explicit runs retain by default. Unkeep requires a live writer and applies
+  to the selected run only, fenced by its current attachment generation.
+  See specs/2.1.0/LOCAL-KEEP.md. For generic delegation query warp_agent_list,
+  select an existing idle peer by ID and recheck its run. Never infer a
+  recipient, implicitly create pool tasks or spawn background Agents.
   Desktop and CLI share one writer per run; ordinary shells keep their lifecycle.
   Preserve the separate Guardian state and the 2.0.2 account memory library.
   Project overview sections share full-width rules and a heading inset.

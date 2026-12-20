@@ -70,29 +70,32 @@ pub enum SshConnection {
         session: String,
     },
 }
+/// Apply the same time and output limits to local and remote control calls.
+pub async fn guarded_output(mut command: Command, epoch: Option<u64>) -> Result<(i32, Vec<u8>), ConnectionError> {
+    use tokio::io::AsyncReadExt;
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .spawn().map_err(|_| ConnectionError::SshUnavailable)?;
+    let stdout = child.stdout.take().ok_or(ConnectionError::ConnectionLost)?;
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        let mut bytes = Vec::new();
+        stdout.take(1024 * 1024 + 1).read_to_end(&mut bytes).await
+            .map_err(|_| ConnectionError::ConnectionLost)?;
+        if bytes.len() > 1024 * 1024 {
+            return Err(ConnectionError::InvalidInput);
+        }
+        let status = child.wait().await.map_err(|_| ConnectionError::ConnectionLost)?;
+        check_ssh_access(epoch)?;
+        Ok((status.code().unwrap_or(-1), bytes))
+    }).await.map_err(|_| ConnectionError::ConnectionLost)?
+}
 impl SshConnection {
     pub async fn guardian_cli(
         &self,
         profile: &SshProfile,
         arguments: &[&str],
     ) -> Result<(i32, Vec<u8>), ConnectionError> {
-        use tokio::io::AsyncReadExt;
         let epoch = connection_epoch(self)?;
-        let mut command = profile.guardian_cli_command(self, arguments, false)?;
-        let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
-            .spawn().map_err(|_| ConnectionError::SshUnavailable)?;
-        let stdout = child.stdout.take().ok_or(ConnectionError::ConnectionLost)?;
-        tokio::time::timeout(std::time::Duration::from_secs(15), async {
-            let mut bytes = Vec::new();
-            stdout.take(1024 * 1024 + 1).read_to_end(&mut bytes).await
-                .map_err(|_| ConnectionError::ConnectionLost)?;
-            if bytes.len() > 1024 * 1024 {
-                return Err(ConnectionError::InvalidInput);
-            }
-            let status = child.wait().await.map_err(|_| ConnectionError::ConnectionLost)?;
-            check_ssh_access(epoch)?;
-            Ok((status.code().unwrap_or(-1), bytes))
-        }).await.map_err(|_| ConnectionError::ConnectionLost)?
+        guarded_output(profile.guardian_cli_command(self, arguments, false)?, epoch).await
     }
 
     pub fn guardian_resume_argv(

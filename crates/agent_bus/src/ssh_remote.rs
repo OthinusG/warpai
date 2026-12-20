@@ -84,9 +84,10 @@ impl SshProfile {
         if encoded.len() > 16384 {
             return Err(ConnectionError::InvalidInput);
         }
+        let in_project = arguments.first() == Some(&"run");
         #[cfg(windows)]
         if let SshConnection::Wsl { distribution, user } = connection {
-            let mut command = HostClient::wsl_command(self, distribution, user)?;
+            let mut command = HostClient::wsl_command_in(self, distribution, user, in_project)?;
             command.args(["ctl", "--encoded-argv", &encoded]);
             return Ok(command);
         }
@@ -110,7 +111,7 @@ impl SshProfile {
                 cli.arg(argument);
             }
         }
-        cli.arg(self.companion_command_args(&format!(" ctl --encoded-argv {encoded}"))?);
+        cli.arg(self.companion_command_in(&format!(" ctl --encoded-argv {encoded}"), in_project)?);
         Ok(cli)
     }
     pub fn validate(&self) -> Result<(), ConnectionError> {
@@ -177,14 +178,27 @@ impl SshProfile {
     }
 
     fn companion_command_args(&self, arguments: &str) -> Result<String, ConnectionError> {
+        self.companion_command_in(arguments, false)
+    }
+
+    fn companion_command_in(&self, arguments: &str, in_project: bool) -> Result<String, ConnectionError> {
         let path = &self.companion_path;
         Ok(match self.remote_shell {
             RemoteShell::Posix => {
                 let quoted = format!("'{}'", path.replace('\'', "'\\''"));
-                format!("exec {quoted}{arguments}")
+                if in_project {
+                    let root = self.remote_root.replace('\'', "'\\''");
+                    format!("cd '{root}' && exec {quoted}{arguments}")
+                } else {
+                    format!("exec {quoted}{arguments}")
+                }
             }
             RemoteShell::PowerShell => {
-                let script = format!("& '{}'{arguments}", path.replace('\'', "''"));
+                let mut script = format!("& '{}'{arguments}", path.replace('\'', "''"));
+                if in_project {
+                    let root = self.remote_root.replace('\'', "''");
+                    script = format!("Set-Location -LiteralPath '{root}' -ErrorAction Stop; {script}; exit $LASTEXITCODE");
+                }
                 let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
                 format!(
                     "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand {}",
@@ -368,8 +382,12 @@ impl HostClient {
     }
 
     #[cfg(any(windows, test))]
-    #[cfg(any(windows, test))]
     pub(crate) fn wsl_command(profile: &SshProfile, distribution: &str, user: &str) -> Result<Command, ConnectionError> {
+        Self::wsl_command_in(profile, distribution, user, false)
+    }
+
+    #[cfg(any(windows, test))]
+    fn wsl_command_in(profile: &SshProfile, distribution: &str, user: &str, in_project: bool) -> Result<Command, ConnectionError> {
         profile.validate()?;
         if profile.remote_shell != RemoteShell::Posix
             || !text(distribution, 256) || distribution.starts_with('-')
@@ -381,7 +399,11 @@ impl HostClient {
         #[cfg(windows)]
         command.creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0);
         command.env_remove("VIBE_MCP_SERVERS");
-        command.args(["--distribution", distribution, "--user", user, "--exec", &profile.companion_path]);
+        command.args(["--distribution", distribution, "--user", user]);
+        if in_project {
+            command.args(["--cd", &profile.remote_root]);
+        }
+        command.args(["--exec", &profile.companion_path]);
         command.kill_on_drop(true);
         Ok(command)
     }
@@ -840,7 +862,11 @@ impl HostClient {
         &mut self,
         request: TerminalLaunch,
     ) -> Result<TerminalState, ConnectionError> {
-        if request.working_directory.is_some()
+        if request.session_kind == Some(TerminalSessionKind::ForegroundAgent as i32) {
+            if !self.capabilities.iter().any(|cap| cap == "agent_retention_v1") {
+                return Err(ConnectionError::FeatureUnavailable);
+            }
+        } else if request.working_directory.is_some()
             && !self.capabilities.iter().any(|cap| cap == "managed_launch_cwd") {
             return Err(ConnectionError::FeatureUnavailable);
         }
@@ -999,6 +1025,34 @@ impl HostClient {
                 self.close();
                 Err(ConnectionError::IncompatibleVersion)
             }
+        }
+    }
+
+    pub(crate) async fn agent_retention(&mut self, name: &str, keep: Option<bool>) -> Result<CurrentGuardedSession, ConnectionError> {
+        self.retention(AgentRetention { name: name.into(), keep, ..Default::default() }).await
+    }
+
+    pub(crate) async fn unkeep_run(&mut self, row: &AccountCatalogRow) -> Result<(), ConnectionError> {
+        let run = self.retention(AgentRetention {
+            keep: Some(false),
+            explicit_run: Some(CurrentGuardedSession {
+                session_id: row.session_id.clone(), run_id: row.run_id.clone(),
+            }),
+            writer_generation: row.attachment_generation,
+            ..Default::default()
+        }).await?;
+        if run.session_id != row.session_id || run.run_id != row.run_id {
+            return Err(ConnectionError::StaleAttachment);
+        }
+        Ok(())
+    }
+
+    async fn retention(&mut self, mut request: AgentRetention) -> Result<CurrentGuardedSession, ConnectionError> {
+        request.fence = self.fence().cloned();
+        match self.request(managed_request::Operation::AgentRetention(request)).await? {
+            managed_response::Result::ResolvedAgent(run)
+                if uuid::Uuid::parse_str(&run.session_id).is_ok() && uuid::Uuid::parse_str(&run.run_id).is_ok() => Ok(run),
+            _ => Err(ConnectionError::IncompatibleVersion),
         }
     }
 
@@ -1186,6 +1240,9 @@ mod tests {
             socket: "~/.ssh/179237952528983".into(),
             wsl: None,
         };
+        let launch = profile.guardian_cli_command(&connection, &["run", "sleep", "5"], false).unwrap();
+        assert!(launch.as_std().get_args().last().unwrap().to_str().unwrap()
+            .starts_with("cd '/home/guest/project' && exec "));
         let rename = ["rename", "--id", "fixture-id", "\"literal ' name\""];
         let command = profile.guardian_cli_command(&connection, &rename, false).unwrap();
         let argv: Vec<_> = command.as_std().get_args().map(|arg| arg.to_str().unwrap()).collect();

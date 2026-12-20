@@ -6,7 +6,7 @@ function __warpai_enable_control {
     [ -z "${__warpai_ctl_executable+x}" ] || return 1
     case ${HOME:-} in /*) ;; *) return 1 ;; esac
     case $HOME in *[[:cntrl:]]*) return 1 ;; esac
-    if [ "${WARP_IS_SSH:-}" = 1 ]; then
+    if [ "${WARP_IS_SSH:-}" = 1 ] || [ -z "${WSL_DISTRO_NAME:-}" ]; then
         executable="$HOME/.config/warpai/bin/warpai-companion"
     elif [ -n "${WSL_DISTRO_NAME:-}" ] && [ -x /usr/bin/wslpath ]; then
         native=$(command -p env -u WSL_DISTRO_NAME /usr/bin/wslpath -w / 2>/dev/null) || return 1
@@ -24,6 +24,7 @@ function __warpai_enable_control {
         return 1
     fi
     __warpai_ctl_executable="$executable"
+# BEGIN VERIFIED CONTROL
     function warpai {
         local executable="$__warpai_ctl_executable"
         local directory="${__warpai_ctl_executable%/*}"
@@ -60,6 +61,12 @@ function __warpai_enable_control {
         fi
         command "$executable" ctl "$@"
     }
+# END VERIFIED CONTROL
 }
-if __warpai_enable_control; then readonly __warpai_ctl_executable; fi
+if __warpai_enable_control; then
+    readonly __warpai_ctl_executable
+    if warpai __supports-foreground >/dev/null 2>&1; then
+        function __warpai_foreground_agent { warpai __foreground "$@"; }
+    fi
+fi
 unset -f __warpai_enable_control

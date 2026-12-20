@@ -395,6 +395,22 @@ async fn assigned_task_completion_restores_readiness_without_another_turn() {
             .map(str::to_owned);
         peers.push(request);
     }
+    server.broker.readiness("worker", true);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let available = status(&server, &peers[0], "worker").await;
+    assert_eq!(available["can_start_task"], true);
+    server.broker.input_guard("worker", true, false);
+    let mut stale = peers[0].clone();
+    stale.operation = serde_json::from_value(json!({
+        "op":"task_assign", "to":available["id"], "description":"Avoid stale assignment",
+        "acceptance":"No task created", "request_id":Uuid::new_v4().to_string()
+    })).unwrap();
+    let endpoint = server.broker.endpoint.clone();
+    let error = tokio::task::spawn_blocking(move || transport::call(&endpoint, &stale))
+        .await.unwrap().unwrap_err();
+    assert!(error.to_string().contains("no longer idle"));
+    assert_eq!(status(&server, &peers[0], "worker").await["can_start_task"], false);
+    server.broker.input_guard("worker", false, false);
     for _ in 0..2 {
         peers[0].operation = serde_json::from_value(json!({"op":"task_assign","to":"worker","description":"Inspect weekday","acceptance":"Return weekday","request_id":Uuid::new_v4().to_string()})).unwrap();
         let task = call(&server, &peers[0]).await;
@@ -757,10 +773,19 @@ async fn every_managed_agent_delivers_supervision_through_real_mcp() {
         assert_eq!(search["project_memory"][0]["reference"], reference, "{program}");
         let bootstrap = tool!(worker, "warp_project_bootstrap", json!({}));
         assert_eq!(bootstrap["memory"][0]["current"]["resource"]["reference"], reference);
-        let peers = tool!(issuer, "warp_agent_list", json!({}));
-        let peer = peers.as_array().unwrap().iter().find(|peer| peer["terminal"] == terminal).unwrap();
+        let peer_id = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let peers = tool!(issuer, "warp_agent_list", json!({}));
+                if let Some(peer) = peers.as_array().unwrap().iter().find(|peer| {
+                    peer["terminal"] == terminal && peer["can_start_task"] == true
+                }) {
+                    break peer["id"].as_str().unwrap().to_owned();
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }).await.unwrap_or_else(|_| panic!("{program}: worker never became eligible for assignment"));
         server.broker.input_bytes("issuer", b"\r");
-        let task = tool!(issuer, "warp_task_assign", json!({"to":peer["id"],
+        let task = tool!(issuer, "warp_task_assign", json!({"to":peer_id,
             "description":"Inspect the scoped contract", "acceptance":"Report verified outcome",
             "context_refs":[reference.clone()], "request_id":Uuid::new_v4().to_string()}));
         let task_id = task["id"].as_str().unwrap();

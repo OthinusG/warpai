@@ -47,6 +47,89 @@ fn overtaken_followup(
 }
 
 #[test]
+fn cancellation_waits_for_the_live_owner_but_not_a_closed_session() {
+    let store = Store::open(":memory:").unwrap();
+    let issuer = actor(&store, "issuer");
+    let worker = actor(&store, "worker");
+    let task = execute(&store, &issuer, json!({"op":"task_assign", "to":worker.id,
+        "description":"live work", "acceptance":"proof"}));
+    let running = execute(&store, &worker, json!({"op":"task_start", "revision":1, "task_id":task["id"]}));
+    let operator = Store::operator("/project");
+    let cancel = |version| Operation::TaskCancel {
+        task_id: task["id"].as_str().unwrap().into(), reason: "Stop work".into(),
+        expected_version: Some(version), request_id: Uuid::new_v4().to_string(),
+    };
+    let first = cancel(running["version"].as_u64().unwrap());
+    let pending = store.execute_with_presence(&operator, OPERATOR_EPOCH, &first,
+        Some(&[(&worker.id, "run")])).unwrap();
+    assert_eq!(pending["state"], "cancel_requested");
+    let second = cancel(pending["version"].as_u64().unwrap());
+    let close = || store.execute_with_presence(&operator, OPERATOR_EPOCH, &second, Some(&[])).unwrap();
+    let closed = close();
+    assert_eq!(closed["state"], "cancelled");
+    assert_eq!(close(), closed);
+    assert_eq!(closed["attempts"][0]["certainty"], "unknown");
+    assert!(store.pending(&worker).unwrap().iter().all(|message|
+        message.task_id.as_deref() != task["id"].as_str()));
+}
+
+#[test]
+fn project_task_recovery_survives_loss_of_both_sessions() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("recovery.sqlite");
+    let open = || Store::open(path.to_str().unwrap()).unwrap();
+    let store = open();
+    let issuer = actor(&store, "issuer");
+    let worker = actor(&store, "worker");
+    let start = || {
+        let task = execute(&store, &issuer, json!({"op":"task_assign", "to":worker.id,
+            "description":"durable work", "acceptance":"proof"}));
+        execute(&store, &worker, json!({"op":"task_start", "task_id":task["id"], "revision":1}));
+        task["id"].as_str().unwrap().to_owned()
+    };
+    let done = start();
+    execute(&store, &worker, json!({"op":"task_submit", "task_id":done, "revision":1,
+        "result":"saved result", "evidence":"saved evidence"}));
+    let interrupted = start();
+    execute(&store, &worker, json!({"op":"task_progress", "task_id":interrupted,
+        "revision":1, "note":"half complete"}));
+    drop(store);
+
+    let store = open();
+    let successor = actor(&store, "successor");
+    let bootstrap = |online: &[(&str, &str)]| store.execute_with_presence(&successor, "new-run",
+        &Operation::ProjectBootstrap { cursor: None, limit: None }, Some(online)).unwrap();
+    assert_eq!(bootstrap(&[(&worker.id, "run")])["supervision"]["counts"]["tasks"], 0);
+    let recovered = bootstrap(&[(&successor.id, "new-run")]);
+    assert_eq!(recovered["supervision"]["counts"]["tasks"], 2);
+    assert_eq!(recovered["supervision"]["rows"][0]["participants_offline"], true);
+    assert_eq!(recovered["supervision"]["rows"][0]["actions"][0], "recovery");
+    let page = store.task_list(&successor, None, None, None, None, false).unwrap();
+    assert_eq!(page["tasks"].as_array().unwrap().len(), 2);
+    let read = |id: &str| store.execute(&successor, "new-run",
+        &Operation::TaskGet { task_id: id.into() }).unwrap();
+    assert_eq!(read(&done)["result"], "saved result");
+    let task = read(&interrupted);
+    assert_eq!(task["last_report"]["text"], "half complete");
+    assert_eq!(task["last_report"]["revision"], 1);
+    assert!(task["result"].is_null());
+    let cancel = |version| store.execute_with_presence(&successor, "new-run", &Operation::TaskCancel {
+        task_id: interrupted.clone(), reason: "Owner closed both sessions".into(),
+        expected_version: Some(version), request_id: Uuid::new_v4().to_string(),
+    }, Some(&[(&worker.id, "replacement-run")]));
+    let version = task["version"].as_u64().unwrap();
+    assert!(cancel(version - 1).is_err());
+    cancel(version).unwrap();
+    let closed = read(&interrupted);
+    assert_eq!(closed["state"], "cancelled");
+    assert_eq!(closed["last_report"]["text"], "half complete");
+    assert_eq!(closed["attempts"][0]["certainty"], "unknown");
+    assert!(closed["attempts"][0]["finished_at"].is_null());
+    assert_eq!(bootstrap(&[])["supervision"]["counts"]["tasks"], 1);
+    assert!(store.operator_task("/other", &interrupted).is_err());
+}
+
+#[test]
 fn reconciled_requests_retire_but_real_results_survive_reopen_until_handled() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("supervision.sqlite");
@@ -122,6 +205,8 @@ fn active_coordinator_recovers_inherited_tasks_without_granting_worker_scope() {
         json!({"op": "task_assign", "to": worker.id,
         "description": "Inherited work", "acceptance": "proof"}),
     );
+    assert_eq!(store.supervision_with_presence(&worker, None, None, Some(&[])).unwrap()["total"], 1);
+    assert_eq!(store.supervision_with_presence(&bystander, None, None, Some(&[])).unwrap()["total"], 0);
     assert_eq!(
         store.supervision_index(&successor, None, None).unwrap()["total"],
         0

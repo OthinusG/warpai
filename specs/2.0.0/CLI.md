@@ -4,11 +4,16 @@
 | --- | --- |
 | `warpai run program args --name task1` | Start a guarded task in the current remote directory and attach its terminal. Omit `--name` to use the executable's filename. |
 | `warpai run program args --name task1 --background` | Start a guarded task and return to your shell with its ID. |
+| `warpai keep codex-0aa7ec1a` | From a second pane in the same account, route and project, retain a live foreground Agent. Wait for confirmation before closing its pane. |
+| `warpai unkeep codex-0aa7ec1a` | Restore the default lifetime while its writer is connected. |
+| `warpai resume codex-0aa7ec1a` | Reattach the same kept Agent by its exact registered identity. No restart or label fallback. |
 | `warpai list` | Show short IDs, names, lifecycle, writer, project ID and last observation time in UTC. |
+| `warpai unkeep task1` | Stop an attached explicit run on its next detach or disconnect. Repeating this leaves the current writer running. |
+| `warpai unkeep --id ID` | Select an attached run by full ID or unique prefix. Resume a background task first. |
 | `warpai resume task1` | Attach to a live task by an exact unique name. |
 | `warpai resume --id ID` | Select an exact run when names collide. |
 | `warpai stop task1` | Request termination of the exact task and report native exit when observed. |
-| `warpai logs task1` | Print retained terminal output as plain text, including recently ended tasks with output still retained. |
+| `warpai logs task1` | Print buffered terminal output for a live task. |
 | `warpai rename task1 task2` | Set the display name without changing the task identity or attachment. |
 
 Use a full ID or its unique prefix of at least eight hexadecimal digits with
@@ -30,7 +35,17 @@ Run options `--name NAME` and `--background` go after the program's arguments. U
 trailing `--name NAME` intended for the program. The earlier
 `warpai run --name NAME -- program args` form still works.
 
-The Bash, Zsh and PowerShell startup functions are scoped to participating
-Warpai terminals. Preserve existing aliases, functions and executables. The
+With Companion installed, open a new Warpai terminal to register the control
+function in Bash, Zsh, Windows PowerShell or local Fish with Bash available.
+The local desktop needs no Companion for ordinary terminal sessions. Preserve existing aliases, functions and executables. The
 installed absolute Companion path and manifest are checked before forwarding
 argv. Help and version remain available through the same entry.
+
+
+For supported native, SSH and WSL sessions, enter a direct interactive
+Agent command such as `codex` in a newly opened terminal. The installed
+Companion must support foreground retention and Agent communication must be
+enabled. The initial lifetime follows the pane. Commands with arguments,
+aliases and shell expressions keep their existing launch path. An already
+running unmanaged Agent cannot be adopted. For an explicit run whose label
+looks like an Agent identity, use its session ID with `--id`.

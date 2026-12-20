@@ -151,6 +151,10 @@ jobs:
         run: cargo test -p warp-agent-bus --lib representative_history_pages_within_budget_and_preserves_live_work --locked -- --ignored --nocapture
   windows:
     if: ${{ !inputs.network_only && (inputs.native_windows_only || !inputs.protocol_only || inputs.capture_ui || inputs.check_app || inputs.wsl_acceptance) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ${{ fromJSON(inputs.native_windows_only && '["en","zh-Hans","zh-Hant"]' || '["all"]') }}
     runs-on: windows-latest
     env:
       GIT_RELEASE_TAG: v1.6.5
@@ -209,6 +213,7 @@ jobs:
           find target/debug/deps -maxdepth 1 -type f \( -name 'managed_agent-*' -o -name 'readiness-*' \) -delete
           cargo test -p warp-agent-bus --test managed_agent --test readiness --test ssh_companion --no-run --locked
       - name: Upload tested native bridge
+        if: ${{ matrix.language == 'all' || matrix.language == 'en' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Warpai-agent-bridge-Windows-debug
@@ -350,7 +355,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Bundled WSL installation acceptance failed' }
       - name: Capture Windows static collaboration UI
         if: ${{ inputs.capture_ui || inputs.native_windows_only }}
-        timeout-minutes: 35
+        timeout-minutes: 45
         shell: pwsh
         env:
           WARP_COLLABORATION_CAPTURE: ${{ runner.temp }}/collaboration-ui-windows
@@ -364,7 +369,9 @@ jobs:
           }
           $ordinaryMigrationMarker = Join-Path $env:USERPROFILE '.config/warpai/.legacy-migration-complete'
           $ordinaryMigrationExisted = Test-Path -LiteralPath $ordinaryMigrationMarker
-          & python script/verify-ssh-file-tools.py --capture "$PWD/target/debug/warpai.exe" --languages en zh-Hans zh-Hant 1> "$env:RUNNER_TEMP/collaboration-capture.stdout.log" 2> "$env:RUNNER_TEMP/collaboration-capture.stderr.log"
+          $languages = @('en', 'zh-Hans', 'zh-Hant')
+          if ('${{ matrix.language }}' -ne 'all') { $languages = @('${{ matrix.language }}') }
+          & python script/verify-ssh-file-tools.py --capture "$PWD/target/debug/warpai.exe" --languages @languages 1> "$env:RUNNER_TEMP/collaboration-capture.stdout.log" 2> "$env:RUNNER_TEMP/collaboration-capture.stderr.log"
           $captureExitCode = $LASTEXITCODE
           if (!$ordinaryMigrationExisted -and (Test-Path -LiteralPath $ordinaryMigrationMarker)) { throw "Native capture migrated ordinary user data" }
           New-Item -ItemType Directory -Path $env:WARP_COLLABORATION_CAPTURE -Force | Out-Null
@@ -379,13 +386,13 @@ jobs:
           # 256 fixed checkpoints include native memory navigation and restore confirmation.
           $expectedImages = $fixtureCount * 8 + 256
           if ('${{ inputs.wsl_acceptance }}' -eq 'true') { $expectedImages += 9 }
-          $expectedImages *= 3
+          $expectedImages *= $languages.Count
           if ($images.Count -ne $expectedImages -or @($images | Where-Object Length -eq 0).Count -ne 0) { throw "Expected $expectedImages nonempty native PNGs; found $($images.Count)" }
       - name: Upload Windows native UI captures
         if: ${{ always() && (inputs.capture_ui || inputs.native_windows_only) }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: Warpai-collaboration-native-captures-Windows
+          name: Warpai-collaboration-native-captures-Windows${{ inputs.native_windows_only && format('-{0}', matrix.language) || '' }}
           path: |
             ${{ runner.temp }}/collaboration-ui-windows/**/*.png
             ${{ runner.temp }}/collaboration-ui-windows/diagnostic.json

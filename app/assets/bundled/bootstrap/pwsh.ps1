@@ -979,7 +979,7 @@ $null = New-Module -Name Warp-Module -ScriptBlock {
 
     #region Warpai session control
     if (($PSEdition -eq 'Desktop' -or $IsWindows) -and
-        $env:SSH_CONNECTION -and $Host.Name -eq 'ConsoleHost' -and
+        $Host.Name -eq 'ConsoleHost' -and
         -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
         # A process-local function leaves profile files and command lookup untouched.
         & {
@@ -991,6 +991,7 @@ $null = New-Module -Name Warp-Module -ScriptBlock {
                 [Console]::Error.WriteLine("Warpai control is also available at $helper ctl")
                 return
             }
+# BEGIN VERIFIED CONTROL
             function global:warpai {
                 $account = [Environment]::GetFolderPath('UserProfile')
                 $directory = Join-Path $account '.config\warpai\bin'
@@ -1052,6 +1053,16 @@ $null = New-Module -Name Warp-Module -ScriptBlock {
                 } finally {
                     $process.Dispose()
                 }
+            }
+# END VERIFIED CONTROL
+            $savedExit = $global:LASTEXITCODE
+            try {
+                warpai __supports-foreground *> $null
+                if ($global:LASTEXITCODE -eq 0) {
+                    function global:__warpai_foreground_agent { warpai __foreground @args }
+                }
+            } finally {
+                $global:LASTEXITCODE = $savedExit
             }
         }
     }
