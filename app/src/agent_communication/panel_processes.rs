@@ -8,6 +8,7 @@ use warpui::WeakViewHandle;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ProcessAction {
     Open,
+    Retention(String, bool),
     New,
     Cancel,
     Create,
@@ -31,6 +32,17 @@ enum Target {
 }
 
 impl Target {
+    fn same_account(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Local(..), Self::Local(..)) => true,
+            (Self::Remote(a, first), Self::Remote(b, second)) => {
+                first == second && a.target == b.target && a.config_file == b.config_file
+                    && a.companion_path == b.companion_path && a.remote_shell == b.remote_shell
+            }
+            _ => false,
+        }
+    }
+
     async fn cli(&self, args: &[&str]) -> Option<(i32, Vec<u8>)> {
         match self {
             Self::Remote(profile, connection) => connection.guardian_cli(profile, args).await.ok(),
@@ -118,16 +130,16 @@ fn active_processes(bytes: &[u8]) -> Option<Vec<GuardedProcess>> {
 }
 
 fn launch_arguments(command: &str, name: &str) -> Option<Vec<String>> {
-    let mut args = vec!["run".to_owned()];
+    let mut args = vec!["run".to_owned(), "--background".to_owned()];
     let words = shell_words::split(command).ok()?;
-    if words.is_empty() || command.chars().any(char::is_control) {
+    if words.first().is_none_or(|word| word.starts_with('-')) || command.chars().any(char::is_control) {
         return None;
     }
-    args.extend(words);
     if !name.trim().is_empty() {
         args.extend(["--name".to_owned(), name.trim().to_owned()]);
     }
-    args.push("--background".to_owned());
+    args.push("--".to_owned());
+    args.extend(words);
     let warp_agent_bus::companion_ctl::Command::Launch {
         background: true, ..
     } = warp_agent_bus::companion_ctl::parse(&args).ok()?
@@ -151,6 +163,7 @@ pub(super) struct Processes {
     rename: Option<(String, ViewHandle<EditorView>)>,
     stop: Option<String>,
     logs: Option<(String, String)>,
+    retention: Option<(String, &'static str)>,
     message: Option<&'static str>,
     scroll: ClippedScrollStateHandle,
     buttons: std::cell::RefCell<HashMap<ProcessAction, MouseStateHandle>>,
@@ -206,6 +219,24 @@ impl Processes {
             .finish()
     }
 
+    pub(super) fn retention_controls(&self, appearance: &Appearance, name: &str) -> Option<Box<dyn Element>> {
+        if self.target.is_none() || (matches!(self.target, Some(Target::Local(..)))
+            && !self.local_agents.iter().any(|a| a.agent.name == name))
+        {
+            return None;
+        }
+        let mut row = Flex::row().with_spacing(GAP_ROW);
+        for (label, keep) in [("Keep", true), ("Unkeep", false)] {
+            let action = ProcessAction::Retention(name.to_owned(), keep);
+            row.add_child(Expanded::new(1., self.button(appearance, label, action, !self.pending)).finish());
+        }
+        let mut controls = Flex::column().with_spacing(GAP_TIGHT).with_child(row.finish());
+        if let Some((_, message)) = self.retention.as_ref().filter(|(agent, _)| agent == name) {
+            controls.add_child(note(appearance, warpui::localization::text(message)));
+        }
+        Some(controls.finish())
+    }
+
     pub(super) fn entry(&self, appearance: &Appearance) -> Option<Box<dyn Element>> {
         self.rows.as_ref()?;
         Some(
@@ -225,6 +256,13 @@ impl Processes {
         let mut body = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_spacing(GAP_ROW);
+        if let Some(target) = &self.target {
+            let account = match target {
+                Target::Remote(profile, _) => profile.target.clone(),
+                Target::Local(..) => warpui::localization::text("Local account").to_owned(),
+            };
+            body.add_child(note(appearance, account));
+        }
         if let Some(message) = self.message {
             body.add_child(note(appearance, warpui::localization::text(message)));
         }
@@ -263,10 +301,13 @@ impl Processes {
                         .clone()
                         .unwrap_or_else(|| warpui::localization::text("Unknown process").into()),
                 ));
-                item.add_child(note(
-                    appearance,
-                    warpui::localization::text(&row.state).to_owned(),
-                ));
+                let mut status = format!("{} · {}", warpui::localization::text(&row.state),
+                    row.id.chars().take(8).collect::<String>());
+                if let Some(project) = row.project_id.as_deref().and_then(|id| uuid::Uuid::parse_str(id).ok()) {
+                    status.push_str(&format!(" · {} {}", warpui::localization::text("Project"),
+                        &project.to_string()[..8]));
+                }
+                item.add_child(note(appearance, status));
                 let resume = process_can_resume(row) && !self.resuming.contains_key(&row.id);
                 for pair in [
                     [
@@ -402,7 +443,10 @@ impl CollaborationPanel {
         }
         let target = self.process_target(ctx);
         if self.processes.target != target {
+            let still_open = self.processes.open && self.processes.target.as_ref()
+                .zip(target.as_ref()).is_some_and(|(old, new)| old.same_account(new));
             self.processes.reset();
+            self.processes.open = still_open;
             self.processes.target = target;
         }
         let Some(target) = self.processes.target.clone() else {
@@ -548,6 +592,43 @@ impl CollaborationPanel {
             return;
         }
         match action {
+            ProcessAction::Retention(name, keep) => {
+                let visible = match &target {
+                    Target::Remote(..) => self.snapshot.as_ref().is_some_and(|s| s.agents.iter()
+                        .any(|a| a.online && a.agent.name == *name)),
+                    Target::Local(..) => self.processes.local_agents.iter().any(|a| a.agent.name == *name),
+                };
+                if self.processes.pending || !visible
+                {
+                    return;
+                }
+                let name = name.clone();
+                let keep = *keep;
+                self.processes.pending = true;
+                self.processes.retention = None;
+                let agent = name.clone();
+                ctx.spawn(
+                    async move {
+                        let verb = if keep { "keep" } else { "unkeep" };
+                        matches!(target.cli(&[verb, &agent]).await, Some((0, _)))
+                    },
+                    move |panel, confirmed, ctx| {
+                        if !panel.process_target_current(generation, ctx) { return; }
+                        panel.processes.pending = false;
+                        let message = match (confirmed, keep) {
+                            (true, true) => "Kept alive",
+                            (true, false) => "Stops on disconnect",
+                            (false, _) => "Retention not confirmed. Keep the original pane open.",
+                        };
+                        panel.processes.retention = Some((name, message));
+                        panel.processes.last_poll = None;
+                        panel.refresh_processes(ctx);
+                        ctx.notify();
+                    },
+                );
+                ctx.notify();
+                return;
+            }
             ProcessAction::Open => {
                 self.processes.open = self.processes.rows.is_some();
                 if self.processes.open {
@@ -1114,15 +1195,23 @@ mod process_tests {
     use super::*;
 
     #[test]
+    fn changing_directories_keeps_the_process_account() {
+        let local = Target::Local("/one".into(), None);
+        assert!(local.same_account(&Target::Local("/two".into(), Some("/bin".into()))));
+    }
+
+    #[test]
     fn creation_preserves_literal_arguments_and_requires_a_program() {
         assert_eq!(
             launch_arguments(r#"python "two words" '$HOME'"#, "").unwrap(),
-            ["run", "python", "two words", "$HOME", "--background"]
+            ["run", "--background", "--", "python", "two words", "$HOME"]
         );
         assert_eq!(
             launch_arguments("sleep 60", " task ").unwrap(),
-            ["run", "sleep", "60", "--name", "task", "--background"]
+            ["run", "--background", "--name", "task", "--", "sleep", "60"]
         );
+        assert_eq!(launch_arguments("codex --yolo --name child", "").unwrap(),
+            ["run", "--background", "--", "codex", "--yolo", "--name", "child"]);
         for invalid in ["", "  ", "unterminated '", "--", "a\nb"] {
             assert!(launch_arguments(invalid, "").is_none());
         }

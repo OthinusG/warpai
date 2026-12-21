@@ -1,13 +1,17 @@
 # CLI integration
 
 `warpai list --json` returns a bounded array of tasks in the current
-route with `id`, `name`, `program`, `state` and `attached`. A successful
+route with `id`, `name`, `program`, `state`, `attached` and `project_id`.
+The project identifier describes the original PTY and is optional on older helpers. A successful
 empty response indicates an active guardian with no matching tasks.
 Noninteractive operations use `rename --id ID NAME`, `stop --id ID`
 and `logs --id ID`. Interactive resume uses `resume --id ID`.
 
-Account operators may request keep or unkeep with an exact Agent name under
-an open project fence. The reply identifies the live session and run. Resume
+Account operators use an initialized account connection for exact Agent
+names across projects and worktrees. Only an explicit `--project` opens a
+project before selection. The Agent's registration and the original terminal
+may have different projects after a directory change. Verify both identities
+and open the original terminal project by session ID and run ID for resume. The reply identifies the live session and run. Resume
 by Agent name uses the same scoped lookup without changing retention. No
 label, prefix or launch fallback is permitted for an Agent identity.
 
@@ -26,18 +30,19 @@ the same writer succeeds without stopping it. Verify stop on subsequent loss.
 
 ## Native shell retention on Unix
 
-Run `warpai shell` in the project before starting an interactive Agent.
+Managed interactive Linux SSH starts a verified Bash or Zsh login PTY
+automatically. Elsewhere run `warpai shell` before starting an interactive Agent.
 The Guardian owns the PTY, and launch kind 5 starts with retention disabled.
-From another pane in the same project, use `warpai keep <agent-name>`.
+Use Keep in Agents or `warpai keep <agent-name>` from another pane on this account.
 The name must be the current MCP registration displayed by Agents. Use
 `warpai resume <agent-name>` after reconnecting or `warpai unkeep <agent-name>`
 while attached. A regular sshd PTY cannot be adopted after launch.
 
-On a missing Guardian registration, operation 17 without a mutation on
+Before mutation, operation 17 without a retention value on
 the ordinary account service resolves an exact live registration to reply 18
 (GuestOwner). The account operator forwards that PID, start time and name in
 field 6 of operation 17. Guardian checks the foreground group, process
-generation, PTY session and project. While kept, list exposes the registered
+generation, PTY session, route and any explicit project filter. While kept, list exposes the registered
 name. The scope is the entire PTY until the selected foreground process
 exits or loses the foreground. No shell command or MCP credentials cross
 this lookup. Existing explicit runs retain their launch policy.

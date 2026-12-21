@@ -627,6 +627,21 @@ fn may_control(session: &Session, fence: &ManagedFence, request: &TerminalContro
     }
 }
 
+impl Session {
+    fn matches_agent(&self, fence: &ManagedFence, name: &str) -> Result<bool, Error> {
+        if self.service_id != fence.service_id || self.boot_id != fence.service_boot_id
+            || (!fence.project_id.is_empty() && self.project_id != fence.project_id)
+            || self.stop_requested
+            || self.launch.session_kind != Some(TerminalSessionKind::ForegroundAgent as i32)
+        {
+            return Ok(false);
+        }
+        let Some(binding) = &self.binding else { return Ok(false) };
+        binding.broker.agent_retention(&binding.terminal, &self.run_id, name, None)
+            .map_err(|_| Error::ManagedUnavailable)
+    }
+}
+
 /// Allow in-flight exit acknowledgement after the writer drains final output.
 fn retain_session(session: &mut Session, now: Instant) -> bool {
     // A subsequent command in the same shell must not inherit a prior Agent's keep.
@@ -1467,7 +1482,7 @@ impl Terminals {
 
     #[cfg(unix)]
     pub(super) fn shell_retention(
-        &self, fence: &ManagedFence, owner: GuestOwner, keep: Option<bool>,
+        &self, fence: &ManagedFence, project: Option<&Path>, owner: GuestOwner, keep: Option<bool>,
     ) -> Result<CurrentGuardedSession, Error> {
         if owner.agent_name.is_empty() || owner.agent_name.len() > 64
             || !owner.agent_name.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
@@ -1475,23 +1490,47 @@ impl Terminals {
             return Err(Error::ManagedInvalidInput);
         }
         let owners = lock(&self.owners)?;
+        // A native guest and a separately registered managed Agent must never
+        // silently compete for the same name across checkouts.
+        for entry in owners.values() {
+            let session = lock(entry)?;
+            if session.matches_agent(fence, &owner.agent_name)?
+                && !guests::owns_foreground(&owner, session.pty.session_leader())
+            {
+                return Err(Error::ManagedConflict);
+            }
+        }
         for entry in owners.values() {
             let mut session = lock(entry)?;
             if session.service_id != fence.service_id || session.boot_id != fence.service_boot_id
-                || session.project_id != fence.project_id || session.stop_requested
-                || !matches!(session.launch.session_kind.and_then(|v| TerminalSessionKind::try_from(v).ok()),
-                    Some(TerminalSessionKind::ForegroundShell | TerminalSessionKind::ForegroundAgent))
+                || session.stop_requested || session.policy != Policy::Guarded
                 || !guests::owns_foreground(&owner, session.pty.session_leader())
             {
                 continue;
             }
+            // An SSH login PTY predates cd. Only its verified foreground guest
+            // can select it from the guest's actual checkout.
+            if !fence.project_id.is_empty() && session.project_id != fence.project_id {
+                let bootstrap = session.launch.session_kind == Some(TerminalSessionKind::ForegroundShell as i32)
+                    && matches!(session.launch.arguments.as_slice(), [flag, body]
+                        if flag == "-c" && body.starts_with("export TERM_PROGRAM="));
+                if !bootstrap || !guests::native_directory(owner.pid).ok()
+                    .and_then(|dir| crate::project_root(&dir).ok())
+                    .is_some_and(|root| Some(Path::new(&root)) == project)
+                {
+                    continue;
+                }
+            }
+            // Explicit runs already retain their PTY without a separate keep.
+            let explicit = !is_foreground(session.launch.session_kind);
             if keep.is_some() && session.connection.is_none()
-                || keep.is_none() && session.kept_owner.as_ref() != Some(&owner)
+                || keep.is_none() && (!session.retain_on_loss
+                    || (!explicit && session.kept_owner.as_ref() != Some(&owner)))
             {
                 return Err(Error::ManagedConflict);
             }
             if let Some(keep) = keep {
-                session.kept_owner = keep.then_some(owner);
+                session.kept_owner = (keep && !explicit).then_some(owner);
                 session.retain_on_loss = keep;
             }
             return Ok(CurrentGuardedSession {
@@ -1511,16 +1550,7 @@ impl Terminals {
         let mut matched = None;
         for owner in owners.values() {
             let session = lock(owner)?;
-            if session.service_id != fence.service_id || session.boot_id != fence.service_boot_id
-                || session.project_id != fence.project_id || session.stop_requested
-                || session.launch.session_kind != Some(TerminalSessionKind::ForegroundAgent as i32)
-            {
-                continue;
-            }
-            let Some(binding) = &session.binding else { continue };
-            if binding.broker.agent_retention(&binding.terminal, &session.run_id, name, None)
-                .map_err(|_| Error::ManagedUnavailable)? && matched.replace(session).is_some()
-            {
+            if session.matches_agent(fence, name)? && matched.replace(session).is_some() {
                 return Err(Error::ManagedConflict);
             }
         }

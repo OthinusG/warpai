@@ -529,7 +529,6 @@ pub(crate) async fn serve_at(
                     continue;
                 };
                 let Ok(handshake) = handshakes.clone().try_acquire_owned() else { continue };
-                idle_since = Instant::now();
                 let peer_pid = credentials
                     .pid()
                     .and_then(|pid| u32::try_from(pid).ok());
@@ -605,12 +604,7 @@ pub(crate) async fn serve_at(
                     let _ = catalog.prune_ended(unix_millis() - guardian_catalog::ENDED_TTL_MS);
                 }
                 // active() also reaps disconnected runs while other clients stay connected.
-                if terminals.active()
-                    || handshakes.available_permits() != SLOTS
-                    || bridges.available_permits() != SLOTS
-                    || operators.available_permits() != OPERATOR_SLOTS
-                    || admitted_new
-                {
+                if terminals.active() || admitted_new {
                     idle_since = Instant::now();
                 }
                 for scope in &admitted {
@@ -631,7 +625,13 @@ pub(crate) async fn serve_at(
                 }
                 // Pending legacy scopes are not work; a later connection
                 // re-ensures a guardian and admits them once released.
-                if idle_since.elapsed() >= IDLE_EXIT {
+                // Periodic list/panel probes must not renew an idle service.
+                // Finish any in-flight handshake or command before exiting.
+                if idle_since.elapsed() >= IDLE_EXIT
+                    && handshakes.available_permits() == SLOTS
+                    && bridges.available_permits() == SLOTS
+                    && operators.available_permits() == OPERATOR_SLOTS
+                {
                     break;
                 }
             }

@@ -26,8 +26,7 @@ Never invent a recipient, start background workers or implicitly create pool wor
 ## Native SSH shell retention
 
 On Unix, "warpai shell" opens an interactive, initially unkept PTY in the
-selected project. The shell executes commands unchanged. From another pane
-in that project, keep, unkeep and resume resolve a live MCP name through the
+selected project. The shell executes commands unchanged. From any pane on the same account and route, keep, unkeep and resume resolve a live MCP name through the
 ordinary Companion. An AgentRetention lookup without a mutation may return
 a GuestOwner (PID and kernel start time). The CLI submits that owner to the
 Guardian only after exact-name resolution. The Guardian must independently
@@ -37,3 +36,23 @@ ForegroundShell wire kind makes older servers reject unsupported launches.
 Keep must expire when the foreground owner exits, including while detached.
 Test an unkept disconnect, a kept disconnect and reattachment, stale PID
 rejection and explicit run compatibility. No adoption of a raw sshd PTY.
+
+## Managed interactive SSH entry
+
+On Linux Bash and Zsh, start the existing SSH bootstrap inside an unkept
+Guardian PTY when the verified Companion supports this entry. Leave plain
+SSH, RemoteCommand and missing installations alone. Never retry an admitted
+shell. Preserve native argv, the session handshake and exact foreground
+ownership. Test disconnect before and after keep, same PID on resume,
+explicit project mismatch and unknown name, unkeep and idle exit. Do not stop unrelated sessions.
+
+Use the Agents section for Keep and Unkeep through the selected SSH CLI
+without changing directories. Report acknowledgement or failure there. Match the existing
+section icon size, spacing, foreground tint and heading weight. Use a red-channel
+mask for the process glyph. Test literal child flags in Processes.
+After cd, verify the guest checkout and PTY ownership independently, then
+resume by the exact session and run IDs in the original login scope.
+Read-only discovery must not renew the idle timer. Allow in-flight requests
+to finish during shutdown. Run with literal argv using
+`warpai run --background --name job -- codex --yolo --name child` when the
+child owns flags that would otherwise be parsed as task options.

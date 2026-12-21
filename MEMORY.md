@@ -50,8 +50,13 @@ Updated 2026-12-21. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
   Processes shows live runs and resumes in a new split. CLI management is live-only. Exit receipts have a short internal grace period.
   Direct Agent commands stay native. Do not rewrite them through the
   foreground helper. SSH guest MCP and Guardian can have distinct identities
-  for the same process. Use warpai shell in the project before launching
-  a native Agent for later keep. Verify the exact guest name and PTY owner.
+  for the same process. Managed Linux SSH prehosts Bash/Zsh with a compatible
+  Companion. Elsewhere use warpai shell before launching a native Agent.
+  Processes and exact Agent names span checkouts on the current account
+  and route. Only --project narrows lookup. Preserve project fences for
+  collaboration and reattach via the original session/run IDs.
+  Read-only polls must not prevent idle exit. WarpUI icons use the red
+  channel for opacity on Metal. Black strokes are invisible.
   Never infer a retention target from the program name.
   Explicit runs retain by default. Unkeep requires a live writer and applies
   to the selected run only, fenced by its current attachment generation.

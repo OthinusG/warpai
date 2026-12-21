@@ -88,7 +88,7 @@ fn foreground_owner(peer: u32) -> std::io::Result<u32> {
 }
 
 #[cfg(target_os = "linux")]
-fn native_directory(agent: u32) -> std::io::Result<PathBuf> {
+pub(super) fn native_directory(agent: u32) -> std::io::Result<PathBuf> {
     let owner = process(agent)?;
     let directory = std::fs::read_link(format!("/proc/{agent}/cwd"))?.canonicalize()?;
     if process(agent)?.started != owner.started {
@@ -158,7 +158,7 @@ fn process(pid: u32) -> std::io::Result<Process> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn native_directory(agent: u32) -> std::io::Result<PathBuf> {
+pub(super) fn native_directory(agent: u32) -> std::io::Result<PathBuf> {
     let owner = process(agent)?;
     let snapshot = process_snapshot(agent)?;
     let path = snapshot.process(sysinfo::Pid::from_u32(agent)).and_then(|value| value.cwd())
@@ -278,12 +278,12 @@ impl Guests {
     }
 
     #[cfg(unix)]
-    pub(super) fn foreground_owner(&self, root: &Path, name: &str) -> Result<GuestOwner, ManagedErrorCode> {
+    pub(super) fn foreground_owner(&self, root: Option<&Path>, name: &str) -> Result<GuestOwner, ManagedErrorCode> {
         self.reap_and_active();
-        let root = PathBuf::from(crate::project_root(root).map_err(|_| ManagedErrorCode::ManagedInvalidInput)?);
+        let root = root.map(crate::project_root).transpose().map_err(|_| ManagedErrorCode::ManagedInvalidInput)?.map(PathBuf::from);
         let runs = self.runs.lock().map_err(|_| ManagedErrorCode::ManagedUnavailable)?;
         let mut found = None;
-        for (&pid, guest) in runs.iter().filter(|(_, guest)| guest.root == root) {
+        for (&pid, guest) in runs.iter().filter(|(_, guest)| root.as_ref().is_none_or(|root| &guest.root == root)) {
             if guest.binding.broker.agent_retention(&guest.binding.terminal, &guest.run, name, None)
                 .map_err(|_| ManagedErrorCode::ManagedUnavailable)? {
                 if found.is_some() { return Err(ManagedErrorCode::ManagedConflict); }
@@ -800,7 +800,7 @@ fn native_shell_keeps_only_the_registered_foreground_process() {
     let launch = TerminalLaunch {
         fence: Some(fence.clone()), session_id: Uuid::new_v4().to_string(),
         executable: "/bin/sh".into(),
-        arguments: vec!["-c".into(), "set -m; /bin/sh -c 'echo $$ > pid; read line; echo $$:$line > reply'; read next".into()],
+        arguments: vec!["-c".into(), "export TERM_PROGRAM=WarpTerminal; set -m; /bin/sh -c 'echo $$ > pid; read line; echo $$:$line > reply'; read next".into()],
         columns: 80, rows: 24, guarded: true,
         session_kind: Some(TerminalSessionKind::ForegroundShell as i32), ..Default::default()
     };
@@ -823,18 +823,31 @@ fn native_shell_keeps_only_the_registered_foreground_process() {
     let agent = &panel["agents"][0]["agent"];
     assert_eq!(agent["terminal"], guest.terminal);
     let name = agent["name"].as_str().unwrap();
-    assert!(projects.guests.foreground_owner(&root, "fixture-incorrect").is_err());
-    let owner = projects.guests.foreground_owner(&root, name).unwrap();
+    assert!(projects.guests.foreground_owner(Some(&root), "fixture-incorrect").is_err());
+    let owner = projects.guests.foreground_owner(Some(&root), name).unwrap();
     assert_eq!(owner.agent_name, name);
+    assert_eq!(projects.guests.foreground_owner(None, name).unwrap(), owner);
+    assert!(projects.guests.foreground_owner(Some(state.path()), name).is_err());
+    let account = ManagedFence { project_id: String::new(), ..fence.clone() };
+    let foreign = ManagedFence { service_id: Uuid::new_v4().to_string(), ..account.clone() };
+    assert!(terminals.shell_retention(&foreign, None, owner.clone(), Some(true)).is_err());
+    let selected = terminals.shell_retention(&account, None, owner.clone(), Some(true)).unwrap();
+    assert_eq!(selected.session_id, active.session_id);
+    assert_eq!(terminals.shell_retention(&account, None, owner.clone(), Some(false)).unwrap(), selected);
     let other = ManagedFence { project_id: Uuid::new_v4().to_string(), ..fence.clone() };
-    assert!(terminals.shell_retention(&other, owner.clone(), Some(true)).is_err());
+    assert!(terminals.shell_retention(&other, Some(state.path()), owner.clone(), Some(true)).is_err());
+    // Login in one scope, cd into the verified guest's checkout before launch.
+    let moved = terminals.shell_retention(&other, Some(&root), owner.clone(), Some(true)).unwrap();
+    assert_eq!(moved.session_id, active.session_id);
+    assert_eq!(terminals.shell_retention(&other, Some(&root), owner.clone(), Some(false)).unwrap(), moved);
+    assert!(terminals.shell_retention(&other, Some(&root), owner.clone(), None).is_err());
     let stale = GuestOwner { started: owner.started + 1, ..owner.clone() };
-    assert!(terminals.shell_retention(&fence, stale, Some(true)).is_err());
-    assert!(terminals.shell_retention(&fence, owner.clone(), None).is_err());
-    let kept = terminals.shell_retention(&fence, owner.clone(), Some(true)).unwrap();
+    assert!(terminals.shell_retention(&fence, Some(&root), stale, Some(true)).is_err());
+    assert!(terminals.shell_retention(&fence, Some(&root), owner.clone(), None).is_err());
+    let kept = terminals.shell_retention(&fence, Some(&root), owner.clone(), Some(true)).unwrap();
     assert_eq!(kept.session_id, active.session_id);
     terminals.disconnect(&fence.connection_id);
-    assert_eq!(terminals.shell_retention(&fence, owner.clone(), None).unwrap(), kept);
+    assert_eq!(terminals.shell_retention(&fence, Some(&root), owner.clone(), None).unwrap(), kept);
     let next = ManagedFence { connection_id: Uuid::new_v4().to_string(), ..fence };
     let control = TerminalControl {
         fence: Some(next.clone()), session_id: active.session_id, run_id: active.run_id,
@@ -853,6 +866,6 @@ fn native_shell_keeps_only_the_registered_foreground_process() {
         std::thread::sleep(Duration::from_millis(20));
     }
     terminals.active();
-    assert!(terminals.shell_retention(&next, owner, None).is_err());
+    assert!(terminals.shell_retention(&next, Some(&root), owner, None).is_err());
     terminals.disconnect(&next.connection_id);
 }

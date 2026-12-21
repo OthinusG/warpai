@@ -52,7 +52,7 @@ source as those tests.
 For supported native, SSH and direct WSL Agent launches, acquire a Guardian PTY
 before exec. Initially stop on writer loss. Keep ordinary shells and explicit
 run semantics. Resolve keep/unkeep by exact active broker name in the invoking
-account, route and project. Reject missing, ambiguous, unmanaged or ended
+account and route, with an optional explicit project filter. Reject missing, ambiguous, unmanaged or ended
 bindings. Serialize retention changes with detach and disconnect. Only confirm
 safe closure after a positive acknowledgement. Require a writer for unkeep.
 Resume by the same identity through the existing fenced attach path, preserving
@@ -66,7 +66,7 @@ and Agents status, shell compatibility and both desktop builds.
 
 Show only live runs in CLI text and JSON. Drop exited records and output after
 a short internal exit acknowledgement window. Drain attached output first.
-Keep requires an authenticated foreground run in the current project. Test
+Keep requires an authenticated foreground run in the authenticated account. Test
 direct QoderCN launch, wrong project, detach and resume without PID changes.
 Back off empty reads, wake immediately on input, preserve resize and replay.
 Verify shell control registration, SSH file hover against the open capability,
@@ -83,3 +83,15 @@ stop and reconnect. Reduce idle read traffic and redundant workers, skip
 empty guest scans and stop polling hidden process lists after discovery.
 Measure identical PTY fixtures before and after, test wakeup, attachment,
 broker and process lifecycles. Avoid hard memory limits that kill sessions.
+
+## Account-wide process selection
+
+An initialized connection without ProjectOpen resolves an exact Agent name
+across its authenticated account and route. An explicit project narrows
+selection. The ordinary broker only resolves guest identity. Only a Guardian
+operator may change retention. Reject ambiguous names, foreign routes,
+stale owners and stale run IDs. Do not expose workspace paths in the catalog.
+Reopen the selected session's original project for attachment. Never change
+task, message, memory or file access as a side effect of process selection.
+Verify from an unrelated directory and a sibling worktree, with and without
+an explicit project. Keep Processes available across collaboration modes.

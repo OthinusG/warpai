@@ -48,6 +48,11 @@ fi
             prelude = 'init_shell_hook() { :; }\nwarp_send_json_message() { printf "%s\\n" "$1"; }\n'
         helper = source[start:end] if shell == 'fish' else helper
         helper = helper.replace('command ssh', 'command ' + chr(34) + '$OWNED_SSH_WRAPPER' + chr(34))
+        assets = repo / 'app/assets/bundled/bootstrap'
+        control = (assets / 'warpai_control.sh').read_text().split('# BEGIN VERIFIED CONTROL')[1].split('# END VERIFIED CONTROL')[0]
+        entry = (assets / 'warpai_ssh_entry.sh').read_text().rstrip().replace('@@VERIFIED@@', control)
+        quoted = entry.replace('\\', '\\\\').replace("'", "\\'") if shell == 'fish' else entry.replace("'", "'\\''")
+        helper = helper.replace('@@WARPAI_SSH_ENTRY@@', quoted)
         script = root / f'{shell}-fixture'
         script.write_text(prelude + helper.replace('@@USING_CON_PTY_BOOLEAN@@', 'false') + '\nwarp_ssh_helper owned-host\n', encoding='utf-8')
         for remote_os, remote_command in [('Windows_NT', 'none'), (':OS', 'none'), ('Windows_NT', 'owned-command')]:
@@ -91,6 +96,10 @@ fi
                     assert 'shell_pid' in source and '$$' in source, (shell, 'Remote shell PID missing')
                 else:
                     posix_command = ' '.join(observed[-1])
+                    assert entry in posix_command, shell
+                    payload = posix_command.split(': WARPAI_SSH_BODY\n', 1)[1]
+                    assert payload.startswith('export TERM_PROGRAM=') and len(payload.encode()) <= 8192
+                    subprocess.run([executable, '-n', '-c', observed[-1][-1]], check=True)
                     assert 'TERM_PROGRAM=' in posix_command and 'export ' in posix_command, (shell, observed[-1])
                     assert 'shell_pid' in posix_command and '$$' in posix_command, (shell, 'Remote shell PID missing')
         print(f'{shell} Windows/POSIX/RemoteCommand SSH routing passed')

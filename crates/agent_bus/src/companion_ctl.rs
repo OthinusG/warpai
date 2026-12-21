@@ -20,25 +20,25 @@ warpai run <program> [args...] [--name <name>] [--background]
 
 warpai shell
     Open a native Unix shell in this project. It stops on disconnect until keep succeeds.
-    Use keep from a second pane in the same project while the Agent is in the foreground.
-warpai keep <agent-name>
-    Keep this project's foreground Agent alive when the pane closes.
-warpai unkeep <agent-name|task-name|--id ID>
+    Use Keep in Agents or run keep in another pane on the same account.
+warpai keep <agent-name> [--project <path>]
+    Keep this account's foreground Agent alive when the pane closes.
+warpai unkeep <agent-name|task-name|--id ID> [--project <path>]
     Restore stop-on-disconnect while the Agent has a writer.
 warpai list [--json] [--project <path>] [--id <session>]
     List live guardian sessions for this account.
 
 warpai resume [<name>] [--id <session>] [--project <path>] [--takeover]
-    Attach the current, unique or last-used live session in this helper's scope.
+    Attach the selected session or the most recently used detached session.
     Use Warpai's Detach guarded task shortcut, or EOF, to leave the task running.
 
 warpai stop [<name>] [--id <session>] [--project <path>]
     Stop every guarded run in this account, or one exact resolved run.
 
-warpai logs <name|--id session>
+warpai logs <name|--id session> [--project <path>]
     Print the task's retained output as plain text.
 
-warpai rename <name|--id session> <new-name>
+warpai rename <name|--id session> [--project <path>] <new-name>
     Change the display name, keeping the original task ID.
 
 Exit codes: 0 success, 1 domain failure or unconfirmed stop, 2 invalid syntax
@@ -58,8 +58,8 @@ pub enum Command {
     Version,
     #[cfg(unix)]
     Shell,
-    Retention { name: String, keep: bool },
-    UnkeepRun(Selection),
+    Retention { name: String, keep: bool, project: Option<String> },
+    UnkeepRun(Selection, Option<String>),
     Foreground { program: String, arguments: Vec<String> },
     Launch {
         name: Option<String>,
@@ -107,19 +107,16 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
         "-V" | "--version" | "version" => Ok(Command::Version),
         #[cfg(unix)]
         "shell" if rest.is_empty() => Ok(Command::Shell),
-        "keep" => match rest {
-            [name] if agent_identity(name) => Ok(Command::Retention { name: name.clone(), keep: true }),
-            _ => Err("Use the exact Agent name shown in Agents.".into()),
-        },
-        "unkeep" => {
+        "keep" | "unkeep" => {
             let flags = parse_flags(rest, true, false)?;
             if flags.help { return Ok(Command::Help); }
-            match (flags.name, flags.id, flags.project) {
-                (Some(name), None, None) if agent_identity(&name) =>
-                    Ok(Command::Retention { name, keep: false }),
-                (Some(name), None, None) => Ok(Command::UnkeepRun(Selection::Name(name))),
-                (None, Some(id), None) => Ok(Command::UnkeepRun(Selection::Id(id))),
-                _ => Err("Use unkeep <name> or unkeep --id <ID>.".into()),
+            let keep = command == "keep";
+            match (flags.name, flags.id) {
+                (Some(name), None) if agent_identity(&name) =>
+                    Ok(Command::Retention { name, keep, project: flags.project }),
+                (Some(name), None) if !keep => Ok(Command::UnkeepRun(Selection::Name(name), flags.project)),
+                (None, Some(id)) if !keep => Ok(Command::UnkeepRun(Selection::Id(id), flags.project)),
+                _ => Err("Use an exact Agent name, or unkeep --id <ID>.".into()),
             }
         }
         "__foreground" => match rest {
@@ -144,6 +141,15 @@ fn parse_launch(arguments: &[String]) -> Result<Command, String> {
     }
     let mut background = false;
     let (mut name, mut command) = match arguments {
+        [flag, separator, command @ ..] if flag == "--background" && separator == "--" => {
+            background = true;
+            (None, command)
+        }
+        [flag, option, name, separator, command @ ..]
+            if flag == "--background" && option == "--name" && separator == "--" => {
+            background = true;
+            (Some(name), command)
+        }
         [separator, command @ ..] if separator == "--" => (None, command),
         [flag, name, separator, command @ ..] if flag == "--name" && separator == "--" => {
             (Some(name), command)
@@ -419,6 +425,23 @@ pub async fn run(arguments: &[String]) -> i32 {
     } else {
         arguments
     };
+    #[cfg(unix)]
+    if matches!(arguments, [flag] if flag == "__supports-ssh-shell") { return EXIT_OK; }
+    #[cfg(unix)]
+    if let [flag, script] = arguments {
+        if flag == "__ssh-shell" {
+            use std::io::IsTerminal;
+            let shell = std::env::var("SHELL").unwrap_or_default();
+            if !std::io::stdin().is_terminal() || !Path::new(&shell).is_absolute()
+                || !matches!(Path::new(&shell).file_name().and_then(|s| s.to_str()), Some("bash" | "zsh"))
+                || !script.starts_with("export TERM_PROGRAM=") || script.len() > 8192
+            {
+                return EXIT_SYNTAX;
+            }
+            return launch(None, &shell, vec!["-c".into(), script.clone()], false,
+                TerminalSessionKind::ForegroundShell).await;
+        }
+    }
     // This silent capability probe also works when the Windows child inherits console handles.
     if matches!(arguments, [flag] if flag == "__supports-foreground") { return EXIT_OK; }
     let command = match parse(arguments) {
@@ -454,9 +477,9 @@ pub async fn run(arguments: &[String]) -> i32 {
             launch(name, &program, arguments, background, TerminalSessionKind::Command).await
         }
         Command::Foreground { program, arguments } => launch(None, &program, arguments, false, TerminalSessionKind::ForegroundAgent).await,
-        Command::UnkeepRun(selection) => {
-            let Ok((mut client, _)) = connect(&None, false).await else { return EXIT_DOMAIN; };
-            let catalog = match rows(&mut client, route_name(route()), "").await {
+        Command::UnkeepRun(selection, project) => {
+            let Ok((mut client, filter)) = connect(&project, false).await else { return EXIT_DOMAIN; };
+            let catalog = match rows(&mut client, route_name(route()), &filter).await {
                 Ok(rows) => rows,
                 Err(code) => return code,
             };
@@ -468,16 +491,15 @@ pub async fn run(arguments: &[String]) -> i32 {
                 eprintln!("Resume the task before using unkeep.");
                 return EXIT_DOMAIN;
             }
-            if client.open_guarded_project(row).await.is_err() || client.unkeep_run(row).await.is_err() {
+            if (project.is_none() && client.open_guarded_project(row).await.is_err()) || client.unkeep_run(row).await.is_err() {
                 eprintln!("Unkeep not confirmed. Check the attached run and Companion version.");
                 return EXIT_DOMAIN;
             }
             println!("Task {} will stop on detach or disconnect.", row.session_id);
             EXIT_OK
         }
-        Command::Retention { name, keep } => {
-            let Some(root) = current_project() else { return EXIT_DOMAIN; };
-            let Ok((mut client, _)) = connect(&Some(root), false).await else {
+        Command::Retention { name, keep, project } => {
+            let Ok((mut client, _)) = connect(&project, false).await else {
                 #[cfg(unix)]
                 eprintln!("Keep the original pane open. For a new session, start warpai shell before launching the Agent.");
                 return EXIT_DOMAIN;
@@ -488,9 +510,9 @@ pub async fn run(arguments: &[String]) -> i32 {
                 Err(error) => {
                     let reason = match error {
                         #[cfg(unix)]
-                        ConnectionError::NotFound => "No matching foreground Agent in this project. Start a new session with warpai shell or warpai run.",
+                        ConnectionError::NotFound => "No matching managed foreground Agent for this selection. Start a new session with warpai shell or warpai run.",
                         #[cfg(not(unix))]
-                        ConnectionError::NotFound => "No matching foreground Agent in this project. Start a new session with warpai run.",
+                        ConnectionError::NotFound => "No matching managed foreground Agent for this selection. Start a new session with warpai run.",
                         ConnectionError::Conflict => "The Agent or its writer is no longer uniquely active.",
                         ConnectionError::FeatureUnavailable | ConnectionError::IncompatibleVersion => "Update Companion and open a new Warpai pane.",
                         _ => "The Guardian could not confirm the change.",
@@ -561,10 +583,6 @@ fn resolve_executable(program: &str, root: &Path) -> Option<PathBuf> {
     None
 }
 
-fn current_project() -> Option<String> {
-    std::env::current_dir().ok().and_then(|root| crate::project_root(&root).ok())
-}
-
 async fn launch(name: Option<String>, program: &str, arguments: Vec<String>, background: bool, kind: TerminalSessionKind) -> i32 {
     let foreground = crate::companion::is_foreground(Some(kind as i32));
     let Ok(root) = std::env::current_dir() else {
@@ -580,15 +598,17 @@ async fn launch(name: Option<String>, program: &str, arguments: Vec<String>, bac
         eprintln!("Native executable was not found for this remote account.");
         return EXIT_DOMAIN;
     };
-    if guardian::connect(route()).await.is_err() {
+    // Hold the startup connection until the writer has been admitted.
+    let Ok(startup) = guardian::connect(route()).await else {
         eprintln!("Could not start the native account guardian.");
         return EXIT_DOMAIN;
-    }
+    };
     let scope = if foreground { crate::project_root(&root).ok() } else { Some(project.into()) };
     if scope.is_none() { return EXIT_DOMAIN; }
     let Ok((mut client, _)) = connect(&scope, true).await else {
         return EXIT_DOMAIN;
     };
+    drop(startup);
     let (columns, rows) = terminal_size();
     let label = name.or_else(|| Path::new(program).file_name().and_then(|value| value.to_str())
         .filter(|value| validate_name(value).is_ok()).map(str::to_owned));
@@ -596,6 +616,7 @@ async fn launch(name: Option<String>, program: &str, arguments: Vec<String>, bac
         Path::new(program).file_stem().and_then(|value| value.to_str()),
         Some("bash" | "zsh" | "sh" | "fish" | "powershell" | "pwsh" | "cmd")
     ) { TerminalSessionKind::Shell } else { kind };
+    let bootstrap = kind == TerminalSessionKind::ForegroundShell && arguments.first().is_some_and(|a| a == "-c");
     match client.terminal_launch(TerminalLaunch {
         fence: client.fence().cloned(),
         session_id: uuid::Uuid::new_v4().to_string(),
@@ -616,7 +637,7 @@ async fn launch(name: Option<String>, program: &str, arguments: Vec<String>, bac
             println!("Started task {}", state.session_id);
             EXIT_OK
         }
-        Ok(mut state) => attach_loop(&mut client, &mut state, false).await,
+        Ok(mut state) => attach_loop(&mut client, &mut state, false, bootstrap).await,
         Err(error) => {
             eprintln!("Guarded task could not start ({error}).");
             EXIT_DOMAIN
@@ -760,6 +781,7 @@ pub struct GuardedProcess {
     pub program: Option<String>,
     pub state: String,
     pub attached: Option<bool>,
+    pub project_id: Option<String>,
 }
 
 async fn list(project: Option<String>, id: Option<String>, json: bool) -> i32 {
@@ -781,6 +803,7 @@ async fn list(project: Option<String>, id: Option<String>, json: bool) -> i32 {
             program: row.program.clone(),
             state: row.state.clone(),
             attached: row.writer_attached,
+            project_id: Some(row.project_id.clone()),
         }).collect();
         match serde_json::to_string(&processes) {
             Ok(serialized) => {
@@ -843,8 +866,8 @@ fn select_task<'a>(
     }
 }
 
-async fn manage_task(mut project: Option<String>, selection: Selection, rename_to: Option<String>) -> i32 {
-    let (mut client, filter, resolved) = match selected_client(&mut project, &selection, false).await {
+async fn manage_task(project: Option<String>, selection: Selection, rename_to: Option<String>) -> i32 {
+    let (mut client, filter, resolved) = match selected_client(&project, &selection, false).await {
         Ok(value) => value,
         Err(code) => return code,
     };
@@ -900,46 +923,49 @@ fn plain_log(output: &[u8]) -> String {
 
 /// Resolve a registered identity before consulting display labels. Never fall back on lookup failure.
 async fn selected_client(
-    project: &mut Option<String>, selection: &Selection, attach: bool,
+    project: &Option<String>, selection: &Selection, attach: bool,
 ) -> Result<(HostClient, String, Option<CurrentGuardedSession>), i32> {
     let agent = match selection {
         Selection::Name(name) if agent_identity(name) => Some(name.as_str()),
         _ => None,
     };
-    if agent.is_some() {
-        let root = current_project().ok_or(EXIT_DOMAIN)?;
-        if project.as_ref().is_some_and(|requested| crate::project_root(Path::new(requested)).ok().as_ref() != Some(&root)) {
-            eprintln!("Select this Agent from its current project.");
-            return Err(EXIT_DOMAIN);
-        }
-        *project = Some(root);
-    }
     let (mut client, filter) = connect(project, attach).await?;
     let resolved = if let Some(name) = agent {
         Some(client.agent_retention(name, None).await.map_err(|_| {
-            eprintln!("No unique kept Agent in this project. Use --id for an explicit run.");
+            eprintln!("No unique kept Agent. Use --project to narrow the search or --id for an explicit run.");
             EXIT_DOMAIN
         })?)
     } else { None };
+    if let (Some(_), Some(run)) = (project.as_ref(), &resolved) {
+        // The login shell may have started outside the Agent checkout. Reopen
+        // its original scope by exact run ID, never by a display label.
+        let row = client.account_catalog_inspect(run.session_id.clone(), run.run_id.clone())
+            .await.map_err(|_| EXIT_DOMAIN)?;
+        if row.session_id != run.session_id || row.run_id != run.run_id { return Err(EXIT_DOMAIN); }
+        if row.project_id != filter {
+            let (mut login, _) = connect(&None, attach).await?;
+            login.open_guarded_project(&row).await.map_err(|_| EXIT_DOMAIN)?;
+            return Ok((login, row.project_id, resolved));
+        }
+    }
     Ok((client, filter, resolved))
 }
 
-async fn resume(mut project: Option<String>, selection: Selection, takeover: bool) -> i32 {
-    let (mut client, filter, resolved) = match selected_client(&mut project, &selection, true).await {
+async fn resume(project: Option<String>, selection: Selection, takeover: bool) -> i32 {
+    let (mut client, filter, resolved) = match selected_client(&project, &selection, true).await {
         Ok(value) => value,
         Err(code) => return code,
     };
     let selection = resolved.as_ref().map(|run| Selection::Id(run.session_id.clone())).unwrap_or(selection);
-    if matches!(selection, Selection::All) && project.is_none()
-        && client.current_guarded_session().is_some()
-    {
-        println!("Already in the current guarded session.");
-        return EXIT_OK;
-    }
     let mut rows = match rows(&mut client, route_name(route()), &filter).await {
         Ok(rows) => rows,
         Err(code) => return code,
     };
+    // The managed SSH login shell itself is attached and usually newest.
+    // Bare resume should prefer work left behind by the previous connection.
+    if matches!(selection, Selection::All) && !takeover {
+        rows.retain(|row| row.writer_attached != Some(true));
+    }
     let current = loop {
         let selected = match select(&rows, &selection) {
             Ok(row) => row,
@@ -1018,11 +1044,11 @@ async fn resume(mut project: Option<String>, selection: Selection, takeover: boo
             return EXIT_DOMAIN;
         }
     };
-    attach_loop(&mut client, &mut state, true).await
+    attach_loop(&mut client, &mut state, true, false).await
 }
 
 /// Direct TTY attachment; output offsets and input receipts stay authoritative.
-async fn attach_loop(client: &mut HostClient, state: &mut TerminalState, resume: bool) -> i32 {
+async fn attach_loop(client: &mut HostClient, state: &mut TerminalState, resume: bool, bootstrap: bool) -> i32 {
     use std::io::IsTerminal;
     use tokio::io::AsyncWriteExt;
     let signals = match TerminationSignals::new() {
@@ -1045,7 +1071,7 @@ async fn attach_loop(client: &mut HostClient, state: &mut TerminalState, resume:
             return EXIT_DOMAIN;
         }
     };
-    let is_terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let is_terminal = !bootstrap && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let mut stdout = tokio::io::stdout();
     if is_terminal {
         let _ = stdout.write_all(b"\x1b]9278;g;1\x07").await;
@@ -1369,8 +1395,8 @@ async fn detach(client: &mut HostClient, state: &TerminalState) {
     }
 }
 
-async fn stop(mut project: Option<String>, selection: Selection) -> i32 {
-    let (mut client, filter, resolved) = match selected_client(&mut project, &selection, false).await {
+async fn stop(project: Option<String>, selection: Selection) -> i32 {
+    let (mut client, filter, resolved) = match selected_client(&project, &selection, false).await {
         Ok(value) => value,
         Err(code) => return code,
     };
@@ -1601,7 +1627,9 @@ mod tests {
     fn retention_requires_an_exact_generated_identity() {
         for action in ["keep", "unkeep"] {
             assert_eq!(parse(&args(&[action, "codex-0aa7ec1a"])).unwrap(),
-                Command::Retention { name: "codex-0aa7ec1a".into(), keep: action == "keep" });
+                Command::Retention { name: "codex-0aa7ec1a".into(), keep: action == "keep", project: None });
+            assert!(matches!(parse(&args(&[action, "codex-0aa7ec1a", "--project", "/repo"])),
+                Ok(Command::Retention { project: Some(path), .. }) if path == "/repo"));
             assert!(parse(&args(&[action])).is_err());
             assert!(parse(&args(&[action, ""])).is_err());
         }
@@ -1609,9 +1637,9 @@ mod tests {
         assert!(matches!(parse(&args(&["keep", "qoder-cn-43422898"])), Ok(Command::Retention { keep: true, .. })));
         assert!(parse(&args(&["keep", "codex"])).is_err());
         assert_eq!(parse(&args(&["unkeep", "build"])).unwrap(),
-            Command::UnkeepRun(Selection::Name("build".into())));
+            Command::UnkeepRun(Selection::Name("build".into()), None));
         assert_eq!(parse(&args(&["unkeep", "--id", "12345678"])).unwrap(),
-            Command::UnkeepRun(Selection::Id("12345678".into())));
+            Command::UnkeepRun(Selection::Id("12345678".into()), None));
         assert!(parse(&args(&["unkeep", "--id", "123"])).is_err());
         assert!(parse(&args(&["unkeep", "build", "--id", "12345678"])).is_err());
         assert!(matches!(parse(&args(&["__foreground", "codex"])), Ok(Command::Foreground { .. })));
@@ -1620,6 +1648,14 @@ mod tests {
 
     #[test]
     fn guarded_launch_preserves_literal_argv_and_validates_the_name() {
+        for (program, arg) in [("codex", "--yolo"), ("agy", "resume")] {
+            assert_eq!(parse(&args(&["run", program, arg])).unwrap(), Command::Launch {
+                name: None, program: program.into(), arguments: args(&[arg]), background: false,
+            });
+            assert_eq!(parse(&args(&["run", "--background", "--name", "job", "--", program, arg, "--name", "child"])).unwrap(),
+                Command::Launch { name: Some("job".into()), program: program.into(),
+                    arguments: args(&[arg, "--name", "child"]), background: true });
+        }
         let named = Command::Launch {
             name: Some("任务一".into()),
             program: "/opt/my program".into(),

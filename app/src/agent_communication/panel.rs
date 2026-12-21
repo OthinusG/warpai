@@ -2143,6 +2143,11 @@ impl View for CollaborationPanel {
             .as_ref()
             .is_some_and(|form| matches!(form.kind, controls::Kind::Send));
         let mut header = Flex::column().with_spacing(GAP_ROW);
+        if !self.preview {
+            if let Some(entry) = self.processes.entry(appearance) {
+                header.add_child(entry);
+            }
+        }
         header.add_child(heading(appearance, warpui::localization::text("Agents Collaboration Mode")));
         if !self.preview {
             let mut modes = Flex::row().with_spacing(GAP_ROW);
@@ -2156,9 +2161,6 @@ impl View for CollaborationPanel {
                 modes.add_child(Expanded::new(1., button.build().on_click(move |ctx, _, _| ctx.dispatch_typed_action(Action::Mode(worktree))).finish()).finish());
             }
             header.add_child(modes.finish());
-            if let Some(entry) = self.processes.entry(appearance) {
-                header.add_child(entry);
-            }
         }
         if self.preview {
             header.add_child(note(appearance, {
@@ -2236,7 +2238,7 @@ impl View for CollaborationPanel {
                                 .button(ButtonVariant::Text, self.focus_buttons[&id].clone())
                                 .with_text_label(format!(
                                     "Focus {}",
-                                    row.agent.name.chars().take(12).collect::<String>()
+                                    row.agent.name
                                 ))
                                 .build()
                                 .on_click(move |ctx, _, _| {
@@ -2258,16 +2260,21 @@ impl View for CollaborationPanel {
                 column.add_child(if section.title == "History" {
                     self::section(appearance, record)
                 } else if section.title == "Agents" {
-                    let agent = self.snapshot.as_ref().and_then(|s| s.agents.iter().filter(|a| a.online).nth(index));
+                    let agent = self.snapshot.as_ref().and_then(|s| s.agents.iter().filter(|a| a.online).chain(self.processes.local_agents.iter()).nth(index));
                     let icon = agent
                         .map(|a| crate::agent_usage::agent_icon(&a.agent.program))
                         .unwrap_or(crate::ui_components::icons::Icon::Terminal);
                     let record = agent.map(|agent| self.copyable_agent_name(&agent.agent, row.clone(), app))
                         .unwrap_or(record);
-                    Container::new(
+                    let line = Container::new(
                         Flex::row().with_spacing(GAP_ROW).with_child(warpui::elements::ConstrainedBox::new(icon.to_warpui_icon(theme.foreground()).finish()).with_width(SECTION_ICON_WIDTH).with_height(SECTION_ICON_WIDTH).finish())
                             .with_child(Shrinkable::new(1., record).finish()).finish(),
-                    ).with_padding_left(SECTION_ICON_WIDTH + GAP_ROW).finish()
+                    ).with_padding_left(SECTION_ICON_WIDTH + GAP_ROW).finish();
+                    if let Some(controls) = agent.filter(|_| project_overview && self.connected)
+                        .and_then(|a| self.processes.retention_controls(appearance, &a.agent.name))
+                    {
+                        Flex::column().with_spacing(GAP_TIGHT).with_child(line).with_child(controls).finish()
+                    } else { line }
                 } else { record });
             }
             if project_overview && section.title == "Agents" {

@@ -4,7 +4,7 @@
 | --- | --- |
 | `warpai run program args --name task1` | Start a guarded task in the current remote directory and attach its terminal. Omit `--name` to use the executable's filename. |
 | `warpai run program args --name task1 --background` | Start a guarded task and return to your shell with its ID. |
-| `warpai keep codex-0aa7ec1a` | From a second pane in the same account, route and project, retain a live foreground Agent. Wait for confirmation before closing its pane. |
+| `warpai keep codex-0aa7ec1a` | Retain a live foreground Agent from any directory on the same account and route. Wait for confirmation before closing its pane. |
 | `warpai unkeep codex-0aa7ec1a` | Restore the default lifetime while its writer is connected. |
 | `warpai resume codex-0aa7ec1a` | Reattach the same kept Agent by its exact registered identity. No restart or label fallback. |
 | `warpai list` | Show short IDs, names, lifecycle, writer, project ID and last observation time in UTC. |
@@ -24,9 +24,9 @@ In Warpai Settings > Keys, edit **Detach guarded task**. Its default is Ctrl+B
 followed by lowercase q. The shortcut applies to the focused guarded task and
 keeps that task running. Rebinding it returns the original keys to the task.
 EOF also detaches.
-Bare resume
-uses the current task, the sole live task, or the most recently used live task
-in the helper's route. Bare stop affects all guarded tasks in the account.
+Bare resume selects the most recently used detached task on this route.
+Use `--project /absolute/path` to narrow a search to a single checkout.
+Project and Worktree collaboration modes do not filter the process list. Bare stop affects all guarded tasks in the account.
 Explicit takeover requires `--takeover`. List, resume and stop query an
 existing daemon. Explicit run starts the guardian when needed.
 

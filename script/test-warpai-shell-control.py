@@ -78,6 +78,17 @@ def main():
             body = (bootstrap / f"{shell}_body.sh").read_text()
             assert script.index("warpai_control.sh") < script.index("; warp_bootstrapped;")
             assert "warp_bootstrapped" not in {line.strip() for line in body.splitlines()}
+            assert "@@WARPAI_SSH_ENTRY@@" in body
+            entry = (bootstrap / "warpai_ssh_entry.sh").read_text().replace("@@VERIFIED@@", function)
+            entry = entry.replace("$(command -p uname -s)", "Linux")
+            payload = "export TERM_PROGRAM='WarpTerminal'; printf '%s' 'native fallback'"
+            result = run(shell, account, {"SHELL": shutil.which(shell)}, entry + payload, interactive=False)
+            assert result.returncode == 0 and result.stdout.splitlines() == [
+                "<ctl>", "<__ssh-shell>", f"<{payload}>"
+            ], (result.stdout, result.stderr)
+            unsupported = entry.replace("warpai __supports-ssh-shell", "false")
+            result = run(shell, account, {"SHELL": shutil.which(shell)}, unsupported + payload, interactive=False)
+            assert result.returncode == 0 and result.stdout == "native fallback", result.stderr
             report = "compgen -A function" if shell == "bash" else "builtin print -l -- ${(ok)functions}"
             result = run(shell, account, {}, "SOURCE; " + report)
             assert "warpai" in result.stdout.splitlines(), result.stderr

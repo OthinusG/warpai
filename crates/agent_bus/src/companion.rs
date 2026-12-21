@@ -409,13 +409,19 @@ impl Companion {
                 Ok(managed_response::Result::TerminalState(state))
             }
             Some(managed_request::Operation::AgentRetention(request)) => {
-                self.check_project(request.fence.as_ref())?;
+                if self.project.is_some() || request.explicit_run.is_some() {
+                    self.check_project(request.fence.as_ref())?;
+                } else {
+                    self.check_fence(request.fence.as_ref(), false)?;
+                }
+                #[cfg(unix)]
+                let project = self.project.as_ref().map(|project| project.root.as_path());
                 #[cfg(unix)]
                 if self.account_guardian.is_none() && request.keep.is_none()
                     && request.guest_owner.is_none() && request.explicit_run.is_none()
                     && request.writer_generation == 0 && !request.name.is_empty() && request.name.len() <= 64
                 {
-                    return self.tasks.guests.foreground_owner(&self.project.as_ref().unwrap().root, &request.name)
+                    return self.tasks.guests.foreground_owner(project, &request.name)
                         .map(managed_response::Result::GuestOwner);
                 }
                 if !self.account_operator || self.account_guardian.is_none() {
@@ -426,7 +432,7 @@ impl Companion {
                         return Err(ManagedErrorCode::ManagedInvalidInput);
                     }
                     #[cfg(unix)]
-                    return self.terminals.shell_retention(&self.fence, owner, request.keep)
+                    return self.terminals.shell_retention(&self.fence, project, owner, request.keep)
                         .map(managed_response::Result::ResolvedAgent);
                     #[cfg(not(unix))]
                     return Err(ManagedErrorCode::ManagedFeatureUnavailable);

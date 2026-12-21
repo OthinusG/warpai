@@ -994,6 +994,7 @@ if [[ -z $WARP_BOOTSTRAPPED ]]; then
           command ssh -o ControlMaster=yes -o ControlPath=$SSH_SOCKET_DIR/$WARP_SESSION_ID \
           -t "${@:1}" \
 "
+"'@@WARPAI_SSH_ENTRY@@'"
 export TERM_PROGRAM='WarpTerminal'
 # Mark the remote side of a Warp-managed SSH session so the bootstrap
 # body can distinguish it from local shells. Used to gate the ExitShell

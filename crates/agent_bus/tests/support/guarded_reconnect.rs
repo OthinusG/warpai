@@ -424,10 +424,13 @@ pub async fn verify_detached_agent_delivery(
     let name = format!("fixture-{}", receiver_run.session_id);
     let wrong = tempfile::tempdir_in(path).unwrap();
     std::fs::create_dir(wrong.path().join(".git")).unwrap();
-    assert!(!retention(wrong.path().to_str().unwrap(), "keep", &name).output().await.unwrap().status.success());
+    // The caller's checkout must not constrain an account-wide exact name.
+    let other = wrong.path().to_str().unwrap();
+    assert!(retention(other, "keep", &name).output().await.unwrap().status.success());
+    assert!(retention(other, "unkeep", &name).output().await.unwrap().status.success());
     assert!(!retention(path, "keep", "fixture-00000000").output().await.unwrap().status.success());
     let mut first = retention(path, "keep", &name);
-    let mut second = retention(path, "keep", &name);
+    let mut second = retention(other, "keep", &name);
     let (one, two) = tokio::join!(first.output(), second.output());
     for output in [one.unwrap(), two.unwrap()] {
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));

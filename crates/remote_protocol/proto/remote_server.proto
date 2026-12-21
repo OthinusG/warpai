@@ -52,6 +52,9 @@ message GuestOwner {
   uint64 started = 2;
   string agent_name = 3;
 }
+// An initialized fence without a project selects an exact name across the
+// current account route. A project fence narrows selection. Explicit run
+// mutations still require the original project and writer generation.
 message AgentRetention {
   ManagedFence fence = 1;
   string name = 2;

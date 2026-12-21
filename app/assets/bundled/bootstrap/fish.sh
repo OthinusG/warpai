@@ -639,6 +639,7 @@ if test "$WARP_IS_LOCAL_SHELL_SESSION" = "1"
         command ssh -o ControlMaster=yes -o ControlPath=$SSH_SOCKET_DIR/$WARP_SESSION_ID \
         -t $argv \
 "
+"'@@WARPAI_SSH_ENTRY@@'"
 export TERM_PROGRAM='WarpTerminal'
 test -n '$WARP_CLIENT_VERSION' && export WARP_CLIENT_VERSION='$WARP_CLIENT_VERSION'
 # Only forward the protocol version if it was set locally (i.e. the HOANotifications feature flag is on).

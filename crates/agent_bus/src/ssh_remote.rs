@@ -372,7 +372,7 @@ impl HostClient {
         let mut command = Self::wsl_command(profile, distribution, user)?;
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         let child = command.spawn().map_err(|_| ConnectionError::CompanionUnavailable)?;
-        let mut client = Self::open(child, &profile.remote_root).await?;
+        let mut client = Self::open(child, Some(&profile.remote_root)).await?;
         if !client.account_id.starts_with("uid:")
             || !client.capabilities.iter().any(|value| value == "project_file_chunks") {
             client.disconnect();
@@ -421,7 +421,7 @@ impl HostClient {
         let child = command
             .spawn()
             .map_err(|_| ConnectionError::SshUnavailable)?;
-        Self::open(child, &profile.remote_root).await
+        Self::open(child, Some(&profile.remote_root)).await
     }
 
     /// Attach to the selected terminal's already authenticated SSH session.
@@ -518,7 +518,7 @@ impl HostClient {
             .kill_on_drop(true)
             .spawn()
             .map_err(|_| ConnectionError::SshUnavailable)?;
-        Self::open(child, &profile.remote_root).await
+        Self::open(child, Some(&profile.remote_root)).await
     }
 
     /// The companion CLI joins the same private account service as SSH control.
@@ -532,6 +532,12 @@ impl HostClient {
     pub async fn connect_companion(
         executable: &std::path::Path,
         root: &str,
+    ) -> Result<Self, ConnectionError> {
+        Self::open_companion(executable, Some(root)).await
+    }
+
+    async fn open_companion(
+        executable: &std::path::Path, root: Option<&str>,
     ) -> Result<Self, ConnectionError> {
         if !executable.is_absolute() {
             return Err(ConnectionError::InvalidProfile);
@@ -551,7 +557,7 @@ impl HostClient {
         Self::open(child, root).await
     }
 
-    async fn open(mut child: Child, root: &str) -> Result<Self, ConnectionError> {
+    async fn open(mut child: Child, root: Option<&str>) -> Result<Self, ConnectionError> {
         let input = HostWriter::Child(
             child
                 .stdin
@@ -566,7 +572,7 @@ impl HostClient {
                 .ok_or(ConnectionError::ConnectionLost)?,
         )
         .compat();
-        Self::handshake(Some(child), input, output, Some(root)).await
+        Self::handshake(Some(child), input, output, root).await
     }
 
     #[cfg(unix)]
@@ -1029,22 +1035,28 @@ impl HostClient {
     }
 
     pub(crate) async fn agent_retention(&mut self, name: &str, keep: Option<bool>) -> Result<CurrentGuardedSession, ConnectionError> {
-        let result = self.retention(AgentRetention { name: name.into(), keep, ..Default::default() }).await;
         #[cfg(unix)]
-        if matches!(result, Err(ConnectionError::NotFound)) && self.is_account_guardian() {
-            // Native Agents register with the ordinary account broker, not the PTY owner.
-            let mut guest = Self::connect_local(&self.canonical_root).await?;
+        if self.is_account_guardian() {
+            // Query the ordinary broker without opening the caller's directory.
+            // Resolve both namespaces before permitting a retention mutation.
+            let executable = std::env::current_exe().map_err(|_| ConnectionError::CompanionUnavailable)?;
+            let root = (!self.canonical_root.is_empty()).then_some(self.canonical_root.as_str());
+            let mut guest = Self::open_companion(&executable, root).await?;
             let lookup = AgentRetention {
                 fence: guest.fence().cloned(), name: name.into(), ..Default::default()
             };
-            let managed_response::Result::GuestOwner(owner) =
-                guest.request(managed_request::Operation::AgentRetention(lookup)).await?
-            else { return Err(ConnectionError::NotFound); };
-            return self.retention(AgentRetention {
-                guest_owner: Some(owner), keep, ..Default::default()
-            }).await;
+            match guest.request(managed_request::Operation::AgentRetention(lookup)).await {
+                Ok(managed_response::Result::GuestOwner(owner)) if owner.agent_name == name => {
+                    return self.retention(AgentRetention {
+                        guest_owner: Some(owner), keep, ..Default::default()
+                    }).await;
+                }
+                Err(ConnectionError::NotFound) => (),
+                Err(error) => return Err(error),
+                _ => return Err(ConnectionError::IncompatibleVersion),
+            }
         }
-        result
+        self.retention(AgentRetention { name: name.into(), keep, ..Default::default() }).await
     }
 
     pub(crate) async fn unkeep_run(&mut self, row: &AccountCatalogRow) -> Result<(), ConnectionError> {
@@ -1258,6 +1270,10 @@ mod tests {
         let launch = profile.guardian_cli_command(&connection, &["run", "sleep", "5"], false).unwrap();
         assert!(launch.as_std().get_args().last().unwrap().to_str().unwrap()
             .starts_with("cd '/home/guest/project' && exec "));
+        for op in ["keep", "unkeep"] {
+            let keep = profile.guardian_cli_command(&connection, &[op, "qoder-cn-bc909350"], false).unwrap();
+            assert!(!keep.as_std().get_args().last().unwrap().to_str().unwrap().contains("cd "));
+        }
         let rename = ["rename", "--id", "fixture-id", "\"literal ' name\""];
         let command = profile.guardian_cli_command(&connection, &rename, false).unwrap();
         let argv: Vec<_> = command.as_std().get_args().map(|arg| arg.to_str().unwrap()).collect();
