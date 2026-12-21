@@ -960,6 +960,40 @@ pub(super) fn guarded_resume_steps(wsl: bool) -> Vec<warpui::integration::TestSt
             )
     };
 
+    // Opening the panel starts an asynchronous catalog refresh. Resume is
+    // disabled until that refresh confirms the selected writer is free.
+    let navigate = || {
+        let expected = expected.clone();
+        TestStep::new(&format!("Reopen the {scope} process list"))
+            .set_timeout(Duration::from_secs(75))
+            .with_action(|app, window, _| {
+                let panel = app.views_of_type::<CollaborationPanel>(window).unwrap()[0].clone();
+                panel.update(app, |panel, ctx| {
+                    panel.handle_action(&Action::GuardedProcess(ProcessAction::Open), ctx);
+                    assert!(panel.processes.is_open(), "Process panel must open");
+                    panel.handle_action(&Action::GuardedProcess(ProcessAction::Back), ctx);
+                    assert!(
+                        !panel.processes.is_open(),
+                        "Back must return to collaboration"
+                    );
+                    panel.handle_action(&Action::GuardedProcess(ProcessAction::Open), ctx);
+                });
+            })
+            .add_named_assertion("the refreshed process row is resumable", move |app, window| {
+                let panel = app.views_of_type::<CollaborationPanel>(window).unwrap()[0].clone();
+                let expected = expected.lock().unwrap();
+                warpui::async_assert!(panel.read(app, |panel, _| {
+                    let processes = &panel.processes;
+                    processes.is_open() && !processes.pending
+                        && expected.as_ref().is_some_and(|(id, _)| {
+                            !processes.resuming.contains_key(id)
+                                && processes.rows.as_ref().is_some_and(|rows| rows.iter()
+                                    .any(|row| row.id == *id && process_can_resume(row)))
+                        })
+                }))
+            })
+    };
+
     let resume = |attempt| {
         let expected = expected.clone();
         let original = original.clone();
@@ -976,14 +1010,6 @@ pub(super) fn guarded_resume_steps(wsl: bool) -> Vec<warpui::integration::TestSt
                     let panel = app.views_of_type::<CollaborationPanel>(window).unwrap()[0].clone();
                     let id = expected.lock().unwrap().as_ref().unwrap().0.clone();
                     panel.update(app, |panel, ctx| {
-                        panel.handle_action(&Action::GuardedProcess(ProcessAction::Open), ctx);
-                        assert!(panel.processes.is_open(), "Process panel must open");
-                        panel.handle_action(&Action::GuardedProcess(ProcessAction::Back), ctx);
-                        assert!(
-                            !panel.processes.is_open(),
-                            "Back must return to collaboration"
-                        );
-                        panel.handle_action(&Action::GuardedProcess(ProcessAction::Open), ctx);
                         let action = Action::GuardedProcess(ProcessAction::Resume(id.clone()));
                         panel.handle_action(&action, ctx);
                         assert!(panel.processes.resuming.contains_key(&id));
@@ -1137,10 +1163,12 @@ pub(super) fn guarded_resume_steps(wsl: bool) -> Vec<warpui::integration::TestSt
     let mut steps = vec![
         seed,
         open(),
+        navigate(),
         resume(1),
         release(false),
         restore,
         open(),
+        navigate(),
         resume(2),
         release(true),
     ];
