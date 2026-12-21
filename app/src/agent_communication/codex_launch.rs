@@ -51,33 +51,6 @@ impl TerminalView {
             .unwrap_or(command)
     }
 
-    // Only intercept direct interactive launches. Shell expressions and overrides stay native.
-    fn foreground_agent_command(&self, event: &ExecuteCommandEvent, ctx: &ViewContext<Self>) -> Option<String> {
-        let program = event.command.trim();
-        if !program.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-            || !warp_agent_bus::screen_detection::has_manifest(program)
-            || self.active_block_session_id() != Some(event.session_id)
-        {
-            return None;
-        }
-        let session = self.sessions_model().as_ref(ctx).get(event.session_id)?;
-        if !session.functions().contains("__warpai_foreground_agent") || session.has_command_override(program) {
-            return None;
-        }
-        let settings = AgentCommunication::as_ref(ctx);
-        let enabled = if session.is_local() && !session.is_wsl()
-            && session.ssh_arguments().is_none() && !session.is_legacy_ssh_session()
-        {
-            settings.preferences.enabled && settings.preferences.selected.values()
-                .any(|entry| entry.active && entry.program == program)
-        } else {
-            let directory = self.pwd()?;
-            crate::remote_server::selected_session::confirmed_profile(&session, &directory, ctx)
-                .is_some_and(|(_, connection)| connection.is_wsl() || settings.ssh.preferences.enabled)
-        };
-        enabled.then(|| format!("__warpai_foreground_agent {program}"))
-    }
-
     pub(crate) fn adapt_codex_mcp_launch(
         &mut self,
         event: &ExecuteCommandEvent,
@@ -85,12 +58,6 @@ impl TerminalView {
     ) -> bool {
         self.codex_mcp_launch_generation = self.codex_mcp_launch_generation.wrapping_add(1);
         let generation = self.codex_mcp_launch_generation;
-        if let Some(command) = self.foreground_agent_command(event, ctx) {
-            let mut adapted = event.clone();
-            adapted.command = command;
-            self.execute_input_command(&adapted, ctx);
-            return true;
-        }
         let trimmed = event.command.trim_start();
         if !trimmed.split_whitespace().next().is_some_and(|program| program.eq_ignore_ascii_case("codex")) {
             return false;

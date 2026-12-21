@@ -28,7 +28,7 @@ impl SessionKind {
     pub(crate) fn from_proto(value: i32) -> Option<Self> {
         match TerminalSessionKind::try_from(value).ok()? {
             TerminalSessionKind::Agent | TerminalSessionKind::ForegroundAgent => Some(Self::Agent),
-            TerminalSessionKind::Shell => Some(Self::Shell),
+            TerminalSessionKind::Shell | TerminalSessionKind::ForegroundShell => Some(Self::Shell),
             TerminalSessionKind::Command => Some(Self::Command),
             TerminalSessionKind::Unspecified => None,
         }

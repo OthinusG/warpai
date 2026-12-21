@@ -1,7 +1,9 @@
 # Project Memory
 
-Updated 2026-12-20. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
+Updated 2026-12-21. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
 
+- Maximized Code Review occupies the terminal center slot. Appending it
+  after the vertical columns leaves an empty center and clips the review.
 - SSH retention fixtures nested under a checkout need an independent Git repository
   with a valid HEAD so CLI discovery and Guardian admission agree on the project.
 - Offline task cancellation is a coordination decision. Match the original Agent
@@ -46,7 +48,11 @@ Updated 2026-12-20. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
   before the shell function snapshot. Native local and SSH share the same
   account route. Never fall back to local when SSH or WSL is unconfirmed.
   Processes shows live runs and resumes in a new split. CLI management is live-only. Exit receipts have a short internal grace period.
-  Direct Agent launches start attached and stop on loss until keep succeeds.
+  Direct Agent commands stay native. Do not rewrite them through the
+  foreground helper. SSH guest MCP and Guardian can have distinct identities
+  for the same process. Use warpai shell in the project before launching
+  a native Agent for later keep. Verify the exact guest name and PTY owner.
+  Never infer a retention target from the program name.
   Explicit runs retain by default. Unkeep requires a live writer and applies
   to the selected run only, fenced by its current attachment generation.
   See specs/2.1.0/LOCAL-KEEP.md. For generic delegation query warp_agent_list,

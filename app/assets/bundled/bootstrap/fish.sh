@@ -751,11 +751,6 @@ if status is-interactive; and test -t 0; and not type -q warpai; and test -x /bi
     function warpai --inherit-variable helper
       command env -u BASH_ENV -u ENV /bin/bash --noprofile --norc -c '@@WARPAI_VERIFIED_CONTROL@@' warpai "$helper" $argv
     end
-    if warpai __supports-foreground >/dev/null 2>&1
-      function __warpai_foreground_agent
-        warpai __foreground $argv
-      end
-    end
   end
 end
 

@@ -408,6 +408,12 @@ impl CollaborationPanel {
         let Some(target) = self.processes.target.clone() else {
             return;
         };
+        // Discovery gates the entry button. Only the open list needs fresh remote rows.
+        if !self.processes.open && matches!(target, Target::Remote(..))
+            && self.processes.rows.is_some() && self.processes.last_poll.is_some()
+        {
+            return;
+        }
         if self.processes.pending
             || self.processes.create.is_some()
             || self
@@ -544,7 +550,7 @@ impl CollaborationPanel {
         match action {
             ProcessAction::Open => {
                 self.processes.open = self.processes.rows.is_some();
-                if matches!(target, Target::Local(..)) {
+                if self.processes.open {
                     self.processes.last_poll = None;
                     self.refresh_processes(ctx);
                 }
@@ -835,6 +841,7 @@ pub(super) fn guarded_resume_steps(wsl: bool) -> Vec<warpui::integration::TestSt
                         }
                     }, move |panel, launched, ctx| {
                         *expected.lock().unwrap() = Some(launched);
+                        panel.processes.last_poll = None;
                         panel.refresh_processes(ctx);
                     });
                 });

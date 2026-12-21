@@ -1055,15 +1055,6 @@ $null = New-Module -Name Warp-Module -ScriptBlock {
                 }
             }
 # END VERIFIED CONTROL
-            $savedExit = $global:LASTEXITCODE
-            try {
-                warpai __supports-foreground *> $null
-                if ($global:LASTEXITCODE -eq 0) {
-                    function global:__warpai_foreground_agent { warpai __foreground @args }
-                }
-            } finally {
-                $global:LASTEXITCODE = $savedExit
-            }
         }
     }
     #endregion

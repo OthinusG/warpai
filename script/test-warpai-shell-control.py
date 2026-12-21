@@ -81,12 +81,10 @@ def main():
             report = "compgen -A function" if shell == "bash" else "builtin print -l -- ${(ok)functions}"
             result = run(shell, account, {}, "SOURCE; " + report)
             assert "warpai" in result.stdout.splitlines(), result.stderr
-            assert "__warpai_foreground_agent" in result.stdout.splitlines()
-            result = run(shell, account, {}, "SOURCE; __warpai_foreground_agent codex")
-            assert result.stdout.splitlines() == ["<ctl>", "<__foreground>", "<codex>"]
+            assert "__warpai_foreground_agent" not in result.stdout.splitlines()
             remote = {"WARP_IS_SSH": "1"}
-            result = run(shell, account, remote, "SOURCE; __warpai_foreground_agent qodercn")
-            assert result.stdout.splitlines() == ["<ctl>", "<__foreground>", "<qodercn>"]
+            result = run(shell, account, remote, "qodercn() { echo native; }; SOURCE; qodercn")
+            assert result.returncode == 0 and result.stdout == "native\n", result.stderr
             result = run(shell, account, remote, "before=$PATH; SOURCE; [ \"$PATH\" = \"$before\" ] && warpai resume '含 空格' '$(echo ignored)'")
             assert result.returncode == 0, result.stderr
             assert result.stdout.splitlines() == ["<ctl>", "<resume>", "<含 空格>", "<$(echo ignored)>"], result.stdout

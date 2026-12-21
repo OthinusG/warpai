@@ -1,5 +1,5 @@
 //! Clean stdio endpoint invoked explicitly through verified system SSH.
-#[tokio::main]
+#[tokio::main(flavor = "current_thread")]
 async fn main() {
     run().await;
 }

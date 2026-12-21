@@ -72,3 +72,14 @@ Back off empty reads, wake immediately on input, preserve resize and replay.
 Verify shell control registration, SSH file hover against the open capability,
 Processes heading artwork and full-bleed macOS icon exports. Preserve the
 approved desktop master and all non-macOS exports.
+
+## Idle resource budget (2026-12-21)
+
+Target less than 30 MiB total RSS and 1% of one core for a single idle
+Guardian and attached CLI, excluding the child program. Record platform,
+process count, elapsed CPU and resident memory separately from GUI and
+active output. Preserve immediate input, bounded replay, exact identities,
+stop and reconnect. Reduce idle read traffic and redundant workers, skip
+empty guest scans and stop polling hidden process lists after discovery.
+Measure identical PTY fixtures before and after, test wakeup, attachment,
+broker and process lifecycles. Avoid hard memory limits that kill sessions.

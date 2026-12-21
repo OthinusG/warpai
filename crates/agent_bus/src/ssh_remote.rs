@@ -862,7 +862,7 @@ impl HostClient {
         &mut self,
         request: TerminalLaunch,
     ) -> Result<TerminalState, ConnectionError> {
-        if request.session_kind == Some(TerminalSessionKind::ForegroundAgent as i32) {
+        if crate::companion::is_foreground(request.session_kind) {
             if !self.capabilities.iter().any(|cap| cap == "agent_retention_v1") {
                 return Err(ConnectionError::FeatureUnavailable);
             }
@@ -1029,7 +1029,22 @@ impl HostClient {
     }
 
     pub(crate) async fn agent_retention(&mut self, name: &str, keep: Option<bool>) -> Result<CurrentGuardedSession, ConnectionError> {
-        self.retention(AgentRetention { name: name.into(), keep, ..Default::default() }).await
+        let result = self.retention(AgentRetention { name: name.into(), keep, ..Default::default() }).await;
+        #[cfg(unix)]
+        if matches!(result, Err(ConnectionError::NotFound)) && self.is_account_guardian() {
+            // Native Agents register with the ordinary account broker, not the PTY owner.
+            let mut guest = Self::connect_local(&self.canonical_root).await?;
+            let lookup = AgentRetention {
+                fence: guest.fence().cloned(), name: name.into(), ..Default::default()
+            };
+            let managed_response::Result::GuestOwner(owner) =
+                guest.request(managed_request::Operation::AgentRetention(lookup)).await?
+            else { return Err(ConnectionError::NotFound); };
+            return self.retention(AgentRetention {
+                guest_owner: Some(owner), keep, ..Default::default()
+            }).await;
+        }
+        result
     }
 
     pub(crate) async fn unkeep_run(&mut self, row: &AccountCatalogRow) -> Result<(), ConnectionError> {

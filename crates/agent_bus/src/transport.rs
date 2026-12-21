@@ -288,8 +288,8 @@ impl RunningBroker {
         let endpoint = directory.join("bus.sock").to_string_lossy().into_owned();
         #[cfg(windows)]
         let endpoint = format!(r"\\.\pipe\warpai-agent-{}", Uuid::new_v4());
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+        // The listener already owns a dedicated thread. Requests run on the blocking pool.
+        let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
         let listener = {

@@ -5,7 +5,7 @@ mod companion;
 #[cfg(not(target_os = "linux"))]
 compile_error!("The dedicated WSL Companion is a Linux guest binary");
 
-#[tokio::main]
+#[tokio::main(flavor = "current_thread")]
 async fn main() {
     if std::env::args().nth(1).as_deref() == Some("recover-uninstall") {
         if std::env::args_os().len() != 2

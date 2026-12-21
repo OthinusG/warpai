@@ -459,6 +459,8 @@ impl Output {
 struct Session {
     launch: TerminalLaunch,
     retain_on_loss: bool,
+    #[cfg(unix)]
+    kept_owner: Option<GuestOwner>,
     guarded_root: Option<PathBuf>,
     policy: Policy,
     label: Option<String>,
@@ -627,6 +629,15 @@ fn may_control(session: &Session, fence: &ManagedFence, request: &TerminalContro
 
 /// Allow in-flight exit acknowledgement after the writer drains final output.
 fn retain_session(session: &mut Session, now: Instant) -> bool {
+    // A subsequent command in the same shell must not inherit a prior Agent's keep.
+    #[cfg(unix)]
+    if session.kept_owner.as_ref().is_some_and(|owner| !guests::owns_foreground(owner, session.pty.session_leader())) {
+        session.kept_owner = None;
+        session.retain_on_loss = false;
+        if session.connection.is_none() {
+            session.stop_requested = session.stop_process().is_ok();
+        }
+    }
     let owned = session.pty.is_active().unwrap_or(true);
     if !owned {
         session.revoked.store(true, Ordering::Release);
@@ -781,7 +792,7 @@ impl Terminals {
                 && Path::new(directory).is_absolute() => {
                 let directory = Path::new(directory).canonicalize().map_err(path_error)?;
                 if !directory.is_dir() { return Err(Error::ManagedInvalidInput); }
-                if request.session_kind == Some(TerminalSessionKind::ForegroundAgent as i32)
+                if is_foreground(request.session_kind)
                     && crate::project_root(&directory).map_err(|_| Error::ManagedInvalidInput)?
                         != crate::project_root(root).map_err(|_| Error::ManagedInvalidInput)? {
                     return Err(Error::ManagedPermissionDenied);
@@ -1076,7 +1087,9 @@ impl Terminals {
         };
         let label = request.label.clone();
         let mut session = Session {
-            retain_on_loss: request.guarded && request.session_kind != Some(TerminalSessionKind::ForegroundAgent as i32),
+            #[cfg(unix)]
+            kept_owner: None,
+            retain_on_loss: request.guarded && !is_foreground(request.session_kind),
             launch: request,
             guarded_root: (policy == Policy::Guarded).then(|| root.to_owned()),
             policy,
@@ -1262,7 +1275,7 @@ impl Terminals {
                 if !may_control(&session, fence, &request) {
                     return Err(Error::ManagedStaleAttachment);
                 }
-                session.pty.stop().map_err(path_error)?;
+                session.stop_process().map_err(path_error)?;
                 session.stop_requested = true;
             }
             TerminalAction::TerminalRead => {
@@ -1316,7 +1329,7 @@ impl Terminals {
                     return Err(Error::ManagedStaleAttachment);
                 }
                 if !session.retain_on_loss {
-                    session.pty.stop().map_err(path_error)?;
+                    session.stop_process().map_err(path_error)?;
                     session.stop_requested = true;
                 }
                 // The attachment identity survives so the same writer can reattach after a transport loss.
@@ -1400,7 +1413,7 @@ impl Terminals {
                 match session.pty.is_active() {
                     Ok(false) => (true, session.pty.exit_code().ok().flatten()),
                     Ok(true) => {
-                        let requested = session.pty.stop().is_ok();
+                        let requested = session.stop_process().is_ok();
                         session.stop_requested |= requested;
                         (requested, None)
                     }
@@ -1447,7 +1460,45 @@ impl Terminals {
             return Err(Error::ManagedStaleAttachment);
         }
         session.retain_on_loss = false;
+        #[cfg(unix)]
+        { session.kept_owner = None; }
         Ok(())
+    }
+
+    #[cfg(unix)]
+    pub(super) fn shell_retention(
+        &self, fence: &ManagedFence, owner: GuestOwner, keep: Option<bool>,
+    ) -> Result<CurrentGuardedSession, Error> {
+        if owner.agent_name.is_empty() || owner.agent_name.len() > 64
+            || !owner.agent_name.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+        {
+            return Err(Error::ManagedInvalidInput);
+        }
+        let owners = lock(&self.owners)?;
+        for entry in owners.values() {
+            let mut session = lock(entry)?;
+            if session.service_id != fence.service_id || session.boot_id != fence.service_boot_id
+                || session.project_id != fence.project_id || session.stop_requested
+                || !matches!(session.launch.session_kind.and_then(|v| TerminalSessionKind::try_from(v).ok()),
+                    Some(TerminalSessionKind::ForegroundShell | TerminalSessionKind::ForegroundAgent))
+                || !guests::owns_foreground(&owner, session.pty.session_leader())
+            {
+                continue;
+            }
+            if keep.is_some() && session.connection.is_none()
+                || keep.is_none() && session.kept_owner.as_ref() != Some(&owner)
+            {
+                return Err(Error::ManagedConflict);
+            }
+            if let Some(keep) = keep {
+                session.kept_owner = keep.then_some(owner);
+                session.retain_on_loss = keep;
+            }
+            return Ok(CurrentGuardedSession {
+                session_id: session.launch.session_id.clone(), run_id: session.run_id.clone(),
+            });
+        }
+        Err(Error::ManagedNotFound)
     }
 
     pub(super) fn agent_retention(
@@ -1485,7 +1536,11 @@ impl Terminals {
             .map_err(|_| Error::ManagedUnavailable)? {
             return Err(Error::ManagedNotFound);
         }
-        if let Some(keep) = keep { session.retain_on_loss = keep; }
+        if let Some(keep) = keep {
+            #[cfg(unix)]
+            { session.kept_owner = None; }
+            session.retain_on_loss = keep;
+        }
         Ok(CurrentGuardedSession {
             session_id: session.launch.session_id.clone(), run_id: session.run_id.clone(),
         })
@@ -1515,7 +1570,7 @@ impl Terminals {
                 session.revoked.store(true, Ordering::Release);
                 session.binding.take();
                 // Keep native ownership on stop failure; idle exit must still observe it.
-                session.stop_requested = session.pty.stop().is_ok();
+                session.stop_requested = session.stop_process().is_ok();
             }
         }
     }
@@ -1553,15 +1608,19 @@ impl Terminals {
         }
         Ok((root, session.project_id.clone()))
     }
-    pub(super) fn writer_attached(&self, row: &guardian_catalog::Record) -> Option<bool> {
+    pub(super) fn live_attachment(&self, row: &guardian_catalog::Record) -> Option<(bool, Option<String>)> {
         let owned = self.owners.try_lock().ok()?.get(&row.session_id)?.clone();
         let session = owned.try_lock().ok()?;
+        #[cfg(unix)]
+        let name = session.kept_owner.as_ref().map(|owner| owner.agent_name.clone());
+        #[cfg(not(unix))]
+        let name = None;
         (session.policy == Policy::Guarded
             && session.run_id == row.run_id
             && session.boot_id == row.boot_id
             && session.service_id == row.service_id
             && session.writer.attachment.load(Ordering::SeqCst) == row.attachment_generation)
-            .then_some(session.connection.is_some())
+            .then_some((session.connection.is_some(), name))
     }
 
     pub(super) fn guarded_output(&self, row: &guardian_catalog::Record) -> Result<AccountTaskOutput, Error> {
@@ -2315,6 +2374,20 @@ mod tests {
 }
 
 impl Session {
+    fn stop_process(&mut self) -> std::io::Result<bool> {
+        #[cfg(unix)]
+        if self.launch.session_kind == Some(TerminalSessionKind::ForegroundShell as i32)
+            && self.pty.exit_code()?.is_none()
+        {
+            // Interactive shells can ignore SIGTERM. Hang up the owned login shell.
+            if unsafe { libc::kill(self.pty.session_leader() as i32, libc::SIGHUP) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            return Ok(true);
+        }
+        self.pty.stop()
+    }
+
     fn receipt(&self, attachment: u64, sequence: u64) -> Option<InputRecord> {
         if sequence == 0 {
             return None;

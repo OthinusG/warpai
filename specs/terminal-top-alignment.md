@@ -37,3 +37,12 @@ equal calculated terminal insets for all four column states: 54px with left-side
 native window controls, 88px with right-side controls. This is a static check,
 not a rendered screenshot or application test. The branch starts at fetched
 `origin/main` (`a70280b4c`); the original dirty worktree is untouched.
+
+## Maximized Code Review (2026-12-21)
+
+Maximizing review with vertical tabs and collaboration open leaves a blank
+center and compresses the review beyond the right column. Use one center
+slot for terminal or maximized review in both tab modes. The flexible wrapper
+must be a direct row child. Preserve side widths, toolbar insets and normal
+resizing. Verify both tab modes, with and without the side columns, and
+restore the terminal when review is closed, unavailable or unmaximized.

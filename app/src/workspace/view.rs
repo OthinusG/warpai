@@ -20472,59 +20472,39 @@ impl Workspace {
             None => active_content,
         };
 
-        let vertical_tabs_active =
-            FeatureFlag::VerticalTabs.is_enabled() && *TabSettings::as_ref(app).use_vertical_tabs;
         let pane_group = self.active_tab_pane_group().as_ref(app);
-        let is_right_open = pane_group.right_panel_open;
-        let is_right_maximized = is_right_open && pane_group.is_right_panel_maximized;
-
+        let config = &TabSettings::as_ref(app).header_toolbar_chip_selection;
+        let vertical_tabs = uses_vertical_tabs(app);
         let mut main_content = Flex::row();
+        let mut prev_panel_added = false;
 
-        // In horizontal tabs mode, config-driven panels render inside this row
-        // alongside the terminal area.
-        // In vertical tabs mode, panels are rendered in render_panels instead.
-        if !vertical_tabs_active {
-            let config = TabSettings::as_ref(app)
-                .header_toolbar_chip_selection
-                .clone();
-            let mut prev_panel_added = false;
+        // Vertical columns are rendered outside this row, around the same center slot.
+        if !vertical_tabs {
             for item in config.left_items() {
                 Self::add_panel_with_separator(
                     &mut main_content,
                     &mut prev_panel_added,
-                    self.render_config_panel(&item, pane_group, &config, app),
+                    self.render_config_panel(&item, pane_group, config, app),
                     app,
                 );
             }
+        }
 
-            if !is_right_maximized {
-                if prev_panel_added {
-                    main_content.add_child(Self::render_panel_separator(app));
-                }
-                main_content =
-                    main_content.with_child(Shrinkable::new(1.0, terminal_content).finish());
-                prev_panel_added = true;
-            }
+        let center = match self.render_config_panel_maximized(pane_group, app) {
+            Some(review) => Expanded::new(1., review).finish(),
+            None => Shrinkable::new(1., terminal_content).finish(),
+        };
+        Self::add_panel_with_separator(&mut main_content, &mut prev_panel_added, Some(center), app);
 
+        if !vertical_tabs {
             for item in config.right_items() {
                 Self::add_panel_with_separator(
                     &mut main_content,
                     &mut prev_panel_added,
-                    self.render_config_panel(&item, pane_group, &config, app),
+                    self.render_config_panel(&item, pane_group, config, app),
                     app,
                 );
             }
-
-            if is_right_maximized {
-                Self::add_panel_with_separator(
-                    &mut main_content,
-                    &mut prev_panel_added,
-                    self.render_config_panel_maximized(pane_group, &config, app),
-                    app,
-                );
-            }
-        } else if !is_right_maximized {
-            main_content = main_content.with_child(Shrinkable::new(1.0, terminal_content).finish());
         }
 
         let clickable_element = EventHandler::new(main_content.finish())
@@ -21254,11 +21234,6 @@ impl Workspace {
         if let Some(right) = right {
             row.add_child(right);
         }
-        let pane_group = self.active_tab_pane_group().as_ref(app);
-        let config = &TabSettings::as_ref(app).header_toolbar_chip_selection;
-        if let Some(review) = self.render_config_panel_maximized(pane_group, config, app) {
-            row.add_child(review);
-        }
         if self.current_workspace_state.is_resource_center_open {
             row.add_child(self.render_panel(
                 app,
@@ -21401,7 +21376,6 @@ impl Workspace {
     fn render_config_panel_maximized(
         &self,
         pane_group: &PaneGroup,
-        _config: &HeaderToolbarChipSelection,
         app: &AppContext,
     ) -> Option<Box<dyn Element>> {
         if !pane_group.right_panel_open || !pane_group.is_right_panel_maximized {
@@ -21411,7 +21385,7 @@ impl Workspace {
             return None;
         }
         Some(Self::outline_application_panel(
-            Shrinkable::new(1.0, ChildView::new(&self.right_panel_view).finish()).finish(),
+            ChildView::new(&self.right_panel_view).finish(),
             app,
         ))
     }

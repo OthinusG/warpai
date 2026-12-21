@@ -18,6 +18,9 @@ warpai run <program> [args...] [--name <name>] [--background]
     The name defaults to the executable's filename.
     Use run -- <program> [args...] to forward every program argument literally.
 
+warpai shell
+    Open a native Unix shell in this project. It stops on disconnect until keep succeeds.
+    Use keep from a second pane in the same project while the Agent is in the foreground.
 warpai keep <agent-name>
     Keep this project's foreground Agent alive when the pane closes.
 warpai unkeep <agent-name|task-name|--id ID>
@@ -53,6 +56,8 @@ pub enum Selection {
 pub enum Command {
     Help,
     Version,
+    #[cfg(unix)]
+    Shell,
     Retention { name: String, keep: bool },
     UnkeepRun(Selection),
     Foreground { program: String, arguments: Vec<String> },
@@ -100,6 +105,8 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
     match command {
         "-h" | "--help" | "help" => Ok(Command::Help),
         "-V" | "--version" | "version" => Ok(Command::Version),
+        #[cfg(unix)]
+        "shell" if rest.is_empty() => Ok(Command::Shell),
         "keep" => match rest {
             [name] if agent_identity(name) => Ok(Command::Retention { name: name.clone(), keep: true }),
             _ => Err("Use the exact Agent name shown in Agents.".into()),
@@ -434,10 +441,19 @@ pub async fn run(arguments: &[String]) -> i32 {
             );
             EXIT_OK
         }
-        Command::Launch { name, program, arguments, background } => {
-            launch(name, &program, arguments, background, false).await
+        #[cfg(unix)]
+        Command::Shell => {
+            let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
+            if !Path::new(&shell).is_absolute() || !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                eprintln!("An interactive terminal and an absolute shell path are required.");
+                return EXIT_DOMAIN;
+            }
+            launch(None, &shell, vec!["-i".into()], false, TerminalSessionKind::ForegroundShell).await
         }
-        Command::Foreground { program, arguments } => launch(None, &program, arguments, false, true).await,
+        Command::Launch { name, program, arguments, background } => {
+            launch(name, &program, arguments, background, TerminalSessionKind::Command).await
+        }
+        Command::Foreground { program, arguments } => launch(None, &program, arguments, false, TerminalSessionKind::ForegroundAgent).await,
         Command::UnkeepRun(selection) => {
             let Ok((mut client, _)) = connect(&None, false).await else { return EXIT_DOMAIN; };
             let catalog = match rows(&mut client, route_name(route()), "").await {
@@ -461,13 +477,20 @@ pub async fn run(arguments: &[String]) -> i32 {
         }
         Command::Retention { name, keep } => {
             let Some(root) = current_project() else { return EXIT_DOMAIN; };
-            let Ok((mut client, _)) = connect(&Some(root), false).await else { return EXIT_DOMAIN; };
+            let Ok((mut client, _)) = connect(&Some(root), false).await else {
+                #[cfg(unix)]
+                eprintln!("Keep the original pane open. For a new session, start warpai shell before launching the Agent.");
+                return EXIT_DOMAIN;
+            };
             match client.agent_retention(&name, Some(keep)).await {
                 Ok(_) if keep => { println!("{name} is kept alive. You may close the original pane."); EXIT_OK }
                 Ok(_) => { println!("{name} will stop on disconnect."); EXIT_OK }
                 Err(error) => {
                     let reason = match error {
-                        ConnectionError::NotFound => "No matching foreground Agent in this project. Existing unmanaged processes cannot be adopted.",
+                        #[cfg(unix)]
+                        ConnectionError::NotFound => "No matching foreground Agent in this project. Start a new session with warpai shell or warpai run.",
+                        #[cfg(not(unix))]
+                        ConnectionError::NotFound => "No matching foreground Agent in this project. Start a new session with warpai run.",
                         ConnectionError::Conflict => "The Agent or its writer is no longer uniquely active.",
                         ConnectionError::FeatureUnavailable | ConnectionError::IncompatibleVersion => "Update Companion and open a new Warpai pane.",
                         _ => "The Guardian could not confirm the change.",
@@ -542,7 +565,8 @@ fn current_project() -> Option<String> {
     std::env::current_dir().ok().and_then(|root| crate::project_root(&root).ok())
 }
 
-async fn launch(name: Option<String>, program: &str, arguments: Vec<String>, background: bool, foreground: bool) -> i32 {
+async fn launch(name: Option<String>, program: &str, arguments: Vec<String>, background: bool, kind: TerminalSessionKind) -> i32 {
+    let foreground = crate::companion::is_foreground(Some(kind as i32));
     let Ok(root) = std::env::current_dir() else {
         eprintln!("Remote working directory is unavailable.");
         return EXIT_DOMAIN;
@@ -568,10 +592,10 @@ async fn launch(name: Option<String>, program: &str, arguments: Vec<String>, bac
     let (columns, rows) = terminal_size();
     let label = name.or_else(|| Path::new(program).file_name().and_then(|value| value.to_str())
         .filter(|value| validate_name(value).is_ok()).map(str::to_owned));
-    let kind = if foreground { TerminalSessionKind::ForegroundAgent } else if arguments.is_empty() && matches!(
+    let kind = if kind == TerminalSessionKind::Command && arguments.is_empty() && matches!(
         Path::new(program).file_stem().and_then(|value| value.to_str()),
         Some("bash" | "zsh" | "sh" | "fish" | "powershell" | "pwsh" | "cmd")
-    ) { TerminalSessionKind::Shell } else { TerminalSessionKind::Command };
+    ) { TerminalSessionKind::Shell } else { kind };
     match client.terminal_launch(TerminalLaunch {
         fence: client.fence().cloned(),
         session_id: uuid::Uuid::new_v4().to_string(),
@@ -580,7 +604,7 @@ async fn launch(name: Option<String>, program: &str, arguments: Vec<String>, bac
         columns,
         rows,
         guarded: true,
-        agent_program: foreground.then(|| program.to_owned()),
+        agent_program: (kind == TerminalSessionKind::ForegroundAgent).then(|| program.to_owned()),
         working_directory: foreground.then(|| project.to_owned()),
         label,
         session_kind: Some(kind as i32),
@@ -1113,7 +1137,8 @@ impl TerminationSignals {
 }
 
 fn read_delay_ms(previous: u64, active: bool) -> u64 {
-    if active { 10 } else { (previous * 2).min(120) }
+    // Stdin wakes the attachment independently of the output timer.
+    if active { 10 } else { (previous * 2).min(320) }
 }
 
 async fn attach_inner(
@@ -1565,7 +1590,7 @@ mod tests {
     #[test]
     fn idle_reads_back_off_and_activity_restores_interactive_latency() {
         let mut delay = 10;
-        for expected in [20, 40, 80, 120, 120] {
+        for expected in [20, 40, 80, 160, 320, 320] {
             delay = read_delay_ms(delay, false);
             assert_eq!(delay, expected);
         }
@@ -1656,6 +1681,11 @@ mod tests {
 
     #[test]
     fn parser_accepts_only_the_guardian_commands() {
+        #[cfg(unix)]
+        {
+            assert_eq!(parse(&args(&["shell"])).unwrap(), Command::Shell);
+            assert!(parse(&args(&["shell", "command"])).is_err());
+        }
         assert_eq!(
             parse(&args(&["list"])).unwrap(),
             Command::List {

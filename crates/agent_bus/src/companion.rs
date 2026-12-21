@@ -53,6 +53,11 @@ pub(crate) enum Route {
     Wsl,
 }
 
+pub(crate) fn is_foreground(kind: Option<i32>) -> bool {
+    matches!(kind.and_then(|value| TerminalSessionKind::try_from(value).ok()),
+        Some(TerminalSessionKind::ForegroundAgent | TerminalSessionKind::ForegroundShell))
+}
+
 fn valid_uuid(value: &str) -> bool {
     Uuid::parse_str(value).is_ok_and(|id| !id.is_nil())
 }
@@ -227,7 +232,7 @@ impl Companion {
             .map_err(|_| ManagedErrorCode::ManagedInvalidInput)?;
         let kind = match kind {
             TerminalSessionKind::Agent | TerminalSessionKind::ForegroundAgent => "agent",
-            TerminalSessionKind::Shell => "shell",
+            TerminalSessionKind::Shell | TerminalSessionKind::ForegroundShell => "shell",
             TerminalSessionKind::Command => "command",
             TerminalSessionKind::Unspecified => return Err(ManagedErrorCode::ManagedInvalidInput),
         };
@@ -390,7 +395,7 @@ impl Companion {
                     &self.fence,
                     &self.project.as_ref().unwrap().root,
                     &self.tasks,
-                    self.wsl_route() || (self.account_operator && recorded.session_kind == Some(TerminalSessionKind::ForegroundAgent as i32)),
+                    self.wsl_route() || (self.account_operator && is_foreground(recorded.session_kind)),
                     self.catalog.is_some(),
                     |run_id, reserve| self.record_catalog_launch(&recorded, run_id, None, reserve),
                 )?;
@@ -405,8 +410,26 @@ impl Companion {
             }
             Some(managed_request::Operation::AgentRetention(request)) => {
                 self.check_project(request.fence.as_ref())?;
+                #[cfg(unix)]
+                if self.account_guardian.is_none() && request.keep.is_none()
+                    && request.guest_owner.is_none() && request.explicit_run.is_none()
+                    && request.writer_generation == 0 && !request.name.is_empty() && request.name.len() <= 64
+                {
+                    return self.tasks.guests.foreground_owner(&self.project.as_ref().unwrap().root, &request.name)
+                        .map(managed_response::Result::GuestOwner);
+                }
                 if !self.account_operator || self.account_guardian.is_none() {
                     return Err(ManagedErrorCode::ManagedPermissionDenied);
+                }
+                if let Some(owner) = request.guest_owner {
+                    if !request.name.is_empty() || request.explicit_run.is_some() || request.writer_generation != 0 {
+                        return Err(ManagedErrorCode::ManagedInvalidInput);
+                    }
+                    #[cfg(unix)]
+                    return self.terminals.shell_retention(&self.fence, owner, request.keep)
+                        .map(managed_response::Result::ResolvedAgent);
+                    #[cfg(not(unix))]
+                    return Err(ManagedErrorCode::ManagedFeatureUnavailable);
                 }
                 if let Some(run) = request.explicit_run {
                     if !request.name.is_empty() || request.keep != Some(false) {
@@ -507,7 +530,10 @@ impl Companion {
     fn catalog_row_with_writer(&self, record: &guardian_catalog::Record) -> AccountCatalogRow {
         let mut row = catalog_row(record);
         if record.state == guardian_catalog::State::Live {
-            row.writer_attached = self.terminals.writer_attached(record);
+            if let Some((attached, name)) = self.terminals.live_attachment(record) {
+                row.writer_attached = Some(attached);
+                if name.is_some() { row.label = name; }
+            }
         }
         row
     }

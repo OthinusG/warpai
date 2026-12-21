@@ -65,8 +65,5 @@ function __warpai_enable_control {
 }
 if __warpai_enable_control; then
     readonly __warpai_ctl_executable
-    if warpai __supports-foreground >/dev/null 2>&1; then
-        function __warpai_foreground_agent { warpai __foreground "$@"; }
-    fi
 fi
 unset -f __warpai_enable_control

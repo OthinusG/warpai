@@ -209,6 +209,14 @@ fn ancestor(mut peer: u32, agent: u32) -> std::io::Result<Process> {
     Err(std::io::ErrorKind::PermissionDenied.into())
 }
 
+#[cfg(unix)]
+pub(super) fn owns_foreground(owner: &GuestOwner, leader: u32) -> bool {
+    owner.pid > 1 && owner.pid <= i32::MAX as u32
+        && process(owner.pid).is_ok_and(|p| p.started == owner.started
+            && p.tty != 0 && p.group == owner.pid && p.foreground == i64::from(owner.pid))
+        && unsafe { libc::getsid(owner.pid as i32) } == leader as i32
+}
+
 struct Guest {
     started: u64,
     shell: u32,
@@ -258,12 +266,31 @@ impl Guests {
         let Ok(mut guests) = self.runs.lock() else {
             return true;
         };
+        if guests.is_empty() {
+            return false;
+        }
         let programs = self.programs().unwrap_or_default();
         guests.retain(|pid, guest| {
             programs.contains(&guest.program)
                 && process(*pid).is_ok_and(|process| process.started == guest.started)
         });
         !guests.is_empty()
+    }
+
+    #[cfg(unix)]
+    pub(super) fn foreground_owner(&self, root: &Path, name: &str) -> Result<GuestOwner, ManagedErrorCode> {
+        self.reap_and_active();
+        let root = PathBuf::from(crate::project_root(root).map_err(|_| ManagedErrorCode::ManagedInvalidInput)?);
+        let runs = self.runs.lock().map_err(|_| ManagedErrorCode::ManagedUnavailable)?;
+        let mut found = None;
+        for (&pid, guest) in runs.iter().filter(|(_, guest)| guest.root == root) {
+            if guest.binding.broker.agent_retention(&guest.binding.terminal, &guest.run, name, None)
+                .map_err(|_| ManagedErrorCode::ManagedUnavailable)? {
+                if found.is_some() { return Err(ManagedErrorCode::ManagedConflict); }
+                found = Some(GuestOwner { pid, started: guest.started, agent_name: name.to_owned() });
+            }
+        }
+        found.ok_or(ManagedErrorCode::ManagedNotFound)
     }
 
     pub fn native(
@@ -746,4 +773,86 @@ mod tests {
         }
         assert!(!projects.guests.reap_and_active());
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn native_shell_keeps_only_the_registered_foreground_process() {
+    use std::time::{Duration, Instant};
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let projects = tasks::Projects::new(state.path());
+    let installed = crate::setup::Installed {
+        active: true, program: "fixture".into(), executable: "/bin/sh".into(),
+        adapter: crate::setup::Adapter::Codex("/unused/fixture.toml".into()),
+        bridge: "/unused/bridge".into(), server_name: crate::setup::SSH_SERVER.into(),
+        search_paths: vec![], launch_options: Default::default(),
+    };
+    crate::setup::save_preferences(&state.path().join("mcp-settings.json"), &crate::setup::Preferences {
+        enabled: true, selected: [("fixture".into(), installed)].into_iter().collect(), ..Default::default()
+    }).unwrap();
+    let fence = ManagedFence {
+        service_id: Uuid::new_v4().to_string(), service_boot_id: Uuid::new_v4().to_string(),
+        connection_id: Uuid::new_v4().to_string(), project_id: Uuid::new_v4().to_string(),
+    };
+    let terminals = terminals::Terminals::default();
+    let launch = TerminalLaunch {
+        fence: Some(fence.clone()), session_id: Uuid::new_v4().to_string(),
+        executable: "/bin/sh".into(),
+        arguments: vec!["-c".into(), "set -m; /bin/sh -c 'echo $$ > pid; read line; echo $$:$line > reply'; read next".into()],
+        columns: 80, rows: 24, guarded: true,
+        session_kind: Some(TerminalSessionKind::ForegroundShell as i32), ..Default::default()
+    };
+    let active = terminals.launch(launch, &fence, &root, &projects, false, true, |_, _| Ok(())).unwrap();
+    let wait = |file: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(text) = std::fs::read_to_string(root.join(file)) {
+                if text.ends_with('\n') { break text.trim().to_owned(); }
+            }
+            assert!(Instant::now() < deadline, "Missing {file}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let pid = wait("pid").parse::<u32>().unwrap();
+    let guest = projects.guests.bind(&projects, &fence, &root, Some(pid), pid, "fixture").unwrap();
+    let panel = projects.guests.runs.lock().unwrap()[&pid].binding.broker.operator_panel(
+        &crate::transport::PanelQuery { project: root.to_str().unwrap().into(), ..Default::default() }
+    ).unwrap();
+    let agent = &panel["agents"][0]["agent"];
+    assert_eq!(agent["terminal"], guest.terminal);
+    let name = agent["name"].as_str().unwrap();
+    assert!(projects.guests.foreground_owner(&root, "fixture-incorrect").is_err());
+    let owner = projects.guests.foreground_owner(&root, name).unwrap();
+    assert_eq!(owner.agent_name, name);
+    let other = ManagedFence { project_id: Uuid::new_v4().to_string(), ..fence.clone() };
+    assert!(terminals.shell_retention(&other, owner.clone(), Some(true)).is_err());
+    let stale = GuestOwner { started: owner.started + 1, ..owner.clone() };
+    assert!(terminals.shell_retention(&fence, stale, Some(true)).is_err());
+    assert!(terminals.shell_retention(&fence, owner.clone(), None).is_err());
+    let kept = terminals.shell_retention(&fence, owner.clone(), Some(true)).unwrap();
+    assert_eq!(kept.session_id, active.session_id);
+    terminals.disconnect(&fence.connection_id);
+    assert_eq!(terminals.shell_retention(&fence, owner.clone(), None).unwrap(), kept);
+    let next = ManagedFence { connection_id: Uuid::new_v4().to_string(), ..fence };
+    let control = TerminalControl {
+        fence: Some(next.clone()), session_id: active.session_id, run_id: active.run_id,
+        attachment_id: active.attachment_id, attachment_generation: active.attachment_generation,
+        action: TerminalAction::TerminalAttach as i32, ..Default::default()
+    };
+    terminals.control(control.clone(), &next, true).unwrap();
+    terminals.control(TerminalControl {
+        action: TerminalAction::TerminalInput as i32, input_sequence: 1,
+        input: b"continued\n".to_vec(), ..control
+    }, &next, true).unwrap();
+    assert_eq!(wait("reply"), format!("{pid}:continued"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while process(pid).is_ok() {
+        assert!(Instant::now() < deadline, "Foreground child did not exit");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    terminals.active();
+    assert!(terminals.shell_retention(&next, owner, None).is_err());
+    terminals.disconnect(&next.connection_id);
 }

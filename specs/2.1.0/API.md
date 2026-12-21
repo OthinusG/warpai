@@ -23,3 +23,21 @@ Open its fenced project. For operation 17, an explicit run target requires
 an empty Agent name, keep=false and the observed writer generation. Reject
 stale writers, detached, ended or Agent-owned runs. Repeating the change on
 the same writer succeeds without stopping it. Verify stop on subsequent loss.
+
+## Native shell retention on Unix
+
+Run `warpai shell` in the project before starting an interactive Agent.
+The Guardian owns the PTY, and launch kind 5 starts with retention disabled.
+From another pane in the same project, use `warpai keep <agent-name>`.
+The name must be the current MCP registration displayed by Agents. Use
+`warpai resume <agent-name>` after reconnecting or `warpai unkeep <agent-name>`
+while attached. A regular sshd PTY cannot be adopted after launch.
+
+On a missing Guardian registration, operation 17 without a mutation on
+the ordinary account service resolves an exact live registration to reply 18
+(GuestOwner). The account operator forwards that PID, start time and name in
+field 6 of operation 17. Guardian checks the foreground group, process
+generation, PTY session and project. While kept, list exposes the registered
+name. The scope is the entire PTY until the selected foreground process
+exits or loses the foreground. No shell command or MCP credentials cross
+this lookup. Existing explicit runs retain their launch policy.

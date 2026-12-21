@@ -46,6 +46,12 @@ message ServerMessage {
 }
 
 // Managed SSH control is explicitly admitted; it never invokes legacy handlers.
+// Process identity from the account service, rechecked against the owned PTY.
+message GuestOwner {
+  uint32 pid = 1;
+  uint64 started = 2;
+  string agent_name = 3;
+}
 message AgentRetention {
   ManagedFence fence = 1;
   string name = 2;
@@ -54,6 +60,7 @@ message AgentRetention {
   // Only for unkeep of an attached explicit run. Legacy servers reject an empty name.
   CurrentGuardedSession explicit_run = 4;
   uint64 writer_generation = 5;
+  GuestOwner guest_owner = 6;
 }
 message ManagedRequest {
   reserved 3, 6, 12;
@@ -91,6 +98,7 @@ message ManagedResponse {
     AccountStopReceipts account_stop_receipts = 13;
     AccountTaskOutput account_task_output = 16;
     CurrentGuardedSession resolved_agent = 17;
+    GuestOwner guest_owner = 18;
   }
 }
 // WSL guest-only admission; peer ancestry is verified by the private Linux service.
@@ -332,6 +340,7 @@ enum TerminalSessionKind {
   TERMINAL_SESSION_KIND_SHELL = 2;
   TERMINAL_SESSION_KIND_COMMAND = 3;
   TERMINAL_SESSION_KIND_FOREGROUND_AGENT = 4;
+  TERMINAL_SESSION_KIND_FOREGROUND_SHELL = 5;
 }
 enum TerminalAction {
   TERMINAL_ACTION_UNSPECIFIED = 0;
