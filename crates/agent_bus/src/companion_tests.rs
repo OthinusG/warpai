@@ -1776,7 +1776,7 @@ fn explicit_stop_targets_only_the_requested_workload() {
     let root = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let (mut companion, fence, account) = guarded_workload_companion(root.path(), state.path());
-    let mut launch = |companion: &mut Companion| -> TerminalState {
+    let launch = |companion: &mut Companion| -> TerminalState {
         let reply = companion.handle(request(managed_request::Operation::TerminalLaunch(
             TerminalLaunch {
                 fence: Some(fence.clone()),

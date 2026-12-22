@@ -611,7 +611,7 @@ impl Companion {
 
     fn merge_live_row(&self, mut live: AccountCatalogRow) -> AccountCatalogRow {
         if let Some(catalog) = &self.catalog {
-            if let Ok(catalog) = catalog.lock() {
+            if let Ok(mut catalog) = catalog.lock() {
                 if let Ok(Some(record)) = catalog.find(&live.session_id, &live.run_id) {
                     live.created_seq = record.created_seq;
                     live.mru_seq = live.mru_seq.max(record.mru_seq);
@@ -637,7 +637,7 @@ impl Companion {
         session_id: &str,
         run_id: &str,
     ) -> Result<Option<guardian_catalog::Record>, ManagedErrorCode> {
-        let catalog = self
+        let mut catalog = self
             .catalog
             .as_ref()
             .ok_or(ManagedErrorCode::ManagedFeatureUnavailable)?
@@ -707,7 +707,7 @@ impl Companion {
             }
         }
         let (catalog_rows, catalog_revision) = {
-            let catalog = self
+            let mut catalog = self
                 .catalog
                 .as_ref()
                 .ok_or(ManagedErrorCode::ManagedFeatureUnavailable)?

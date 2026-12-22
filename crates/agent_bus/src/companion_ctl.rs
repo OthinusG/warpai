@@ -942,9 +942,9 @@ fn select_task<'a>(
                 Selection::All => false,
             });
             if degraded {
-                fail_code(CODE_STALE, "The process or connection changed. Refresh and try again.")
+                Err(fail_code(CODE_STALE, "The process or connection changed. Refresh and try again."))
             } else {
-                fail_code(CODE_NO_OWNER, "No managed workload matches this selector.")
+                Err(fail_code(CODE_NO_OWNER, "No managed workload matches this selector."))
             }
         }
         [only] => Ok(only),

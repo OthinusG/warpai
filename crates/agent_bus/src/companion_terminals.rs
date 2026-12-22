@@ -2408,7 +2408,7 @@ impl Terminals {
         let owner = lock(&self.owners)?.get(&run.session_id).cloned().ok_or(Error::ManagedNotFound)?;
         // Serialize the policy change with writer rotation, detach and transport loss.
         let mut session = lock(&owner)?;
-        if session.service_id != fence.service_id || session.boot_id != fence.boot_id
+        if session.service_id != fence.service_id || session.service_boot_id != fence.service_boot_id
             || session.project_id != fence.project_id || session.run_id != run.run_id
             || session.policy != Policy::Guarded || session.launch.agent_program.is_some()
         {
@@ -2546,10 +2546,11 @@ impl Terminals {
             &self.workload_seq,
             &self.workload_revision,
         );
+        let active = session.pty.is_active().map_err(path_error)?;
         let Some(workload) = session.workload.as_ref() else {
             return Err(Error::ManagedNotFound);
         };
-        if workload.degraded || !session.pty.is_active().map_err(path_error)? {
+        if workload.degraded || !active {
             return Err(Error::ManagedConflict);
         }
         if keep.is_none() && !workload.retained {

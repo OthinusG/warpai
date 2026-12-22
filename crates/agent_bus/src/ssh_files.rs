@@ -168,13 +168,13 @@ pub async fn guarded_control(mut command: Command, epoch: Option<u64>) -> Result
         let failure = (code != 0).then(|| {
             stderr
                 .split(|byte| *byte == b'\n' || *byte == b'\r')
-                .filter_map(|line| {
-                    line.strip_prefix(CONTROL_MARKER)
+                .filter_map(|line| line.strip_prefix(CONTROL_MARKER))
+                .find_map(|value| {
+                    if value.len() > CONTROL_MARKER_LIMIT {
+                        return None;
+                    }
+                    std::str::from_utf8(value).ok().and_then(ControlFailure::parse)
                 })
-                .take(1)
-                .filter(|value| value.len() <= CONTROL_MARKER_LIMIT)
-                .and_then(|value| std::str::from_utf8(value).ok())
-                .and_then(ControlFailure::parse)
         }).flatten();
         Ok(ControlOutput { status: code, stdout, failure })
     })
