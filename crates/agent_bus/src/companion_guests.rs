@@ -861,10 +861,10 @@ mod tests {
         let owner = parse_stat(&stat("S")).unwrap();
         assert_eq!(owner.parent, 7);
         assert_eq!(owner.started, 1234);
-        assert_eq!(
-            parse_stat(&stat("Z")).unwrap_err().kind(),
-            std::io::ErrorKind::NotFound
-        );
+        assert!(matches!(
+            parse_stat(&stat("Z")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        ));
         assert!(parse_stat("42 malformed").is_err());
         assert!(ancestor(std::process::id(), std::process::id()).is_ok());
         assert!(ancestor(std::process::id(), u32::MAX).is_err());
@@ -1164,7 +1164,15 @@ fn native_shell_keeps_only_the_registered_foreground_process() {
     let kept = terminals.shell_retention(&fence, Some(&root), owner.clone(), Some(true)).unwrap();
     assert_eq!(kept.session_id, active.session_id);
     terminals.disconnect(&fence.connection_id);
-    assert_eq!(terminals.shell_retention(&fence, Some(&root), owner.clone(), None).unwrap(), kept);
+    let disconnected = terminals.shell_retention(&fence, Some(&root), owner.clone(), None).unwrap();
+    assert_eq!(disconnected.session_id, kept.session_id);
+    assert_eq!(disconnected.run_id, kept.run_id);
+    assert_eq!(disconnected.workload_id, kept.workload_id);
+    assert_eq!(disconnected.workload_generation, kept.workload_generation);
+    assert_eq!(disconnected.writer_generation, kept.writer_generation);
+    assert_eq!(disconnected.retained, Some(true));
+    assert_eq!(disconnected.writer_attached, Some(false));
+    assert_eq!(kept.writer_attached, Some(true));
     let next = ManagedFence { connection_id: Uuid::new_v4().to_string(), ..fence };
     let control = TerminalControl {
         fence: Some(next.clone()), session_id: active.session_id, run_id: active.run_id,
