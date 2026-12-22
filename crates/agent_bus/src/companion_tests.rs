@@ -1202,7 +1202,7 @@ fn hosted_shell_projects_foreground_workloads_and_rejects_stale_successors() {
             executable: "/bin/sh".into(),
             arguments: vec![
                 "-c".into(),
-                "export TERM_PROGRAM=WarpTerminal; set -m; while IFS= read -r command; do case \"$command\" in bg) /bin/sleep 30 & echo $! > bgpid ;; *) /bin/sh -c \"$command\" ;; esac; done".into(),
+                "export TERM_PROGRAM=WarpTerminal; set -m; while IFS= read -r command; do case \"$command\" in bg) /bin/sleep 30 & echo $! > bgpid ;; \"/bin/sleep 30\") /bin/sleep 30 ;; *) /bin/sh -c \"$command\" ;; esac; done".into(),
             ],
             columns: 80,
             rows: 24,
