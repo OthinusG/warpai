@@ -379,7 +379,9 @@ impl Processes {
     }
 
     pub(super) fn entry(&self, appearance: &Appearance) -> Option<Box<dyn Element>> {
-        (self.rows.is_some() || self.load_error.is_some())?;
+        if self.rows.is_none() && self.load_error.is_none() {
+            return None;
+        }
         Some(
             Flex::column()
                 .with_cross_axis_alignment(CrossAxisAlignment::Stretch)

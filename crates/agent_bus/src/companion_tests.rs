@@ -1001,6 +1001,7 @@ fn wait_rows(
     companion: &mut Companion,
     account: &AccountFence,
     project_id: &str,
+    stage: &str,
     expected: impl Fn(&[AccountCatalogRow]) -> bool,
 ) -> Vec<AccountCatalogRow> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -1011,7 +1012,7 @@ fn wait_rows(
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "Timed out waiting for expected workload rows"
+            "Timed out waiting for workload rows during {stage}; last rows: {rows:?}"
         );
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -1254,7 +1255,7 @@ fn hosted_shell_projects_foreground_workloads_and_rejects_stale_successors() {
         sequence,
         b"/bin/sleep 40 | /bin/sleep 50\n",
     );
-    let rows = wait_rows(&mut companion, &account, &fence.project_id, |rows| rows.len() == 1);
+    let rows = wait_rows(&mut companion, &account, &fence.project_id, "initial foreground job", |rows| rows.len() == 1);
     let first = rows[0].clone();
     assert_eq!(first.session_id, launched.session_id);
     assert_eq!(first.run_id, launched.run_id);
@@ -1398,7 +1399,7 @@ fn hosted_shell_projects_foreground_workloads_and_rejects_stale_successors() {
     assert_eq!(receipt.workload_generation, 1);
     assert_eq!(receipt.outcome, AccountStopOutcome::Requested as i32);
     assert_eq!(receipts.status, AccountStopStatus::Partial as i32);
-    wait_rows(&mut companion, &account, &fence.project_id, |rows| rows.is_empty());
+    wait_rows(&mut companion, &account, &fence.project_id, "workload exit", |rows| rows.is_empty());
 
     let mut offset = 0;
     sequence += 1;
@@ -1466,7 +1467,7 @@ fn hosted_shell_projects_foreground_workloads_and_rejects_stale_successors() {
         sequence,
         b"/bin/sleep 30\n",
     );
-    let rows = wait_rows(&mut companion, &account, &fence.project_id, |rows| {
+    let rows = wait_rows(&mut companion, &account, &fence.project_id, "successor foreground job", |rows| {
         rows.len() == 1 && rows[0].workload_generation == 2
     });
     let successor = rows[0].clone();
@@ -1539,7 +1540,7 @@ fn hosted_shell_projects_foreground_workloads_and_rejects_stale_successors() {
         Some(successor_id.as_str())
     );
     assert_eq!(receipts.receipts[0].workload_generation, 2);
-    wait_rows(&mut companion, &account, &fence.project_id, |rows| rows.is_empty());
+    wait_rows(&mut companion, &account, &fence.project_id, "workload exit", |rows| rows.is_empty());
     companion.terminals.disconnect(&fence.connection_id);
 }
 
@@ -1832,7 +1833,7 @@ fn explicit_stop_targets_only_the_requested_workload() {
     assert_eq!(receipts.receipts[0].outcome, AccountStopOutcome::Requested as i32);
     assert_eq!(receipts.status, AccountStopStatus::Partial as i32);
 
-    let rows = wait_rows(&mut companion, &account, &fence.project_id, |rows| {
+    let rows = wait_rows(&mut companion, &account, &fence.project_id, "remaining workload after targeted stop", |rows| {
         rows.len() == 1 && rows[0].session_id == second_run.session_id
     });
     let remaining = rows[0].clone();
@@ -1872,5 +1873,5 @@ fn explicit_stop_targets_only_the_requested_workload() {
     };
     assert_eq!(receipts.receipts.len(), 1);
     assert_eq!(receipts.receipts[0].session_id, second_run.session_id);
-    wait_rows(&mut companion, &account, &fence.project_id, |rows| rows.is_empty());
+    wait_rows(&mut companion, &account, &fence.project_id, "workload exit", |rows| rows.is_empty());
 }

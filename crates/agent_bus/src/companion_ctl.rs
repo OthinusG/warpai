@@ -13,7 +13,7 @@ use std::{
 const EXIT_OK: i32 = 0;
 const EXIT_DOMAIN: i32 = 1;
 const EXIT_SYNTAX: i32 = 2;
-const PAGE_LIMIT: u32 = 32;
+const PAGE_LIMIT: u32 = 16;
 /// UTF-8 survives the Windows console and direct Unix PTY paths.
 pub const DETACH_INPUT: &[u8] = "\u{effe}warpai:detach".as_bytes();
 const HELP: &str = "\

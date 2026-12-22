@@ -81,8 +81,11 @@ fn parse_stat(stat: &str) -> std::io::Result<Process> {
     let (_, rest) = stat.split_once('(').ok_or_else(invalid)?;
     let (comm, rest) = rest.rsplit_once(')').ok_or_else(invalid)?;
     let fields: Vec<_> = rest.split_whitespace().collect();
-    if fields.len() < 20 || matches!(fields[0], "Z" | "X" | "x") {
+    if fields.len() < 20 {
         return Err(invalid());
+    }
+    if matches!(fields[0], "Z" | "X" | "x") {
+        return Err(std::io::ErrorKind::NotFound.into());
     }
     Ok(Process {
         parent: fields[1].parse().map_err(|_| invalid())?,
@@ -127,15 +130,39 @@ pub(super) fn native_directory(agent: u32) -> std::io::Result<PathBuf> {
 fn process(pid: u32) -> std::io::Result<Process> {
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of_val(&info);
+    if pid <= 1 {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    if pid > i32::MAX as u32 {
+        return Err(std::io::ErrorKind::NotFound.into());
+    }
     let count = unsafe { libc::proc_pidinfo(pid as i32, libc::PROC_PIDTBSDINFO, 0,
         (&mut info as *mut libc::proc_bsdinfo).cast(), size as i32) };
-    if pid <= 1 || count != size as i32 || info.pbi_uid != unsafe { libc::geteuid() }
-        || info.pbi_status == 5 /* SZOMB */ {
+    if count != size as i32 {
+        if unsafe { libc::kill(pid as i32, 0) } == 0 {
+            // proc_pidinfo returns zero bytes for exiting/zombie tasks that can still be signalled.
+            return Err(std::io::ErrorKind::NotFound.into());
+        }
+        let error = std::io::Error::last_os_error();
+        return Err(match error.raw_os_error() {
+            Some(libc::ESRCH) => std::io::ErrorKind::NotFound.into(),
+            Some(libc::EPERM) | Some(libc::EACCES) => std::io::ErrorKind::PermissionDenied.into(),
+            _ => error,
+        });
+    }
+    if info.pbi_uid != unsafe { libc::geteuid() } {
         return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
+    if info.pbi_status == 5 /* SZOMB */ {
+        return Err(std::io::ErrorKind::NotFound.into());
     }
     let session = unsafe { libc::getsid(pid as i32) };
     if session < 0 {
-        return Err(std::io::Error::last_os_error());
+        let error = std::io::Error::last_os_error();
+        return Err(match error.raw_os_error() {
+            Some(libc::ESRCH) => std::io::ErrorKind::NotFound.into(),
+            _ => error,
+        });
     }
     let mut path = [0u8; 4096];
     let length = unsafe { libc::proc_pidpath(pid as i32, path.as_mut_ptr().cast(), path.len() as u32) };
@@ -834,7 +861,10 @@ mod tests {
         let owner = parse_stat(&stat("S")).unwrap();
         assert_eq!(owner.parent, 7);
         assert_eq!(owner.started, 1234);
-        assert!(parse_stat(&stat("Z")).is_err());
+        assert_eq!(
+            parse_stat(&stat("Z")).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
         assert!(parse_stat("42 malformed").is_err());
         assert!(ancestor(std::process::id(), std::process::id()).is_ok());
         assert!(ancestor(std::process::id(), u32::MAX).is_err());
@@ -1105,13 +1135,28 @@ fn native_shell_keeps_only_the_registered_foreground_process() {
     assert!(terminals.shell_retention(&foreign, None, owner.clone(), Some(true)).is_err());
     let selected = terminals.shell_retention(&account, None, owner.clone(), Some(true)).unwrap();
     assert_eq!(selected.session_id, active.session_id);
-    assert_eq!(terminals.shell_retention(&account, None, owner.clone(), Some(false)).unwrap(), selected);
+    assert_eq!(selected.retained, Some(true));
+    let unkept = terminals.shell_retention(&account, None, owner.clone(), Some(false)).unwrap();
+    assert_eq!(unkept.session_id, selected.session_id);
+    assert_eq!(unkept.run_id, selected.run_id);
+    assert_eq!(unkept.workload_id, selected.workload_id);
+    assert_eq!(unkept.workload_generation, selected.workload_generation);
+    assert_eq!(unkept.writer_generation, selected.writer_generation);
+    assert_eq!(unkept.writer_attached, selected.writer_attached);
+    assert_eq!(unkept.retained, Some(false));
     let other = ManagedFence { project_id: Uuid::new_v4().to_string(), ..fence.clone() };
     assert!(terminals.shell_retention(&other, Some(state.path()), owner.clone(), Some(true)).is_err());
     // Login in one scope, cd into the verified guest's checkout before launch.
     let moved = terminals.shell_retention(&other, Some(&root), owner.clone(), Some(true)).unwrap();
     assert_eq!(moved.session_id, active.session_id);
-    assert_eq!(terminals.shell_retention(&other, Some(&root), owner.clone(), Some(false)).unwrap(), moved);
+    assert_eq!(moved.retained, Some(true));
+    let moved_unkept = terminals.shell_retention(&other, Some(&root), owner.clone(), Some(false)).unwrap();
+    assert_eq!(moved_unkept.session_id, moved.session_id);
+    assert_eq!(moved_unkept.run_id, moved.run_id);
+    assert_eq!(moved_unkept.workload_id, moved.workload_id);
+    assert_eq!(moved_unkept.workload_generation, moved.workload_generation);
+    assert_eq!(moved_unkept.writer_generation, moved.writer_generation);
+    assert_eq!(moved_unkept.retained, Some(false));
     assert!(terminals.shell_retention(&other, Some(&root), owner.clone(), None).is_err());
     let stale = GuestOwner { started: owner.started + 1, ..owner.clone() };
     assert!(terminals.shell_retention(&fence, Some(&root), stale, Some(true)).is_err());

@@ -950,44 +950,51 @@ mod tests {
         let state = tempfile::tempdir().unwrap();
         let root = state.path().join("guardian");
         let runtime = state.path().join("run");
-        identity::private_directory(&root).unwrap();
-
-        {
-            let mut catalog = guardian_catalog::Catalog::open(&root.join("catalog.sqlite3")).unwrap();
-            for seq in 1..=40 {
-                catalog.insert(&guardian_catalog::Record {
-                    session_id: Uuid::new_v4().to_string(),
-                    run_id: Uuid::new_v4().to_string(),
-                    boot_id: Uuid::new_v4().to_string(),
-                    service_id: Uuid::new_v4().to_string(),
-                    scope_id: "ssh".into(),
-                    project_id: Uuid::new_v4().to_string(),
-                    policy: "guarded".into(),
-                    kind: "shell".into(),
-                    label: None,
-                    program: None,
-                    created_seq: seq,
-                    mru_seq: seq,
-                    state: guardian_catalog::State::Unknown,
-                    observed_ms: 0,
-                    exit_status: None,
-                    attachment_generation: 0,
-                }).unwrap();
-            }
-        }
-
+        let project = state.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
         let server = {
             let runtime = runtime.clone();
             let scopes = vec![(Route::Ssh, state.path().join("ssh"))];
             tokio::spawn(async move { serve_at(root, runtime, scopes).await })
         };
-        let (stream, _, _) = wait_route(&runtime).await;
+        drop(wait_route(&runtime).await);
+        let (stream, _, _) = probe_route_as(&runtime, Route::Ssh, Admission::Operator)
+            .await
+            .unwrap();
+        let mut launcher = ManagedClient::new(stream);
+        let managed_response::Result::Initialized(initialized) = launcher
+            .call(managed_request::Operation::Initialize(ManagedInitialize {
+                protocol_major: 1,
+            }))
+            .await
+        else {
+            panic!("Guardian initialize required");
+        };
+        let managed_response::Result::ProjectOpened(opened) = launcher
+            .call(managed_request::Operation::ProjectOpen(ProjectOpen {
+                fence: initialized.fence,
+                root: project.to_str().unwrap().into(),
+            }))
+            .await
+        else {
+            panic!("Project open required");
+        };
+        let project_fence = opened.fence.unwrap();
+        for _ in 0..17 {
+            launch_guarded(&mut launcher, &project_fence, Uuid::new_v4().to_string()).await;
+        }
+        let (stream, _, _) = probe_route_as(&runtime, Route::Ssh, Admission::OperatorSession)
+            .await
+            .unwrap();
         let mut client = crate::ssh_remote::HostClient::connect_unix(stream, None)
-            .await.unwrap();
-        let rows = crate::companion_ctl::rows(&mut client, "", "").await.unwrap();
-        assert_eq!(rows.len(), 40);
-        assert_eq!(rows[0].created_seq, 40);
-        assert_eq!(rows[39].created_seq, 1);
+            .await
+            .unwrap();
+        let rows = crate::companion_ctl::rows(&mut client, "ssh", "")
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 17);
+        assert_eq!(rows[0].created_seq, 17);
+        assert_eq!(rows[16].created_seq, 1);
         server.abort();
     }
 
