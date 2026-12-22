@@ -1242,6 +1242,17 @@ impl Terminals {
         if started.elapsed() < STOP_GRACE {
             return;
         }
+        if session.hosted_shell()
+            && session.connection.is_none()
+            && !session.observation_degraded
+            && session.workload.is_none()
+        {
+            // Interactive shells can ignore SIGTERM; only force a detached idle host.
+            if session.pty.is_active().unwrap_or(false) && session.pty.force_stop().is_ok() {
+                session.stop_escalated = true;
+            }
+            return;
+        }
         #[cfg(unix)]
         {
             if session.hosted_shell() {

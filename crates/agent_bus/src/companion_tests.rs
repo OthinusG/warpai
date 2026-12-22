@@ -1545,6 +1545,94 @@ fn hosted_shell_projects_foreground_workloads_and_rejects_stale_successors() {
 }
 
 #[cfg(unix)]
+fn launch_hosted_shell_for_retirement(
+    companion: &mut Companion,
+    fence: &ManagedFence,
+    root: &Path,
+    script: &str,
+) -> TerminalState {
+    let managed_response::Result::TerminalState(launched) = result(companion.handle(request(
+        managed_request::Operation::TerminalLaunch(TerminalLaunch {
+            fence: Some(fence.clone()),
+            session_id: Uuid::new_v4().to_string(),
+            executable: "/bin/sh".into(),
+            arguments: vec!["-c".into(), script.into()],
+            columns: 80,
+            rows: 24,
+            guarded: true,
+            session_kind: Some(TerminalSessionKind::ForegroundShell as i32),
+            ..Default::default()
+        }),
+    ))) else {
+        panic!("Foreground shell launch required")
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !root.join("hostpid").exists() {
+        assert!(std::time::Instant::now() < deadline, "Hosted shell did not start");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    launched
+}
+
+#[cfg(unix)]
+fn wait_inactive_host(companion: &mut Companion, stage: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while companion.terminals.active() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Hosted shell did not retire after {stage}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn disconnected_idle_hosted_shell_retires_after_grace() {
+    let root = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let (mut companion, fence, account) = guarded_workload_companion(root.path(), state.path());
+    launch_hosted_shell_for_retirement(
+        &mut companion,
+        &fence,
+        root.path(),
+        "trap '' TERM; printf '%s\\n' $$ > hostpid; while IFS= read -r line; do :; done",
+    );
+    assert!(catalog_rows(&mut companion, &account, &fence.project_id).is_empty());
+    assert!(companion.terminals.active());
+    companion.terminals.disconnect(&fence.connection_id);
+    assert!(catalog_rows(&mut companion, &account, &fence.project_id).is_empty());
+    wait_inactive_host(&mut companion, "writer disconnect");
+}
+
+#[cfg(unix)]
+#[test]
+fn disconnected_unretained_hosted_workload_stops_and_retires_host() {
+    let root = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let (mut companion, fence, account) = guarded_workload_companion(root.path(), state.path());
+    launch_hosted_shell_for_retirement(
+        &mut companion,
+        &fence,
+        root.path(),
+        "trap '' TERM; printf '%s\\n' $$ > hostpid; set -m; /bin/sh -c \"trap '' TERM; exec /bin/sleep 30\"",
+    );
+    let rows = wait_rows(&mut companion, &account, &fence.project_id, "hosted foreground job", |rows| {
+        rows.len() == 1
+    });
+    assert_eq!(rows[0].retained, Some(false));
+    companion.terminals.disconnect(&fence.connection_id);
+    wait_rows(
+        &mut companion,
+        &account,
+        &fence.project_id,
+        "disconnected unretained workload exit",
+        |rows| rows.is_empty(),
+    );
+    wait_inactive_host(&mut companion, "writer disconnect");
+}
+
+#[cfg(unix)]
 #[test]
 fn explicit_workload_retains_resumes_detached_unkeep_and_logs() {
     let root = tempfile::tempdir().unwrap();
