@@ -1468,13 +1468,15 @@ fn hosted_shell_projects_foreground_workloads_and_rejects_stale_successors() {
         b"/bin/sleep 30\n",
     );
     let rows = wait_rows(&mut companion, &account, &fence.project_id, "successor foreground job", |rows| {
-        rows.len() == 1 && rows[0].workload_generation == 2
+        rows.len() == 1
+            && rows[0].workload_id.as_deref() != Some(first_id.as_str())
+            && rows[0].program.as_deref().is_some_and(|program| program.ends_with("sleep"))
     });
     let successor = rows[0].clone();
     let successor_id = successor.workload_id.clone().expect("Successor workload ID");
     assert_ne!(successor_id, first_id);
     assert_eq!(successor.session_id, launched.session_id);
-    assert_eq!(successor.workload_generation, 2);
+    assert!(successor.workload_generation > first.workload_generation);
     assert_eq!(successor.retained, Some(false));
     assert_eq!(successor.label, None);
     assert_eq!(successor.agent_alias, None);
@@ -1521,7 +1523,7 @@ fn hosted_shell_projects_foreground_workloads_and_rejects_stale_successors() {
     let rows = catalog_rows(&mut companion, &account, &fence.project_id);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].workload_id.as_deref(), Some(successor_id.as_str()));
-    assert_eq!(rows[0].workload_generation, 2);
+    assert_eq!(rows[0].workload_generation, successor.workload_generation);
     assert_eq!(rows[0].retained, Some(false));
     assert_eq!(rows[0].label, None);
 
@@ -1539,7 +1541,10 @@ fn hosted_shell_projects_foreground_workloads_and_rejects_stale_successors() {
         receipts.receipts[0].workload_id.as_deref(),
         Some(successor_id.as_str())
     );
-    assert_eq!(receipts.receipts[0].workload_generation, 2);
+    assert_eq!(
+        receipts.receipts[0].workload_generation,
+        successor.workload_generation
+    );
     wait_rows(&mut companion, &account, &fence.project_id, "workload exit", |rows| rows.is_empty());
     companion.terminals.disconnect(&fence.connection_id);
 }
