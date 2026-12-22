@@ -280,8 +280,13 @@ Warpai 会保留厂商认证信息和其他无关的 MCP Server。复选框配�
 在 Warpai 内已集成的 Bash 或 Zsh 中运行 `warpai run 程序 参数 --name task1`。
 按 Ctrl+B 再按小写 q 可分离任务，也可以在 Warpai 的「设置 > 快捷键」中修改
 「分离守护任务」。直接关闭 Warpai 后任务也会继续运行。以原发行版和用户重新进入后，
-使用 `warpai list`、`warpai resume task1` 或 `warpai stop task1` 管理原任务。
-关闭 WSL 或终止对应发行版会结束原进程。
+可在 **Warpai Processes** 中使用 Keep、Unkeep、Resume、Rename 与 Stop 管理任务，
+或使用 `warpai list`、`warpai resume task1` 和 `warpai stop task1`。
+Unkeep 需要写入方仍处于连接状态；已分离且保留的任务须先 Resume。
+已退出的任务会从实时视图移除。关闭 WSL 或终止对应发行版会结束原进程。
 
-启动时可加 `--background`。用 `warpai logs task1` 查看保留的输出，
-或用 `warpai rename task1 task2` 修改名称。
+受支持的 WSL shell 中直接输入的前台命令也会显示在 **Warpai Processes** 中。
+**Agents** 负责协作、Send to Agent 与 History；保留控制不依赖 Agent 注册。
+启动时可加 `--background`。用 `warpai list --json` 获取机器可读的当前任务列表；
+输出可隔离时可用 `warpai logs task1` 查看保留的输出，或用
+`warpai rename task1 task2` 修改显示名称。

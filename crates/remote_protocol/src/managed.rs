@@ -2,6 +2,17 @@
 use crate::proto::{InputDisposition, ManagedFence};
 use uuid::Uuid;
 pub const PROTOCOL_MAJOR: u32 = 1;
+/// Negotiated capability for canonical workload identity, retention and stop
+/// targeting. Legacy peers omit the corresponding optional fields.
+pub const WORKLOAD_RETENTION_CAPABILITY: &str = "workload_retention_v1";
+
+/// A workload identity is an opaque non-nil UUID with a positive generation.
+pub fn valid_workload(workload_id: Option<&str>, generation: u64) -> bool {
+    match workload_id {
+        Some(id) => generation > 0 && Uuid::parse_str(id).is_ok_and(|id| !id.is_nil()),
+        None => generation == 0,
+    }
+}
 
 /// Terminal bytes are bounded and pinned to an admitted process, never local paths.
 /// Legacy states omit `guarded`; new states must echo the exact ownership policy.
@@ -20,6 +31,13 @@ pub fn valid_terminal_state(state: &crate::proto::TerminalState) -> bool {
                 || (valid_id(&state.attachment_id) && state.attachment_generation > 0)
         }
     };
+    let has_workload = state.workload_id.is_some() || state.workload_generation > 0;
+    let workload_valid = valid_workload(state.workload_id.as_deref(), state.workload_generation)
+        && if has_workload || state.retained.is_some() {
+            state.workload_id.is_some() && state.guarded == Some(true)
+        } else {
+            true
+        };
     let label_valid = state.label.as_deref().is_none_or(|label| {
         !label.is_empty() && label.len() <= 128 && !label.chars().any(char::is_control)
     }) && (state.guarded == Some(true) || state.label.is_none());
@@ -37,6 +55,7 @@ pub fn valid_terminal_state(state: &crate::proto::TerminalState) -> bool {
         && valid_id(&state.session_id)
         && valid_id(&state.run_id)
         && tuple_valid
+        && workload_valid
         && label_valid
         && receipt_valid
         && !(state.processes_active == Some(false) && state.exit_code.is_none())
@@ -198,5 +217,35 @@ mod tests {
         assert!(!valid_terminal_state(&state));
         state.attachment_generation = 0;
         assert!(valid_terminal_state(&state));
+        state.guarded = Some(true);
+        state.attachment_id = Uuid::new_v4().to_string();
+        state.attachment_generation = 1;
+        state.workload_id = Some(Uuid::new_v4().to_string());
+        state.workload_generation = 1;
+        state.retained = Some(true);
+        assert!(valid_terminal_state(&state));
+        state.workload_generation = 0;
+        assert!(!valid_terminal_state(&state));
+        state.workload_generation = 1;
+        state.workload_id = Some(Uuid::nil().to_string());
+        assert!(!valid_terminal_state(&state));
+        state.workload_id = Some(Uuid::new_v4().to_string());
+        state.retained = None;
+        assert!(valid_terminal_state(&state));
+        state.retained = Some(false);
+        assert!(valid_terminal_state(&state));
+        state.guarded = None;
+        assert!(!valid_terminal_state(&state));
+    }
+
+    #[test]
+    fn workload_identity_requires_generation_and_non_nil_id() {
+        assert!(valid_workload(None, 0));
+        assert!(!valid_workload(None, 1));
+        let id = Uuid::new_v4().to_string();
+        assert!(valid_workload(Some(&id), 1));
+        assert!(!valid_workload(Some(&id), 0));
+        assert!(!valid_workload(Some("bad"), 1));
+        assert!(!valid_workload(Some(&Uuid::nil().to_string()), 1));
     }
 }

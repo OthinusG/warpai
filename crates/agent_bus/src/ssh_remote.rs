@@ -3,7 +3,9 @@ use std::{path::PathBuf, process::Stdio, time::Duration};
 
 use base64::Engine;
 use remote_protocol::{
-    managed::{valid_account_fence, valid_fence, PROTOCOL_MAJOR},
+    managed::{
+        valid_account_fence, valid_fence, valid_workload, WORKLOAD_RETENTION_CAPABILITY, PROTOCOL_MAJOR,
+    },
     proto::*,
     protocol::{read_message_with_limit, write_message_with_limit, MAX_MANAGED_MESSAGE_SIZE},
 };
@@ -999,6 +1001,14 @@ impl HostClient {
                 .any(|capability| capability == "account_catalog")
     }
 
+    pub fn supports_workload_retention(&self) -> bool {
+        self.is_account_guardian()
+            && self
+                .capabilities
+                .iter()
+                .any(|capability| capability == WORKLOAD_RETENTION_CAPABILITY)
+    }
+
     fn account_scope(&self) -> Result<AccountFence, ConnectionError> {
         if !self.alive || !self.is_account_guardian() {
             return Err(ConnectionError::FeatureUnavailable);
@@ -1037,8 +1047,8 @@ impl HostClient {
     pub(crate) async fn agent_retention(&mut self, name: &str, keep: Option<bool>) -> Result<CurrentGuardedSession, ConnectionError> {
         #[cfg(unix)]
         if self.is_account_guardian() {
-            // Query the ordinary broker without opening the caller's directory.
-            // Resolve both namespaces before permitting a retention mutation.
+            // Resolve exact broker aliases once and pass the native proof to
+            // Guardian, which independently checks foreground ownership.
             let executable = std::env::current_exe().map_err(|_| ConnectionError::CompanionUnavailable)?;
             let root = (!self.canonical_root.is_empty()).then_some(self.canonical_root.as_str());
             let mut guest = Self::open_companion(&executable, root).await?;
@@ -1059,11 +1069,68 @@ impl HostClient {
         self.retention(AgentRetention { name: name.into(), keep, ..Default::default() }).await
     }
 
-    pub(crate) async fn unkeep_run(&mut self, row: &AccountCatalogRow) -> Result<(), ConnectionError> {
+    fn canonical_selector(&self, row: &AccountCatalogRow) -> Result<(Option<String>, u64), ConnectionError> {
+        if !self.supports_workload_retention() {
+            return Ok((None, 0));
+        }
+        let id = row.workload_id.clone();
+        let generation = row.workload_generation;
+        if !valid_workload(id.as_deref(), generation) {
+            return Err(ConnectionError::IncompatibleVersion);
+        }
+        Ok((id, generation))
+    }
+
+    pub(crate) async fn set_workload_retention(
+        &mut self,
+        row: &AccountCatalogRow,
+        keep: Option<bool>,
+        writer_generation: u64,
+    ) -> Result<CurrentGuardedSession, ConnectionError> {
+        let (workload_id, workload_generation) = self.canonical_selector(row)?;
+        let Some(workload_id) = workload_id else {
+            if keep != Some(false) {
+                return Err(ConnectionError::FeatureUnavailable);
+            }
+            // Safe legacy path for explicit runs on older peers.
+            return self.legacy_unkeep_run(row).await;
+        };
+        let writer_generation = if writer_generation != 0 {
+            writer_generation
+        } else {
+            row.attachment_generation
+        };
+        let run = self.retention(AgentRetention {
+            keep,
+            explicit_run: Some(CurrentGuardedSession {
+                session_id: row.session_id.clone(),
+                run_id: row.run_id.clone(),
+                workload_id: Some(workload_id.clone()),
+                workload_generation,
+                ..Default::default()
+            }),
+            writer_generation,
+            workload_id: Some(workload_id.clone()),
+            workload_generation,
+            ..Default::default()
+        }).await?;
+        if run.session_id != row.session_id
+            || run.run_id != row.run_id
+            || run.workload_id.as_deref() != Some(workload_id.as_str())
+            || run.workload_generation != workload_generation
+            || keep.is_some_and(|keep| run.retained != Some(keep))
+        {
+            return Err(ConnectionError::StaleAttachment);
+        }
+        Ok(run)
+    }
+
+    async fn legacy_unkeep_run(&mut self, row: &AccountCatalogRow) -> Result<CurrentGuardedSession, ConnectionError> {
         let run = self.retention(AgentRetention {
             keep: Some(false),
             explicit_run: Some(CurrentGuardedSession {
                 session_id: row.session_id.clone(), run_id: row.run_id.clone(),
+                ..Default::default()
             }),
             writer_generation: row.attachment_generation,
             ..Default::default()
@@ -1071,14 +1138,27 @@ impl HostClient {
         if run.session_id != row.session_id || run.run_id != row.run_id {
             return Err(ConnectionError::StaleAttachment);
         }
-        Ok(())
+        Ok(run)
+    }
+
+    pub(crate) async fn unkeep_run(&mut self, row: &AccountCatalogRow) -> Result<(), ConnectionError> {
+        self.set_workload_retention(row, Some(false), row.attachment_generation).await.map(|_| ())
     }
 
     async fn retention(&mut self, mut request: AgentRetention) -> Result<CurrentGuardedSession, ConnectionError> {
+        let expected_workload = request.workload_id.clone();
+        let expected_generation = request.workload_generation;
         request.fence = self.fence().cloned();
         match self.request(managed_request::Operation::AgentRetention(request)).await? {
             managed_response::Result::ResolvedAgent(run)
-                if uuid::Uuid::parse_str(&run.session_id).is_ok() && uuid::Uuid::parse_str(&run.run_id).is_ok() => Ok(run),
+                if uuid::Uuid::parse_str(&run.session_id).is_ok()
+                    && uuid::Uuid::parse_str(&run.run_id).is_ok()
+                    && (expected_workload.is_none()
+                        || (run.workload_id == expected_workload
+                            && run.workload_generation == expected_generation)) =>
+            {
+                Ok(run)
+            }
             _ => Err(ConnectionError::IncompatibleVersion),
         }
     }
@@ -1088,18 +1168,69 @@ impl HostClient {
         session_id: String,
         run_id: String,
     ) -> Result<AccountCatalogRow, ConnectionError> {
-        let fence = self.account_scope()?;
+        self.account_catalog_inspect_request(AccountCatalogInspect {
+            fence: None,
+            session_id,
+            run_id,
+            workload_id: None,
+            workload_generation: 0,
+        }).await
+    }
+
+    pub(crate) async fn account_catalog_inspect_row(
+        &mut self,
+        row: &AccountCatalogRow,
+    ) -> Result<AccountCatalogRow, ConnectionError> {
+        self.account_catalog_inspect_request(self.account_task_target(row)?).await
+    }
+
+    pub(crate) async fn account_catalog_inspect_run(
+        &mut self,
+        run: &CurrentGuardedSession,
+    ) -> Result<AccountCatalogRow, ConnectionError> {
+        match (run.workload_id.as_deref(), run.workload_generation) {
+            (Some(id), generation) if generation > 0 && valid_workload(Some(id), generation) => {}
+            (None, 0) => {}
+            _ => return Err(ConnectionError::IncompatibleVersion),
+        }
+        self.account_catalog_inspect_request(AccountCatalogInspect {
+            fence: None,
+            session_id: run.session_id.clone(),
+            run_id: run.run_id.clone(),
+            workload_id: run.workload_id.clone(),
+            workload_generation: run.workload_generation,
+        }).await
+    }
+
+    async fn account_catalog_inspect_request(
+        &mut self,
+        mut target: AccountCatalogInspect,
+    ) -> Result<AccountCatalogRow, ConnectionError> {
+        let session_id = target.session_id.clone();
+        let run_id = target.run_id.clone();
+        let workload = target.workload_id.clone();
+        let generation = target.workload_generation;
+        if !uuid::Uuid::parse_str(&session_id).is_ok_and(|id| !id.is_nil())
+            || !uuid::Uuid::parse_str(&run_id).is_ok_and(|id| !id.is_nil())
+            || !valid_workload(workload.as_deref(), generation)
+        {
+            return Err(ConnectionError::InvalidInput);
+        }
+        target.fence = Some(self.account_scope()?);
         let result = self
-            .request(managed_request::Operation::AccountCatalogInspect(
-                AccountCatalogInspect {
-                    fence: Some(fence),
-                    session_id,
-                    run_id,
-                },
-            ))
+            .request(managed_request::Operation::AccountCatalogInspect(target))
             .await?;
         match result {
-            managed_response::Result::AccountCatalogRow(row) => Ok(row),
+            managed_response::Result::AccountCatalogRow(row)
+                if row.session_id == session_id
+                    && row.run_id == run_id
+                    && (workload.is_none()
+                        || (row.workload_id == workload
+                            && row.workload_generation == generation)) =>
+            {
+                Ok(row)
+            }
+            managed_response::Result::AccountCatalogRow(_) => Err(ConnectionError::StaleAttachment),
             _ => {
                 self.close();
                 Err(ConnectionError::IncompatibleVersion)
@@ -1108,10 +1239,13 @@ impl HostClient {
     }
 
     fn account_task_target(&self, row: &AccountCatalogRow) -> Result<AccountCatalogInspect, ConnectionError> {
+        let (workload_id, workload_generation) = self.canonical_selector(row)?;
         Ok(AccountCatalogInspect {
             fence: Some(self.account_scope()?),
             session_id: row.session_id.clone(),
             run_id: row.run_id.clone(),
+            workload_id,
+            workload_generation,
         })
     }
 
@@ -1125,10 +1259,17 @@ impl HostClient {
 
     pub(crate) async fn account_task_rename(&mut self, row: &AccountCatalogRow, label: String) -> Result<AccountCatalogRow, ConnectionError> {
         let target = self.account_task_target(row)?;
+        let workload = target.workload_id.clone();
+        let generation = target.workload_generation;
         match self.request(managed_request::Operation::AccountTaskRename(AccountTaskRename {
             target: Some(target), label,
         })).await? {
-            managed_response::Result::AccountCatalogRow(row) => Ok(row),
+            managed_response::Result::AccountCatalogRow(row)
+                if workload.is_none()
+                    || (row.workload_id == workload && row.workload_generation == generation) =>
+            {
+                Ok(row)
+            }
             _ => Err(ConnectionError::IncompatibleVersion),
         }
     }

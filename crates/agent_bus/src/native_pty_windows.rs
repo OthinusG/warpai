@@ -371,6 +371,10 @@ impl Process {
         }
         Ok(running)
     }
+
+    pub(super) fn force_stop(&mut self) -> io::Result<bool> {
+        self.stop()
+    }
 }
 
 #[cfg(test)]

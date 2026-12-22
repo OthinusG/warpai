@@ -99,6 +99,19 @@ fn catalog_row(record: &guardian_catalog::Record) -> AccountCatalogRow {
         attachment_generation: record.attachment_generation,
         writer_attached: None,
         program: record.program.clone(),
+        workload_id: None,
+        workload_generation: 0,
+        retained: None,
+        agent_alias: None,
+        logs_available: None,
+    }
+}
+
+fn combined_revision(catalog: u64, workload: u64) -> u64 {
+    if workload == 0 {
+        catalog
+    } else {
+        catalog ^ workload.rotate_left(32)
     }
 }
 
@@ -163,6 +176,7 @@ impl Companion {
             if self.account_operator || cfg!(test) {
                 capabilities.push("guarded_remote_sessions_v1".into());
                 capabilities.push("agent_retention_v1".into());
+                capabilities.push("workload_retention_v1".into());
             }
         }
         if self.wsl_route() {
@@ -399,6 +413,9 @@ impl Companion {
                     self.catalog.is_some(),
                     |run_id, reserve| self.record_catalog_launch(&recorded, run_id, None, reserve),
                 )?;
+                if let Some(scope) = self.scope_id() {
+                    self.terminals.set_session_scope(&state.session_id, scope);
+                }
                 if recorded.guarded && self.catalog.is_some()
                     && self.record_catalog_launch(&recorded, &state.run_id, Some(&state), false).is_ok()
                 {
@@ -414,10 +431,29 @@ impl Companion {
                 } else {
                     self.check_fence(request.fence.as_ref(), false)?;
                 }
+                let canonical = request.workload_id.is_some() || request.workload_generation != 0;
+                match (request.workload_id.as_deref(), request.workload_generation) {
+                    (Some(id), generation)
+                        if generation > 0 && valid_uuid(id) => {}
+                    (None, 0) => {}
+                    _ => return Err(ManagedErrorCode::ManagedInvalidInput),
+                }
+                if canonical && (!self.account_operator || self.account_guardian.is_none()) {
+                    return Err(ManagedErrorCode::ManagedIncompatibleVersion);
+                }
+                if let Some(run) = &request.explicit_run {
+                    match (run.workload_id.as_deref(), run.workload_generation) {
+                        (Some(id), generation)
+                            if request.workload_id.as_deref() == Some(id)
+                                && request.workload_generation == generation => {}
+                        (None, 0) => {}
+                        _ => return Err(ManagedErrorCode::ManagedInvalidInput),
+                    }
+                }
                 #[cfg(unix)]
                 let project = self.project.as_ref().map(|project| project.root.as_path());
                 #[cfg(unix)]
-                if self.account_guardian.is_none() && request.keep.is_none()
+                if self.account_guardian.is_none() && !canonical && request.keep.is_none()
                     && request.guest_owner.is_none() && request.explicit_run.is_none()
                     && request.writer_generation == 0 && !request.name.is_empty() && request.name.len() <= 64
                 {
@@ -427,8 +463,39 @@ impl Companion {
                 if !self.account_operator || self.account_guardian.is_none() {
                     return Err(ManagedErrorCode::ManagedPermissionDenied);
                 }
+                if canonical {
+                    let Some(run) = request.explicit_run.as_ref() else {
+                        return Err(ManagedErrorCode::ManagedInvalidInput);
+                    };
+                    if request.guest_owner.is_some() || !request.name.is_empty()
+                        || !valid_uuid(&run.session_id) || !valid_uuid(&run.run_id)
+                    {
+                        return Err(ManagedErrorCode::ManagedInvalidInput);
+                    }
+                    let target = terminals::WorkloadTarget {
+                        session_id: run.session_id.clone(),
+                        run_id: run.run_id.clone(),
+                        workload_id: Some(
+                            request.workload_id.clone().expect("canonical workload ID"),
+                        ),
+                        workload_generation: request.workload_generation,
+                    };
+                    target.validate()?;
+                    return self
+                        .terminals
+                        .set_workload_retention(
+                            &self.fence,
+                            &target,
+                            request.keep,
+                            request.writer_generation,
+                            None,
+                        )
+                        .map(managed_response::Result::ResolvedAgent);
+                }
                 if let Some(owner) = request.guest_owner {
-                    if !request.name.is_empty() || request.explicit_run.is_some() || request.writer_generation != 0 {
+                    if !request.name.is_empty() || request.explicit_run.is_some()
+                        || request.writer_generation != 0
+                    {
                         return Err(ManagedErrorCode::ManagedInvalidInput);
                     }
                     #[cfg(unix)]
@@ -501,11 +568,7 @@ impl Companion {
                 self.dispatch_task_rename(request)
             }
             Some(managed_request::Operation::AccountTaskOutput(request)) => {
-                if !self.account_operator {
-                    return Err(ManagedErrorCode::ManagedPermissionDenied);
-                }
-                let row = self.catalog_record(&request)?;
-                self.terminals.guarded_output(&row).map(managed_response::Result::AccountTaskOutput)
+                self.dispatch_task_output(request)
             }
             Some(managed_request::Operation::AccountStop(request)) => {
                 self.dispatch_account_stop(request_id, request)
@@ -538,10 +601,80 @@ impl Companion {
         if record.state == guardian_catalog::State::Live {
             if let Some((attached, name)) = self.terminals.live_attachment(record) {
                 row.writer_attached = Some(attached);
-                if name.is_some() { row.label = name; }
+                if name.is_some() {
+                    row.agent_alias = name;
+                }
             }
         }
         row
+    }
+
+    fn merge_live_row(&self, mut live: AccountCatalogRow) -> AccountCatalogRow {
+        if let Some(catalog) = &self.catalog {
+            if let Ok(catalog) = catalog.lock() {
+                if let Ok(Some(record)) = catalog.find(&live.session_id, &live.run_id) {
+                    live.created_seq = record.created_seq;
+                    live.mru_seq = live.mru_seq.max(record.mru_seq);
+                }
+            }
+        }
+        live
+    }
+
+    fn validate_workload_selector(
+        workload_id: Option<&str>,
+        workload_generation: u64,
+    ) -> Result<(), ManagedErrorCode> {
+        match (workload_id, workload_generation) {
+            (Some(id), generation) if generation > 0 && valid_uuid(id) => Ok(()),
+            (None, 0) => Ok(()),
+            _ => Err(ManagedErrorCode::ManagedInvalidInput),
+        }
+    }
+
+    fn find_catalog_record(
+        &self,
+        session_id: &str,
+        run_id: &str,
+    ) -> Result<Option<guardian_catalog::Record>, ManagedErrorCode> {
+        let catalog = self
+            .catalog
+            .as_ref()
+            .ok_or(ManagedErrorCode::ManagedFeatureUnavailable)?
+            .lock()
+            .map_err(|_| ManagedErrorCode::ManagedUnavailable)?;
+        catalog
+            .find(session_id, run_id)
+            .map_err(|_| ManagedErrorCode::ManagedUnavailable)
+    }
+
+    fn live_projection(
+        &self,
+        session_id: &str,
+        run_id: &str,
+    ) -> Result<(Option<AccountCatalogRow>, bool), ManagedErrorCode> {
+        let scope = self.scope_id().unwrap_or("");
+        let projections = self.terminals.projections(scope, "");
+        let mut busy = false;
+        for projection in projections {
+            match projection {
+                terminals::WorkloadProjection::Live(row)
+                    if row.session_id == session_id && row.run_id == run_id =>
+                {
+                    return Ok((Some(row), false));
+                }
+                terminals::WorkloadProjection::Busy {
+                    session_id: busy_id,
+                    ..
+                } if busy_id == session_id => busy = true,
+                terminals::WorkloadProjection::Hidden {
+                    session_id: hidden_id,
+                    run_id: hidden_run,
+                } if hidden_id == session_id && hidden_run == run_id => {}
+                _ => {}
+            }
+        }
+        Ok((None, busy))
     }
 
     fn dispatch_catalog_list(
@@ -554,18 +687,73 @@ impl Companion {
             limit @ 1..=32 => usize::try_from(limit).unwrap_or(16),
             _ => return Err(ManagedErrorCode::ManagedInvalidInput),
         };
-        let mut catalog = self
-            .catalog
-            .as_ref()
-            .ok_or(ManagedErrorCode::ManagedFeatureUnavailable)?
-            .lock()
-            .map_err(|_| ManagedErrorCode::ManagedUnavailable)?;
-        let revision = catalog.revision();
         let filter = request.filter.unwrap_or_default();
         let filter_key = catalog_filter_key(&filter);
-        let mut rows = catalog.list().map_err(|_| ManagedErrorCode::ManagedUnavailable)?;
-        drop(catalog);
-        rows.retain(|row| catalog_filter_matches(&filter, row));
+        let projections = self.terminals.projections(&filter.scope_id, &filter.project_id);
+        let mut live_rows = std::collections::BTreeMap::new();
+        let mut hidden = std::collections::BTreeSet::new();
+        let mut busy = std::collections::BTreeMap::new();
+        for projection in projections {
+            match projection {
+                terminals::WorkloadProjection::Live(row) => {
+                    live_rows.insert((row.session_id.clone(), row.run_id.clone()), row);
+                }
+                terminals::WorkloadProjection::Hidden { session_id, run_id } => {
+                    hidden.insert((session_id, run_id));
+                }
+                terminals::WorkloadProjection::Busy { session_id, row } => {
+                    busy.insert(session_id, row);
+                }
+            }
+        }
+        let (catalog_rows, catalog_revision) = {
+            let catalog = self
+                .catalog
+                .as_ref()
+                .ok_or(ManagedErrorCode::ManagedFeatureUnavailable)?
+                .lock()
+                .map_err(|_| ManagedErrorCode::ManagedUnavailable)?;
+            (
+                catalog.list().map_err(|_| ManagedErrorCode::ManagedUnavailable)?,
+                catalog.revision(),
+            )
+        };
+        let revision = combined_revision(catalog_revision, self.terminals.workload_revision());
+        let mut rows = Vec::new();
+        for record in catalog_rows {
+            if !catalog_filter_matches(&filter, &record) {
+                continue;
+            }
+            let key = (record.session_id.clone(), record.run_id.clone());
+            if hidden.contains(&key) {
+                continue;
+            }
+            if let Some(live) = live_rows.remove(&key) {
+                let live = self.merge_live_row(live);
+                rows.push(live);
+                continue;
+            }
+            if record.state != guardian_catalog::State::Live {
+                // Internal reservations, receipts and ended rows are not live
+                // workload projections and stay private.
+                continue;
+            }
+            if let Some(Some(row)) = busy.get(&record.session_id) {
+                rows.push(self.merge_live_row(row.clone()));
+            }
+            // A live receipt whose guardian session exposes no verified snapshot
+            // is private and must not remain selectable.
+        }
+        for live in live_rows.into_values() {
+            rows.push(self.merge_live_row(live));
+        }
+        rows.sort_by(|left, right| {
+            right
+                .mru_seq
+                .cmp(&left.mru_seq)
+                .then_with(|| right.created_seq.cmp(&left.created_seq))
+                .then_with(|| left.session_id.cmp(&right.session_id))
+        });
         let total = rows.len();
         let after = if request.cursor.is_empty() {
             0
@@ -590,7 +778,7 @@ impl Companion {
                 .map(|index| index + 1)
                 .ok_or(ManagedErrorCode::ManagedConflict)?
         };
-        let page = rows.iter().skip(after).take(limit).collect::<Vec<_>>();
+        let page = rows.into_iter().skip(after).take(limit).collect::<Vec<_>>();
         let next = (after + page.len() < total).then(|| {
             format!(
                 "{}:{}:{}:{}",
@@ -602,7 +790,7 @@ impl Companion {
         });
         Ok(managed_response::Result::AccountCatalogPage(
             AccountCatalogPage {
-                rows: page.into_iter().map(|record| self.catalog_row_with_writer(record)).collect(),
+                rows: page,
                 total: u32::try_from(total).unwrap_or(u32::MAX),
                 revision,
                 next,
@@ -614,8 +802,53 @@ impl Companion {
         &mut self,
         request: AccountCatalogInspect,
     ) -> Result<managed_response::Result, ManagedErrorCode> {
-        let record = self.catalog_record(&request)?;
-        Ok(managed_response::Result::AccountCatalogRow(self.catalog_row_with_writer(&record)))
+        self.check_account_fence(request.fence.as_ref())?;
+        if !valid_uuid(&request.session_id) || !valid_uuid(&request.run_id) {
+            return Err(ManagedErrorCode::ManagedInvalidInput);
+        }
+        Self::validate_workload_selector(
+            request.workload_id.as_deref(),
+            request.workload_generation,
+        )?;
+        let selected = request.workload_id.is_some();
+        let (live, busy) = self.live_projection(&request.session_id, &request.run_id)?;
+        if let Some(row) = live {
+            if selected {
+                if row.workload_id.as_deref() != request.workload_id.as_deref()
+                    || row.workload_generation != request.workload_generation
+                {
+                    return Err(ManagedErrorCode::ManagedStaleAttachment);
+                }
+            }
+            return Ok(managed_response::Result::AccountCatalogRow(
+                self.merge_live_row(row),
+            ));
+        }
+        if selected {
+            return Err(if busy {
+                ManagedErrorCode::ManagedConflict
+            } else {
+                ManagedErrorCode::ManagedStaleAttachment
+            });
+        }
+        let record = self
+            .find_catalog_record(&request.session_id, &request.run_id)?
+            .ok_or(ManagedErrorCode::ManagedNotFound)?;
+        let mut row = self.catalog_row_with_writer(&record);
+        // Verified labels, program names and workload identity exist only while
+        // the live projection proves the same generation exists.
+        row.label = None;
+        row.program = None;
+        row.agent_alias = None;
+        row.workload_id = None;
+        row.workload_generation = 0;
+        row.writer_attached = None;
+        row.retained = None;
+        row.logs_available = None;
+        if record.state == guardian_catalog::State::Live {
+            row.state = "unknown".into();
+        }
+        Ok(managed_response::Result::AccountCatalogRow(row))
     }
 
     fn catalog_record(&self, request: &AccountCatalogInspect) -> Result<guardian_catalog::Record, ManagedErrorCode> {
@@ -623,39 +856,106 @@ impl Companion {
         if !valid_uuid(&request.session_id) || !valid_uuid(&request.run_id) {
             return Err(ManagedErrorCode::ManagedInvalidInput);
         }
-        let mut catalog = self
-            .catalog
-            .as_ref()
-            .ok_or(ManagedErrorCode::ManagedFeatureUnavailable)?
-            .lock()
-            .map_err(|_| ManagedErrorCode::ManagedUnavailable)?;
-        catalog
-            .find(&request.session_id, &request.run_id)
-            .map_err(|_| ManagedErrorCode::ManagedUnavailable)?
+        Self::validate_workload_selector(
+            request.workload_id.as_deref(),
+            request.workload_generation,
+        )?;
+        self.find_catalog_record(&request.session_id, &request.run_id)?
             .ok_or(ManagedErrorCode::ManagedNotFound)
     }
 
-    fn dispatch_task_rename(&self, request: AccountTaskRename) -> Result<managed_response::Result, ManagedErrorCode> {
+    fn dispatch_task_rename(&mut self, request: AccountTaskRename) -> Result<managed_response::Result, ManagedErrorCode> {
         if !self.account_operator {
             return Err(ManagedErrorCode::ManagedPermissionDenied);
         }
         let target = request.target.ok_or(ManagedErrorCode::ManagedInvalidInput)?;
-        let mut row = self.catalog_record(&target)?;
-        if request.label.trim().is_empty() || request.label.len() > 128
+        self.check_account_fence(target.fence.as_ref())?;
+        if !valid_uuid(&target.session_id) || !valid_uuid(&target.run_id) {
+            return Err(ManagedErrorCode::ManagedInvalidInput);
+        }
+        Self::validate_workload_selector(
+            target.workload_id.as_deref(),
+            target.workload_generation,
+        )?;
+        if request.label.trim().is_empty()
+            || request.label.len() > 128
             || request.label.chars().any(char::is_control)
-            || row.state == guardian_catalog::State::Unknown
         {
             return Err(ManagedErrorCode::ManagedInvalidInput);
         }
-        let mut catalog = self.catalog.as_ref().ok_or(ManagedErrorCode::ManagedFeatureUnavailable)?
-            .lock().map_err(|_| ManagedErrorCode::ManagedUnavailable)?;
-        catalog.rename(&row.session_id, &row.run_id, &request.label)
-            .map_err(|_| ManagedErrorCode::ManagedUnavailable)?;
-        row = catalog.find(&row.session_id, &row.run_id)
-            .map_err(|_| ManagedErrorCode::ManagedUnavailable)?
-            .ok_or(ManagedErrorCode::ManagedNotFound)?;
-        drop(catalog);
-        Ok(managed_response::Result::AccountCatalogRow(self.catalog_row_with_writer(&row)))
+        let workload_target = terminals::WorkloadTarget {
+            session_id: target.session_id,
+            run_id: target.run_id,
+            workload_id: target.workload_id,
+            workload_generation: target.workload_generation,
+        };
+        workload_target.validate()?;
+        let row = self
+            .terminals
+            .rename_workload(&self.fence, &workload_target, &request.label)?;
+        if let Some(catalog) = &self.catalog {
+            if let Ok(mut catalog) = catalog.lock() {
+                let _ = catalog.rename(&row.session_id, &row.run_id, &request.label);
+            }
+        }
+        Ok(managed_response::Result::AccountCatalogRow(
+            self.merge_live_row(row),
+        ))
+    }
+
+    fn dispatch_task_output(
+        &mut self,
+        request: AccountCatalogInspect,
+    ) -> Result<managed_response::Result, ManagedErrorCode> {
+        if !self.account_operator {
+            return Err(ManagedErrorCode::ManagedPermissionDenied);
+        }
+        self.check_account_fence(request.fence.as_ref())?;
+        if !valid_uuid(&request.session_id) || !valid_uuid(&request.run_id) {
+            return Err(ManagedErrorCode::ManagedInvalidInput);
+        }
+        Self::validate_workload_selector(
+            request.workload_id.as_deref(),
+            request.workload_generation,
+        )?;
+        if request.workload_id.is_some() {
+            let (live, busy) = self.live_projection(&request.session_id, &request.run_id)?;
+            if busy {
+                return Err(ManagedErrorCode::ManagedConflict);
+            }
+            let row = live.ok_or(ManagedErrorCode::ManagedNotFound)?;
+            if row.workload_id.as_deref() != request.workload_id.as_deref()
+                || row.workload_generation != request.workload_generation
+            {
+                return Err(ManagedErrorCode::ManagedStaleAttachment);
+            }
+            let record = self
+                .find_catalog_record(&request.session_id, &request.run_id)?
+                .unwrap_or_else(|| guardian_catalog::Record {
+                    session_id: request.session_id.clone(),
+                    run_id: request.run_id.clone(),
+                    boot_id: self.fence.service_boot_id.clone(),
+                    service_id: self.fence.service_id.clone(),
+                    scope_id: self.scope_id().unwrap_or("").into(),
+                    project_id: row.project_id.clone(),
+                    policy: "guarded".into(),
+                    kind: row.kind.clone(),
+                    label: row.label.clone(),
+                    program: row.program.clone(),
+                    created_seq: row.created_seq,
+                    mru_seq: row.mru_seq,
+                    state: guardian_catalog::State::Live,
+                    observed_ms: row.observed_ms,
+                    exit_status: None,
+                    attachment_generation: row.attachment_generation,
+                });
+            return self
+                .terminals
+                .guarded_output(&record)
+                .map(managed_response::Result::AccountTaskOutput);
+        }
+        let row = self.catalog_record(&request)?;
+        self.terminals.guarded_output(&row).map(managed_response::Result::AccountTaskOutput)
     }
 
     fn dispatch_account_stop(
@@ -676,11 +976,26 @@ impl Companion {
                 if !valid_uuid(&target.session_id) || !valid_uuid(&target.run_id) {
                     return Err(ManagedErrorCode::ManagedInvalidInput);
                 }
-                Some((target.session_id.as_str(), target.run_id.as_str()))
+                Self::validate_workload_selector(
+                    target.workload_id.as_deref(),
+                    target.workload_generation,
+                )?;
+                if target.workload_id.is_none() && target.writer_generation != 0 {
+                    return Err(ManagedErrorCode::ManagedInvalidInput);
+                }
+                let key = terminals::StopTargetKey {
+                    session_id: target.session_id.clone(),
+                    run_id: target.run_id.clone(),
+                    workload_id: target.workload_id.clone(),
+                    workload_generation: target.workload_generation,
+                    writer_generation: target.writer_generation,
+                };
+                key.validate()?;
+                Some(key)
             }
             None => None,
         };
-        let runs = self.terminals.stop_guarded(request_id, project, target)?;
+        let runs = self.terminals.stop_target(request_id, project, target)?;
         let mut partial = false;
         let receipts = runs
             .into_iter()
@@ -699,6 +1014,8 @@ impl Companion {
                     run_id: run.run_id,
                     outcome: outcome as i32,
                     exit_status: run.exit_code,
+                    workload_id: run.workload_id,
+                    workload_generation: run.workload_generation,
                 }
             })
             .collect();
@@ -969,6 +1286,11 @@ where
     companion.catalog = catalog;
     companion.account_guardian = account_guardian;
     companion.account_operator = account_operator;
+    if let Some(pid) = companion.peer_pid {
+        companion
+            .terminals
+            .register_peer(&companion.fence.connection_id, pid);
+    }
     let result = loop {
         let request =
             match read_message_with_limit::<ClientMessage>(&mut reader, MAX_MANAGED_MESSAGE_SIZE)
@@ -1000,6 +1322,7 @@ where
 impl Drop for Companion {
     fn drop(&mut self) {
         self.terminals.disconnect(&self.fence.connection_id);
+        self.terminals.unregister_peer(&self.fence.connection_id);
     }
 }
 

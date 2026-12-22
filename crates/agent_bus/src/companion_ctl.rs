@@ -4,7 +4,11 @@ use crate::{
     ssh_remote::{ConnectionError, HostClient},
 };
 use remote_protocol::proto::*;
-use std::{path::{Path, PathBuf}, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU8, Ordering},
+    time::Duration,
+};
 
 const EXIT_OK: i32 = 0;
 const EXIT_DOMAIN: i32 = 1;
@@ -20,30 +24,37 @@ warpai run <program> [args...] [--name <name>] [--background]
 
 warpai shell
     Open a native Unix shell in this project. It stops on disconnect until keep succeeds.
-    Use Keep in Agents or run keep in another pane on the same account.
-warpai keep <agent-name> [--project <path>]
-    Keep this account's foreground Agent alive when the pane closes.
-warpai unkeep <agent-name|task-name|--id ID> [--project <path>]
-    Restore stop-on-disconnect while the Agent has a writer.
-warpai list [--json] [--project <path>] [--id <session>]
-    List live guardian sessions for this account.
+    Use Warpai Processes or keep on the same account to retain a running command.
+warpai keep <id|name|agent-alias> | keep --id <id> [--project <path>]
+    Retain a running managed workload when the pane closes. Agent aliases are
+    resolved exactly once through the account broker.
+warpai unkeep <id|name|agent-alias> | unkeep --id <id> [--project <path>]
+    Restore stop-on-disconnect for an attached managed workload. A detached
+    retained workload must be resumed before unkeep; stop remains available.
+warpai list [--json] [--project <path>] [--id <workload-id>]
+    List live managed workloads for this account. JSON id values are workload
+    IDs; names are display labels or executable names.
 
-warpai resume [<name>] [--id <session>] [--project <path>] [--takeover]
-    Attach the selected session or the most recently used detached session.
-    Use Warpai's Detach guarded task shortcut, or EOF, to leave the task running.
+warpai resume [<id|name|agent-alias>] [--id <workload-id>] [--project <path>] [--takeover]
+    Attach the selected workload or the most recently used detached retained workload.
+    Resume reattaches the same workload without relaunching it. Use Warpai's
+    Detach guarded task shortcut, or EOF, to leave the task running.
 
-warpai stop [<name>] [--id <session>] [--project <path>]
-    Stop every guarded run in this account, or one exact resolved run.
+warpai stop [<id|name|agent-alias>] [--id <workload-id>] [--project <path>]
+    Stop one exact resolved workload, or stop every guarded run in this account
+    when no selector is given. Bare stop covers the whole account; desktop row
+    actions always send an explicit target.
 
-warpai logs <name|--id session> [--project <path>]
-    Print the task's retained output as plain text.
+warpai logs <id|name|--id workload-id> [--project <path>]
+    Print the task's retained output as plain text when the workload can be isolated.
 
-warpai rename <name|--id session> [--project <path>] <new-name>
-    Change the display name, keeping the original task ID.
+warpai rename <id|name|--id workload-id> [--project <path>] <new-name>
+    Change the display label, keeping the original workload ID and policy.
 
 Exit codes: 0 success, 1 domain failure or unconfirmed stop, 2 invalid syntax
-or an ambiguous named target. Bare stop covers the account. Use --project to
-target a specific project root.";
+or an ambiguous target. Use --project to narrow lookup without changing the
+login PTY's original scope. IDs may be positional when unambiguous; use a full
+workload ID for collisions or non-unique prefixes.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Selection {
@@ -58,8 +69,7 @@ pub enum Command {
     Version,
     #[cfg(unix)]
     Shell,
-    Retention { name: String, keep: bool, project: Option<String> },
-    UnkeepRun(Selection, Option<String>),
+    Retention { selection: Selection, keep: bool, project: Option<String> },
     Foreground { program: String, arguments: Vec<String> },
     Launch {
         name: Option<String>,
@@ -111,13 +121,13 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
             let flags = parse_flags(rest, true, false)?;
             if flags.help { return Ok(Command::Help); }
             let keep = command == "keep";
-            match (flags.name, flags.id) {
-                (Some(name), None) if agent_identity(&name) =>
-                    Ok(Command::Retention { name, keep, project: flags.project }),
-                (Some(name), None) if !keep => Ok(Command::UnkeepRun(Selection::Name(name), flags.project)),
-                (None, Some(id)) if !keep => Ok(Command::UnkeepRun(Selection::Id(id), flags.project)),
-                _ => Err("Use an exact Agent name, or unkeep --id <ID>.".into()),
-            }
+            let selection = match (flags.name, flags.id) {
+                (Some(name), None) => Selection::Name(name),
+                (None, Some(id)) => Selection::Id(id),
+                (None, None) => return Err("Use a workload ID, name or exact Agent alias.".into()),
+                (Some(_), Some(_)) => return Err("Use a name or --id, not both".into()),
+            };
+            Ok(Command::Retention { selection, keep, project: flags.project })
         }
         "__foreground" => match rest {
             [program, args @ ..] if crate::screen_detection::has_manifest(program)
@@ -404,11 +414,72 @@ fn route() -> Route {
     }
 }
 
+const CONTROL_MARKER_PREFIX: &str = "warpai-control-result:";
+const CODE_NONE: u8 = 0;
+const CODE_UNAVAILABLE: u8 = 1;
+const CODE_MISSING_GUARDIAN: u8 = 2;
+const CODE_NO_OWNER: u8 = 3;
+const CODE_NAME_COLLISION: u8 = 4;
+const CODE_STALE: u8 = 5;
+const CODE_UNSUPPORTED: u8 = 6;
+const CODE_LOST_REPLY: u8 = 7;
+const CODE_INVALID: u8 = 8;
+const CODE_PERMISSION: u8 = 9;
+const CODE_CAPACITY: u8 = 10;
+const CODE_CONFLICT: u8 = 11;
+static CONTROL_CODE: AtomicU8 = AtomicU8::new(CODE_NONE);
+
+fn set_control_code(code: u8) {
+    let _ = CONTROL_CODE.compare_exchange(CODE_NONE, code, Ordering::AcqRel, Ordering::Acquire);
+}
+fn control_code_name(code: u8) -> &'static str {
+    match code {
+        CODE_MISSING_GUARDIAN => "missing_guardian",
+        CODE_NO_OWNER => "no_managed_owner",
+        CODE_NAME_COLLISION => "name_collision",
+        CODE_STALE => "stale_target",
+        CODE_UNSUPPORTED => "unsupported_peer",
+        CODE_LOST_REPLY => "lost_reply",
+        CODE_INVALID => "invalid_target",
+        CODE_PERMISSION => "permission_denied",
+        CODE_CAPACITY => "capacity_exceeded",
+        CODE_CONFLICT => "conflict",
+        _ => "unavailable",
+    }
+}
+fn classify_error(error: ConnectionError) -> u8 {
+    match error {
+        ConnectionError::ConnectionLost | ConnectionError::DeliveryUnknown => CODE_LOST_REPLY,
+        ConnectionError::CompanionUnavailable
+        | ConnectionError::SshUnavailable
+        | ConnectionError::SshAuthenticationUnavailable => CODE_MISSING_GUARDIAN,
+        ConnectionError::IncompatibleVersion | ConnectionError::FeatureUnavailable => CODE_UNSUPPORTED,
+        ConnectionError::NotFound => CODE_NO_OWNER,
+        ConnectionError::Conflict => CODE_CONFLICT,
+        ConnectionError::StaleAttachment => CODE_STALE,
+        ConnectionError::InvalidInput | ConnectionError::InvalidProfile => CODE_INVALID,
+        ConnectionError::PermissionDenied => CODE_PERMISSION,
+        ConnectionError::CapacityExceeded => CODE_CAPACITY,
+    }
+}
+fn fail_code(code: u8, message: impl AsRef<str>) -> i32 {
+    eprintln!("{}", message.as_ref());
+    CONTROL_CODE.store(code, Ordering::Release);
+    EXIT_DOMAIN
+}
+fn log_error<T>(result: Result<T, ConnectionError>) -> Result<T, ConnectionError> {
+    if let Err(error) = &result {
+        set_control_code(classify_error(*error));
+    }
+    result
+}
+
 /// Entry point; returns the process exit code.
 pub async fn run(arguments: &[String]) -> i32 {
     use base64::Engine;
+    CONTROL_CODE.store(CODE_NONE, Ordering::Release);
     let decoded;
-    let arguments = if let [flag, payload] = arguments {
+    let raw_arguments = if let [flag, payload] = arguments {
         if flag == "--encoded-argv" {
             let parsed = (payload.len() <= 16384)
                 .then(|| base64::engine::general_purpose::STANDARD.decode(payload).ok())
@@ -425,6 +496,24 @@ pub async fn run(arguments: &[String]) -> i32 {
     } else {
         arguments
     };
+    let (control_result, arguments) = match raw_arguments {
+        [flag, rest @ ..] if flag == "--control-result" => (true, rest),
+        _ => (false, raw_arguments),
+    };
+    let code = run_command(arguments).await;
+    if control_result && code != 0 {
+        let stored = CONTROL_CODE.load(Ordering::Acquire);
+        let code_name = if stored == CODE_NONE {
+            if code == EXIT_SYNTAX { "invalid_target" } else { "unavailable" }
+        } else {
+            control_code_name(stored)
+        };
+        eprintln!("{CONTROL_MARKER_PREFIX}{code_name}");
+    }
+    code
+}
+
+async fn run_command(arguments: &[String]) -> i32 {
     #[cfg(unix)]
     if matches!(arguments, [flag] if flag == "__supports-ssh-shell") { return EXIT_OK; }
     #[cfg(unix)]
@@ -436,6 +525,7 @@ pub async fn run(arguments: &[String]) -> i32 {
                 || !matches!(Path::new(&shell).file_name().and_then(|s| s.to_str()), Some("bash" | "zsh"))
                 || !script.starts_with("export TERM_PROGRAM=") || script.len() > 8192
             {
+                set_control_code(CODE_INVALID);
                 return EXIT_SYNTAX;
             }
             return launch(None, &shell, vec!["-c".into(), script.clone()], false,
@@ -448,6 +538,7 @@ pub async fn run(arguments: &[String]) -> i32 {
         Ok(command) => command,
         Err(message) => {
             eprintln!("{message}");
+            set_control_code(CODE_INVALID);
             return EXIT_SYNTAX;
         }
     };
@@ -477,50 +568,8 @@ pub async fn run(arguments: &[String]) -> i32 {
             launch(name, &program, arguments, background, TerminalSessionKind::Command).await
         }
         Command::Foreground { program, arguments } => launch(None, &program, arguments, false, TerminalSessionKind::ForegroundAgent).await,
-        Command::UnkeepRun(selection, project) => {
-            let Ok((mut client, filter)) = connect(&project, false).await else { return EXIT_DOMAIN; };
-            let catalog = match rows(&mut client, route_name(route()), &filter).await {
-                Ok(rows) => rows,
-                Err(code) => return code,
-            };
-            let row = match select(&catalog, &selection) {
-                Ok(row) => row,
-                Err(code) => return code,
-            };
-            if row.writer_attached != Some(true) {
-                eprintln!("Resume the task before using unkeep.");
-                return EXIT_DOMAIN;
-            }
-            if (project.is_none() && client.open_guarded_project(row).await.is_err()) || client.unkeep_run(row).await.is_err() {
-                eprintln!("Unkeep not confirmed. Check the attached run and Companion version.");
-                return EXIT_DOMAIN;
-            }
-            println!("Task {} will stop on detach or disconnect.", row.session_id);
-            EXIT_OK
-        }
-        Command::Retention { name, keep, project } => {
-            let Ok((mut client, _)) = connect(&project, false).await else {
-                #[cfg(unix)]
-                eprintln!("Keep the original pane open. For a new session, start warpai shell before launching the Agent.");
-                return EXIT_DOMAIN;
-            };
-            match client.agent_retention(&name, Some(keep)).await {
-                Ok(_) if keep => { println!("{name} is kept alive. You may close the original pane."); EXIT_OK }
-                Ok(_) => { println!("{name} will stop on disconnect."); EXIT_OK }
-                Err(error) => {
-                    let reason = match error {
-                        #[cfg(unix)]
-                        ConnectionError::NotFound => "No matching managed foreground Agent for this selection. Start a new session with warpai shell or warpai run.",
-                        #[cfg(not(unix))]
-                        ConnectionError::NotFound => "No matching managed foreground Agent for this selection. Start a new session with warpai run.",
-                        ConnectionError::Conflict => "The Agent or its writer is no longer uniquely active.",
-                        ConnectionError::FeatureUnavailable | ConnectionError::IncompatibleVersion => "Update Companion and open a new Warpai pane.",
-                        _ => "The Guardian could not confirm the change.",
-                    };
-                    eprintln!("{reason} Keep the original pane open.");
-                    EXIT_DOMAIN
-                }
-            }
+        Command::Retention { selection, keep, project } => {
+            retention(project, selection, keep).await
         }
         Command::List { json, project, id } => list(project, id, json).await,
         Command::Resume {
@@ -586,25 +635,21 @@ fn resolve_executable(program: &str, root: &Path) -> Option<PathBuf> {
 async fn launch(name: Option<String>, program: &str, arguments: Vec<String>, background: bool, kind: TerminalSessionKind) -> i32 {
     let foreground = crate::companion::is_foreground(Some(kind as i32));
     let Ok(root) = std::env::current_dir() else {
-        eprintln!("Remote working directory is unavailable.");
-        return EXIT_DOMAIN;
+        return fail_code(CODE_UNAVAILABLE, "Remote working directory is unavailable.");
     };
     let Some(project) = root.to_str().filter(|path| validate_path(path).is_ok()) else {
-        eprintln!("Remote working directory is invalid.");
-        return EXIT_DOMAIN;
+        return fail_code(CODE_INVALID, "Remote working directory is invalid.");
     };
     let Some(executable) = resolve_executable(program, &root)
         .and_then(|file| file.to_str().map(str::to_owned)) else {
-        eprintln!("Native executable was not found for this remote account.");
-        return EXIT_DOMAIN;
+        return fail_code(CODE_NO_OWNER, "Native executable was not found for this remote account.");
     };
     // Hold the startup connection until the writer has been admitted.
     let Ok(startup) = guardian::connect(route()).await else {
-        eprintln!("Could not start the native account guardian.");
-        return EXIT_DOMAIN;
+        return fail_code(CODE_MISSING_GUARDIAN, "Could not start the native account guardian.");
     };
     let scope = if foreground { crate::project_root(&root).ok() } else { Some(project.into()) };
-    if scope.is_none() { return EXIT_DOMAIN; }
+    if scope.is_none() { return fail_code(CODE_INVALID, "Remote working directory is invalid."); }
     let Ok((mut client, _)) = connect(&scope, true).await else {
         return EXIT_DOMAIN;
     };
@@ -639,6 +684,7 @@ async fn launch(name: Option<String>, program: &str, arguments: Vec<String>, bac
         }
         Ok(mut state) => attach_loop(&mut client, &mut state, false, bootstrap).await,
         Err(error) => {
+            set_control_code(classify_error(error));
             eprintln!("Guarded task could not start ({error}).");
             EXIT_DOMAIN
         }
@@ -658,7 +704,7 @@ fn short_id(value: &str) -> &str {
 
 fn row_line(row: &AccountCatalogRow, id: &str) -> String {
     let state = if row.state.is_empty() { "unknown" } else { row.state.as_str() };
-    let label = row.label.as_deref().map(encode_text).unwrap_or_else(|| "-".into());
+    let label = display_name(row).map(encode_text).unwrap_or_else(|| "-".into());
     let exit = row.exit_status.map(|code| format!(" (exit {code})")).unwrap_or_default();
     let writer = match row.writer_attached {
         Some(true) => "attached",
@@ -710,31 +756,37 @@ async fn connect(
     let (stream, guardian, boot) = match guardian::probe(active, attach).await {
         Ok(connected) => connected,
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-            eprintln!("Guardian connection capacity is busy. Try again after another attachment closes.");
-            return Err(EXIT_DOMAIN);
+            return Err(fail_code(
+                CODE_CONFLICT,
+                "Guardian connection capacity is busy. Try again after another attachment closes.",
+            ));
         }
         Err(_) => {
-            eprintln!("Guardian is unavailable for this account.");
-            return Err(EXIT_DOMAIN);
+            return Err(fail_code(CODE_MISSING_GUARDIAN, "Guardian is unavailable for this account."));
         }
     };
-    let mut client = match HostClient::connect_guardian_stream(stream, None).await {
+    let mut client = match log_error(HostClient::connect_guardian_stream(stream, None).await) {
         Ok(client) => client,
         Err(_) => {
-            eprintln!("Guardian connection or project admission failed.");
-            return Err(EXIT_DOMAIN);
+            set_control_code(CODE_MISSING_GUARDIAN);
+            return Err(fail_code(
+                CODE_MISSING_GUARDIAN,
+                "Guardian connection or project admission failed.",
+            ));
         }
     };
     if !client.is_account_guardian() || !client.account_fence().is_some_and(|fence| {
         fence.guardian_id == guardian.to_string() && fence.boot_id == boot.to_string()
     }) {
-        eprintln!("Installed Companion does not provide guardian sessions.");
-        return Err(EXIT_DOMAIN);
+        return Err(fail_code(
+            CODE_UNSUPPORTED,
+            "Installed Companion does not provide guardian sessions.",
+        ));
     }
     if let Some(root) = project.as_deref() {
-        if client.open_project(root).await.is_err() {
-            eprintln!("Project admission failed.");
-            return Err(EXIT_DOMAIN);
+        if let Err(error) = log_error(client.open_project(root).await) {
+            let _ = error;
+            return Err(fail_code(CODE_UNSUPPORTED, "Project admission failed."));
         }
     }
     let filter = client
@@ -752,12 +804,17 @@ pub(crate) async fn rows(client: &mut HostClient, scope_id: &str, project_id: &s
     let mut cursor = String::new();
     let mut rows = Vec::new();
     loop {
-        let Ok(page) = client
+        let page = match log_error(client
             .account_catalog_list(filter.clone(), PAGE_LIMIT, cursor.clone())
-            .await
-        else {
-            eprintln!("Guardian catalog is unavailable or changed. Try again.");
-            return Err(EXIT_DOMAIN);
+            .await)
+        {
+            Ok(page) => page,
+            Err(_) => {
+                return Err(fail_code(
+                    CODE_MISSING_GUARDIAN,
+                    "Guardian catalog is unavailable or changed. Try again.",
+                ));
+            }
         };
         let advanced = !page.rows.is_empty();
         rows.extend(page.rows);
@@ -767,8 +824,7 @@ pub(crate) async fn rows(client: &mut HostClient, scope_id: &str, project_id: &s
                 cursor = next;
             }
             Some(_) => {
-                eprintln!("Guardian catalog returned an invalid page.");
-                return Err(EXIT_DOMAIN);
+                return Err(fail_code(CODE_UNSUPPORTED, "Guardian catalog returned an invalid page."));
             }
         }
     }
@@ -781,7 +837,23 @@ pub struct GuardedProcess {
     pub program: Option<String>,
     pub state: String,
     pub attached: Option<bool>,
+    #[serde(default)]
+    pub retained: Option<bool>,
     pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logs_available: Option<bool>,
+}
+
+fn workload_identity(row: &AccountCatalogRow) -> &str {
+    row.workload_id.as_deref().unwrap_or(&row.session_id)
+}
+fn display_name(row: &AccountCatalogRow) -> Option<&str> {
+    row.label.as_deref().or(row.program.as_deref())
+}
+fn row_visible(row: &AccountCatalogRow) -> bool {
+    row.state == "live" || (row.state == "unknown" && row.workload_id.is_some())
 }
 
 async fn list(project: Option<String>, id: Option<String>, json: bool) -> i32 {
@@ -793,76 +865,304 @@ async fn list(project: Option<String>, id: Option<String>, json: bool) -> i32 {
         Ok(rows) => rows,
         Err(code) => return code,
     };
-    let shown: Vec<_> = rows.iter().filter(|row| is_live(row))
-        .filter(|row| id.as_ref().is_none_or(|id| matches_id(&row.session_id, id)))
+    let shown: Vec<_> = rows.iter().filter(|row| row_visible(row))
+        .filter(|row| id.as_ref().is_none_or(|id| matches_id(workload_identity(row), id)))
         .collect();
     if json {
         let processes: Vec<_> = shown.into_iter().map(|row| GuardedProcess {
-            id: row.session_id.clone(),
-            name: row.label.clone(),
+            id: workload_identity(row).to_owned(),
+            name: display_name(row).map(encode_text),
             program: row.program.clone(),
             state: row.state.clone(),
             attached: row.writer_attached,
+            retained: row.retained,
             project_id: Some(row.project_id.clone()),
+            agent_alias: row.agent_alias.clone(),
+            logs_available: row.logs_available,
         }).collect();
         match serde_json::to_string(&processes) {
             Ok(serialized) => {
                 println!("{serialized}");
                 return EXIT_OK;
             }
-            Err(_) => return EXIT_DOMAIN,
+            Err(_) => return fail_code(CODE_UNAVAILABLE, "Could not serialize process list."),
         }
     }
     if shown.is_empty() {
-        println!("No guardian sessions.");
+        println!("No managed workloads.");
         return EXIT_OK;
     }
     println!("ID        STATE     WRITER    UPDATED (UTC)        PROJECT   TYPE     NAME");
     for row in shown {
-        let prefix = short_id(&row.session_id);
-        let collides = rows.iter().filter(|candidate| matches_id(&candidate.session_id, prefix)).take(2).count() > 1;
-        let id = if id.is_some() || collides { &row.session_id } else { prefix };
+        let full_id = workload_identity(row);
+        let prefix = short_id(full_id);
+        let collides = rows.iter().filter(|candidate| matches_id(workload_identity(candidate), prefix)).take(2).count() > 1;
+        let id = if id.is_some() || collides { full_id } else { prefix };
         println!("{}", row_line(row, id));
     }
     EXIT_OK
 }
 
-/// Unique name, full or unique short ID, or most recently used live task.
+/// Unique name, full or unique short workload ID, or most recently used live task.
 fn select<'a>(rows: &'a [AccountCatalogRow], selection: &Selection) -> Result<&'a AccountCatalogRow, i32> {
-    select_task(rows.iter().filter(|row| is_live(row)), selection)
+    select_task(rows.iter().filter(|row| is_live(row)), selection, rows)
 }
 
 fn select_task<'a>(
     rows: impl Iterator<Item = &'a AccountCatalogRow>,
     selection: &Selection,
+    all_rows: &[AccountCatalogRow],
 ) -> Result<&'a AccountCatalogRow, i32> {
     let matching: Vec<_> = match selection {
-        Selection::Id(id) => rows.filter(|row| matches_id(&row.session_id, id)).collect(),
-        Selection::Name(name) => rows.filter(|row| row.label.as_deref() == Some(name.as_str())).collect(),
+        Selection::Id(id) => rows.filter(|row| matches_id(workload_identity(row), id)).collect(),
+        Selection::Name(selector) => rows
+            .filter(|row| {
+                display_name(row) == Some(selector.as_str())
+                    || (selector.len() >= 8 && matches_id(workload_identity(row), selector))
+            })
+            .collect(),
         Selection::All => {
             return rows.max_by(|left, right| {
                 left.mru_seq.cmp(&right.mru_seq)
                     .then_with(|| left.created_seq.cmp(&right.created_seq))
-                    .then_with(|| right.session_id.cmp(&left.session_id))
+                    .then_with(|| workload_identity(right).cmp(workload_identity(left)))
             }).ok_or_else(|| {
-                eprintln!("No live session is resumable.");
-                EXIT_DOMAIN
+                fail_code(CODE_NO_OWNER, "No live workload is available.")
             });
         }
     };
     match matching.as_slice() {
         [] => {
-            eprintln!("No task matches this selector.");
-            Err(EXIT_DOMAIN)
+            let degraded = all_rows.iter().any(|row| row_visible(row) && row.state != "live" && match selection {
+                Selection::Id(id) => matches_id(workload_identity(row), id),
+                Selection::Name(selector) => {
+                    display_name(row) == Some(selector.as_str())
+                        || (selector.len() >= 8 && matches_id(workload_identity(row), selector))
+                }
+                Selection::All => false,
+            });
+            if degraded {
+                fail_code(CODE_STALE, "The process or connection changed. Refresh and try again.")
+            } else {
+                fail_code(CODE_NO_OWNER, "No managed workload matches this selector.")
+            }
         }
         [only] => Ok(only),
         _ => {
-            eprintln!("Task selector is ambiguous; use a longer --id or a full ID:");
+            eprintln!("More than one process matches. Use a full workload ID:");
             for row in matching {
-                println!("  {}", row.session_id);
+                println!("  {}", workload_identity(row));
             }
+            set_control_code(CODE_NAME_COLLISION);
             Err(EXIT_SYNTAX)
         }
+    }
+}
+
+fn checked_workload_selector(
+    workload_id: Option<&str>,
+    workload_generation: u64,
+) -> Result<(Option<String>, u64), i32> {
+    match (workload_id, workload_generation) {
+        (None, 0) => Ok((None, 0)),
+        (Some(id), generation)
+            if generation > 0
+                && uuid::Uuid::parse_str(id).is_ok_and(|id| !id.is_nil()) =>
+        {
+            Ok((Some(id.to_owned()), generation))
+        }
+        _ => Err(fail_code(
+            CODE_STALE,
+            "The process or connection changed. Refresh and try again.",
+        )),
+    }
+}
+
+fn mutation_failure(error: ConnectionError, unkeep: bool) -> i32 {
+    match error {
+        ConnectionError::NotFound => fail_code(CODE_NO_OWNER, "This process is outside a managed terminal."),
+        ConnectionError::Conflict => fail_code(
+            CODE_CONFLICT,
+            if unkeep {
+                "The process or connection changed. Resume the task before using unkeep."
+            } else {
+                "The process or connection changed."
+            },
+        ),
+        ConnectionError::StaleAttachment => {
+            fail_code(CODE_STALE, "The process or connection changed. Refresh and try again.")
+        }
+        ConnectionError::FeatureUnavailable | ConnectionError::IncompatibleVersion => {
+            fail_code(CODE_UNSUPPORTED, "Update Companion to manage this process.")
+        }
+        ConnectionError::ConnectionLost | ConnectionError::DeliveryUnknown => {
+            fail_code(CODE_LOST_REPLY, "Retention status is unknown. Keep the pane open.")
+        }
+        ConnectionError::InvalidInput | ConnectionError::InvalidProfile => {
+            fail_code(CODE_INVALID, "The process or connection changed.")
+        }
+        ConnectionError::PermissionDenied => fail_code(CODE_PERMISSION, "Permission denied."),
+        ConnectionError::CapacityExceeded => {
+            fail_code(CODE_CAPACITY, "The host has reached its managed process limit.")
+        }
+        ConnectionError::CompanionUnavailable
+        | ConnectionError::SshUnavailable
+        | ConnectionError::SshAuthenticationUnavailable => {
+            fail_code(CODE_MISSING_GUARDIAN, "Guardian is unavailable on this host.")
+        }
+    }
+}
+
+fn stop_failure(error: ConnectionError) -> i32 {
+    match error {
+        ConnectionError::NotFound | ConnectionError::StaleAttachment => {
+            fail_code(CODE_STALE, "The process or connection changed. Refresh and try again.")
+        }
+        ConnectionError::Conflict => fail_code(CODE_CONFLICT, "The process or connection changed."),
+        ConnectionError::FeatureUnavailable | ConnectionError::IncompatibleVersion => {
+            fail_code(CODE_UNSUPPORTED, "Update Companion to manage this process.")
+        }
+        ConnectionError::ConnectionLost | ConnectionError::DeliveryUnknown => {
+            fail_code(CODE_LOST_REPLY, "Stop status is unknown. Check the process list before retrying.")
+        }
+        ConnectionError::InvalidInput | ConnectionError::InvalidProfile => {
+            fail_code(CODE_INVALID, "The process or connection changed.")
+        }
+        error => fail_code(classify_error(error), "Guardian refused the stop request."),
+    }
+}
+
+fn run_matches_row(run: &CurrentGuardedSession, row: &AccountCatalogRow) -> bool {
+    if run.session_id != row.session_id || run.run_id != row.run_id {
+        return false;
+    }
+    match (run.workload_id.as_deref(), run.workload_generation) {
+        (Some(id), generation) => {
+            row.workload_id.as_deref() == Some(id) && row.workload_generation == generation
+        }
+        (None, 0) => true,
+        _ => false,
+    }
+}
+
+fn select_resolved<'a>(
+    rows: &'a [AccountCatalogRow],
+    run: &CurrentGuardedSession,
+) -> Result<&'a AccountCatalogRow, i32> {
+    let matching: Vec<_> = rows
+        .iter()
+        .filter(|row| is_live(row) && run_matches_row(run, row))
+        .collect();
+    match matching.as_slice() {
+        [only] => Ok(only),
+        [] => Err(fail_code(
+            CODE_STALE,
+            "The process or connection changed. Refresh and try again.",
+        )),
+        _ => Err(fail_code(
+            CODE_CONFLICT,
+            "More than one process matches. Use a full workload ID.",
+        )),
+    }
+}
+
+async fn retention(project: Option<String>, selection: Selection, keep: bool) -> i32 {
+    if let Selection::Name(name) = &selection {
+        if agent_identity(name) {
+            let (mut client, _) = match connect(&project, false).await {
+                Ok(value) => value,
+                Err(code) => return code,
+            };
+            return match client.agent_retention(name, Some(keep)).await {
+                Ok(run) => {
+                    let identity = run
+                        .workload_id
+                        .as_deref()
+                        .unwrap_or(run.session_id.as_str());
+                    if keep {
+                        println!(
+                            "{} ({}) is kept alive. You may close the original pane.",
+                            encode_text(identity),
+                            encode_text(name)
+                        );
+                    } else {
+                        println!(
+                            "{} ({}) will stop on detach or disconnect.",
+                            encode_text(identity),
+                            encode_text(name)
+                        );
+                    }
+                    EXIT_OK
+                }
+                Err(error) => mutation_failure(error, !keep),
+            };
+        }
+    }
+    let (mut client, filter) = match connect(&project, false).await {
+        Ok(value) => value,
+        Err(code) => return code,
+    };
+    let rows = match rows(&mut client, route_name(route()), &filter).await {
+        Ok(rows) => rows,
+        Err(code) => return code,
+    };
+    let selected = match select(&rows, &selection) {
+        Ok(row) => row.clone(),
+        Err(code) => return code,
+    };
+    let workload_capable = client.supports_workload_retention();
+    if workload_capable {
+        if selected.workload_id.is_none() || selected.workload_generation == 0 {
+            return fail_code(
+                CODE_STALE,
+                "The process or connection changed. Refresh and try again.",
+            );
+        }
+    } else if keep {
+        return fail_code(
+            CODE_UNSUPPORTED,
+            "Update Companion to manage this process.",
+        );
+    }
+    if !keep && selected.writer_attached != Some(true) {
+        return if selected.writer_attached == Some(false) {
+            fail_code(CODE_CONFLICT, "Resume the task before using unkeep.")
+        } else {
+            fail_code(
+                CODE_STALE,
+                "The process or connection changed. Refresh and try again.",
+            )
+        };
+    }
+    if project.is_none() {
+        if let Err(error) = log_error(client.open_guarded_project(&selected).await) {
+            return mutation_failure(error, !keep);
+        }
+    }
+    match client
+        .set_workload_retention(&selected, Some(keep), selected.attachment_generation)
+        .await
+    {
+        Ok(run) => {
+            let identity = run
+                .workload_id
+                .as_deref()
+                .or(selected.workload_id.as_deref())
+                .unwrap_or(run.session_id.as_str());
+            if keep {
+                println!(
+                    "{} is kept alive. You may close the original pane.",
+                    encode_text(identity)
+                );
+            } else {
+                println!(
+                    "{} will stop on detach or disconnect.",
+                    encode_text(identity)
+                );
+            }
+            EXIT_OK
+        }
+        Err(error) => mutation_failure(error, !keep),
     }
 }
 
@@ -875,25 +1175,38 @@ async fn manage_task(project: Option<String>, selection: Selection, rename_to: O
         Ok(rows) => rows,
         Err(code) => return code,
     };
-    let selection = resolved.as_ref().map(|run| Selection::Id(run.session_id.clone())).unwrap_or(selection);
-    let row = match select(&rows, &selection) {
+    let selected = if let Some(run) = &resolved {
+        select_resolved(&rows, run).cloned()
+    } else {
+        select(&rows, &selection).cloned()
+    };
+    let row = match selected {
         Ok(row) => row,
         Err(code) => return code,
     };
-    if resolved.as_ref().is_some_and(|run| run.session_id != row.session_id || run.run_id != row.run_id) { return EXIT_DOMAIN; }
     if let Some(label) = rename_to {
-        match client.account_task_rename(row, label).await {
+        match log_error(client.account_task_rename(&row, label).await) {
             Ok(row) => {
-                println!("Renamed task {} to {}", row.session_id, encode_text(row.label.as_deref().unwrap_or("-")));
+                let identity = workload_identity(&row);
+                println!(
+                    "Renamed task {} to {}",
+                    encode_text(identity),
+                    encode_text(row.label.as_deref().unwrap_or("-"))
+                );
                 EXIT_OK
             }
+            Err(ConnectionError::NotFound | ConnectionError::StaleAttachment) => {
+                fail_code(CODE_STALE, "The process or connection changed. Refresh and try again.")
+            }
+            Err(ConnectionError::FeatureUnavailable | ConnectionError::IncompatibleVersion) => {
+                fail_code(CODE_UNSUPPORTED, "Update Companion to manage this process.")
+            }
             Err(error) => {
-                eprintln!("Task could not be renamed ({error}).");
-                EXIT_DOMAIN
+                fail_code(classify_error(error), "Task could not be renamed.")
             }
         }
     } else {
-        match client.account_task_output(row).await {
+        match log_error(client.account_task_output(&row).await) {
             Ok(output) => {
                 if output.truncated {
                     eprintln!("[earlier output is no longer retained]");
@@ -901,9 +1214,17 @@ async fn manage_task(project: Option<String>, selection: Selection, rename_to: O
                 print!("{}", plain_log(&output.output));
                 EXIT_OK
             }
+            Err(ConnectionError::FeatureUnavailable | ConnectionError::IncompatibleVersion) => {
+                fail_code(CODE_UNSUPPORTED, "Logs are unavailable for this process.")
+            }
+            Err(ConnectionError::NotFound | ConnectionError::StaleAttachment) => {
+                fail_code(CODE_STALE, "Task output is no longer available. The process or connection changed.")
+            }
+            Err(ConnectionError::ConnectionLost | ConnectionError::DeliveryUnknown) => {
+                fail_code(CODE_LOST_REPLY, "Task output could not be read. Check the process list.")
+            }
             Err(error) => {
-                eprintln!("Task output is no longer available or could not be read ({error}).");
-                EXIT_DOMAIN
+                fail_code(classify_error(error), "Task output is no longer available or could not be read.")
             }
         }
     }
@@ -931,20 +1252,35 @@ async fn selected_client(
     };
     let (mut client, filter) = connect(project, attach).await?;
     let resolved = if let Some(name) = agent {
-        Some(client.agent_retention(name, None).await.map_err(|_| {
-            eprintln!("No unique kept Agent. Use --project to narrow the search or --id for an explicit run.");
-            EXIT_DOMAIN
-        })?)
+        match log_error(client.agent_retention(name, None).await) {
+            Ok(run) => Some(run),
+            Err(ConnectionError::NotFound) => {
+                return Err(fail_code(
+                    CODE_NO_OWNER,
+                    "This process is outside a managed terminal. Use --project to narrow the search or --id for an explicit workload.",
+                ));
+            }
+            Err(error) => return Err(mutation_failure(error, false)),
+        }
     } else { None };
     if let (Some(_), Some(run)) = (project.as_ref(), &resolved) {
         // The login shell may have started outside the Agent checkout. Reopen
         // its original scope by exact run ID, never by a display label.
-        let row = client.account_catalog_inspect(run.session_id.clone(), run.run_id.clone())
-            .await.map_err(|_| EXIT_DOMAIN)?;
-        if row.session_id != run.session_id || row.run_id != run.run_id { return Err(EXIT_DOMAIN); }
+        let row = match log_error(client.account_catalog_inspect_run(run).await) {
+            Ok(row) => row,
+            Err(error) => return Err(mutation_failure(error, false)),
+        };
+        if !run_matches_row(run, &row) {
+            return Err(fail_code(
+                CODE_STALE,
+                "The process or connection changed. Refresh and try again.",
+            ));
+        }
         if row.project_id != filter {
             let (mut login, _) = connect(&None, attach).await?;
-            login.open_guarded_project(&row).await.map_err(|_| EXIT_DOMAIN)?;
+            if let Err(error) = log_error(login.open_guarded_project(&row).await) {
+                return Err(mutation_failure(error, false));
+            }
             return Ok((login, row.project_id, resolved));
         }
     }
@@ -956,60 +1292,110 @@ async fn resume(project: Option<String>, selection: Selection, takeover: bool) -
         Ok(value) => value,
         Err(code) => return code,
     };
-    let selection = resolved.as_ref().map(|run| Selection::Id(run.session_id.clone())).unwrap_or(selection);
+    let workload_capable = client.supports_workload_retention();
     let mut rows = match rows(&mut client, route_name(route()), &filter).await {
         Ok(rows) => rows,
         Err(code) => return code,
     };
     // The managed SSH login shell itself is attached and usually newest.
-    // Bare resume should prefer work left behind by the previous connection.
-    if matches!(selection, Selection::All) && !takeover {
-        rows.retain(|row| row.writer_attached != Some(true));
+    // Bare resume only selects confirmed detached retained work.
+    if resolved.is_none() && matches!(selection, Selection::All) && !takeover {
+        rows.retain(|row| {
+            is_live(row)
+                && row.writer_attached == Some(false)
+                && if workload_capable {
+                    row.retained == Some(true)
+                } else {
+                    row.workload_id.is_none() && row.kind != "shell"
+                }
+        });
     }
     let current = loop {
-        let selected = match select(&rows, &selection) {
-            Ok(row) => row,
-            Err(code) => return code,
+        let selected = if let Some(run) = &resolved {
+            match select_resolved(&rows, run) {
+                Ok(row) => row.clone(),
+                Err(code) => return code,
+            }
+        } else {
+            match select(&rows, &selection) {
+                Ok(row) => row.clone(),
+                Err(code) => return code,
+            }
         };
-        if resolved.as_ref().is_some_and(|run| run.run_id != selected.run_id || run.session_id != selected.session_id) {
-            return EXIT_DOMAIN;
-        }
         if client.current_guarded_session().is_some_and(|current| {
-            current.session_id == selected.session_id && current.run_id == selected.run_id
+            current.session_id == selected.session_id
+                && current.run_id == selected.run_id
+                && selected.workload_id.as_deref().is_none_or(|id| {
+                    current.workload_id.as_deref() == Some(id)
+                        && current.workload_generation == selected.workload_generation
+                })
         }) {
             println!("Already in the current guarded session.");
             return EXIT_OK;
         }
-        let inspected = client
-            .account_catalog_inspect(selected.session_id.clone(), selected.run_id.clone())
-            .await;
+        let inspected = client.account_catalog_inspect_row(&selected).await;
         let available = match inspected {
-            Ok(row) if row.session_id != selected.session_id || row.run_id != selected.run_id
-                || row.project_id != selected.project_id => Err(ConnectionError::StaleAttachment),
+            Ok(row) if row.session_id != selected.session_id
+                || row.run_id != selected.run_id
+                || row.project_id != selected.project_id
+                || selected.workload_id.as_deref().is_some_and(|id| {
+                    row.workload_id.as_deref() != Some(id)
+                        || row.workload_generation != selected.workload_generation
+                }) => Err(ConnectionError::StaleAttachment),
             Ok(row) if is_live(&row) && project.is_none() => {
-                client.open_guarded_project(&row).await.map(|()| row)
+                log_error(client.open_guarded_project(&row).await).map(|()| row)
             }
             Ok(row) if is_live(&row) => Ok(row),
             Ok(_) => Err(ConnectionError::NotFound),
             Err(error) => Err(error),
         };
         match available {
-            Ok(row) => break row,
-            Err(ConnectionError::NotFound) if matches!(selection, Selection::All) => {
-                let removed = selected.session_id.clone();
-                rows.retain(|row| row.session_id != removed);
+            Ok(row) => {
+                if !takeover {
+                    let eligible = row.writer_attached == Some(false)
+                        && if workload_capable {
+                            row.retained == Some(true)
+                        } else {
+                            row.workload_id.is_none() && row.kind != "shell"
+                        };
+                    if !eligible {
+                        if row.writer_attached == Some(true) {
+                            eprintln!("Session is owned by another writer. Rerun with --takeover to acquire it.");
+                            return EXIT_DOMAIN;
+                        }
+                        return fail_code(
+                            CODE_STALE,
+                            "The process or connection changed. Refresh and try again.",
+                        );
+                    }
+                }
+                break row;
+            }
+            Err(ConnectionError::NotFound)
+                if matches!(selection, Selection::All) && resolved.is_none() =>
+            {
+                let removed_session = selected.session_id.clone();
+                let removed_run = selected.run_id.clone();
+                let removed_workload = selected.workload_id.clone();
+                rows.retain(|row| {
+                    !(row.session_id == removed_session
+                        && row.run_id == removed_run
+                        && row.workload_id == removed_workload)
+                });
             }
             Err(ConnectionError::NotFound) => {
-                eprintln!("Selected session is no longer live.");
-                return EXIT_DOMAIN;
+                return fail_code(CODE_NO_OWNER, "Selected session is no longer live.");
             }
-            Err(ConnectionError::InvalidInput | ConnectionError::FeatureUnavailable) if project.is_none() => {
-                eprintln!("Selected session project could not be opened. Use --project <root> for an older guardian.");
-                return EXIT_DOMAIN;
+            Err(ConnectionError::InvalidInput | ConnectionError::FeatureUnavailable)
+                if project.is_none() =>
+            {
+                return fail_code(
+                    CODE_UNSUPPORTED,
+                    "Selected session project could not be opened. Use --project <root> for an older guardian.",
+                );
             }
             Err(error) => {
-                eprintln!("Selected session could not be opened: {error}");
-                return EXIT_DOMAIN;
+                return mutation_failure(error, false);
             }
         }
     };
@@ -1025,9 +1411,11 @@ async fn resume(project: Option<String>, selection: Selection, takeover: bool) -
             0
         },
         takeover,
+        workload_id: current.workload_id.clone(),
+        workload_generation: current.workload_generation,
         ..Default::default()
     };
-    let mut state = match client.terminal_control(attach).await {
+    let mut state = match log_error(client.terminal_control(attach).await) {
         Ok(state) => state,
         Err(ConnectionError::Conflict) => {
             if takeover {
@@ -1039,11 +1427,19 @@ async fn resume(project: Option<String>, selection: Selection, takeover: bool) -
             }
             return EXIT_DOMAIN;
         }
-        Err(_) => {
-            eprintln!("Session attach failed.");
-            return EXIT_DOMAIN;
-        }
+        Err(error) => return mutation_failure(error, false),
     };
+    if let Some(id) = &current.workload_id {
+        if state.workload_id.as_deref() != Some(id.as_str())
+            || state.workload_generation != current.workload_generation
+        {
+            detach(&mut client, &state).await;
+            return fail_code(
+                CODE_STALE,
+                "The process or connection changed. Refresh and try again.",
+            );
+        }
+    }
     attach_loop(&mut client, &mut state, true, false).await
 }
 
@@ -1395,37 +1791,88 @@ async fn detach(client: &mut HostClient, state: &TerminalState) {
     }
 }
 
+fn stop_target_from_run(run: &CurrentGuardedSession) -> Result<AccountStopTarget, i32> {
+    if uuid::Uuid::parse_str(&run.session_id).is_err()
+        || uuid::Uuid::parse_str(&run.run_id).is_err()
+    {
+        return Err(fail_code(
+            CODE_STALE,
+            "The process or connection changed. Refresh and try again.",
+        ));
+    }
+    let (workload_id, workload_generation) =
+        checked_workload_selector(run.workload_id.as_deref(), run.workload_generation)?;
+    Ok(AccountStopTarget {
+        session_id: run.session_id.clone(),
+        run_id: run.run_id.clone(),
+        workload_id,
+        workload_generation,
+        writer_generation: if workload_generation > 0 {
+            run.writer_generation
+        } else {
+            0
+        },
+    })
+}
+
+fn stop_target_from_row(
+    row: &AccountCatalogRow,
+    workload_capable: bool,
+) -> Result<AccountStopTarget, i32> {
+    let (workload_id, workload_generation) =
+        checked_workload_selector(row.workload_id.as_deref(), row.workload_generation)?;
+    if workload_capable && workload_id.is_none() {
+        return Err(fail_code(
+            CODE_STALE,
+            "The process or connection changed. Refresh and try again.",
+        ));
+    }
+    Ok(AccountStopTarget {
+        session_id: row.session_id.clone(),
+        run_id: row.run_id.clone(),
+        workload_id,
+        workload_generation,
+        writer_generation: if workload_generation > 0 {
+            row.attachment_generation
+        } else {
+            0
+        },
+    })
+}
+
 async fn stop(project: Option<String>, selection: Selection) -> i32 {
     let (mut client, filter, resolved) = match selected_client(&project, &selection, false).await {
         Ok(value) => value,
         Err(code) => return code,
     };
-    let target = match selection {
-        _ if resolved.is_some() => resolved.map(|run| AccountStopTarget {
-            session_id: run.session_id, run_id: run.run_id,
-        }),
-        Selection::All => None,
-        selection => {
-            let rows = match rows(&mut client, "", &filter).await {
-                Ok(rows) => rows,
-                Err(code) => return code,
-            };
-            let selected = match select(&rows, &selection) {
-                Ok(row) => row.clone(),
-                Err(code) => return code,
-            };
-            Some(AccountStopTarget {
-                session_id: selected.session_id,
-                run_id: selected.run_id,
-            })
+    let workload_capable = client.supports_workload_retention();
+    let target = if let Some(run) = &resolved {
+        match stop_target_from_run(run) {
+            Ok(target) => Some(target),
+            Err(code) => return code,
+        }
+    } else {
+        match selection {
+            Selection::All => None,
+            selection => {
+                let rows = match rows(&mut client, "", &filter).await {
+                    Ok(rows) => rows,
+                    Err(code) => return code,
+                };
+                let selected = match select(&rows, &selection) {
+                    Ok(row) => row.clone(),
+                    Err(code) => return code,
+                };
+                match stop_target_from_row(&selected, workload_capable) {
+                    Ok(target) => Some(target),
+                    Err(code) => return code,
+                }
+            }
         }
     };
-    let receipts = match client.account_stop(target, filter).await {
+    let receipts = match log_error(client.account_stop(target, filter).await) {
         Ok(receipts) => receipts,
-        Err(_) => {
-            eprintln!("Guardian refused the stop request.");
-            return EXIT_DOMAIN;
-        }
+        Err(error) => return stop_failure(error),
     };
     for receipt in &receipts.receipts {
         let outcome = match AccountStopOutcome::try_from(receipt.outcome) {
@@ -1437,9 +1884,16 @@ async fn stop(project: Option<String>, selection: Selection) -> i32 {
             .exit_status
             .map(|code| format!(" exit={code}"))
             .unwrap_or_default();
+        let identity = receipt
+            .workload_id
+            .as_deref()
+            .unwrap_or(receipt.session_id.as_str());
         println!(
             "{} run={} {}{}",
-            receipt.session_id, receipt.run_id, outcome, exit
+            encode_text(identity),
+            encode_text(&receipt.run_id),
+            outcome,
+            exit
         );
     }
     if receipts.receipts.is_empty() {
@@ -1624,24 +2078,37 @@ mod tests {
     }
 
     #[test]
-    fn retention_requires_an_exact_generated_identity() {
+    fn retention_accepts_workload_ids_names_and_exact_agent_aliases() {
         for action in ["keep", "unkeep"] {
+            let keep = action == "keep";
             assert_eq!(parse(&args(&[action, "codex-0aa7ec1a"])).unwrap(),
-                Command::Retention { name: "codex-0aa7ec1a".into(), keep: action == "keep", project: None });
+                Command::Retention {
+                    selection: Selection::Name("codex-0aa7ec1a".into()),
+                    keep,
+                    project: None,
+                });
+            assert_eq!(parse(&args(&[action, "build"])).unwrap(),
+                Command::Retention {
+                    selection: Selection::Name("build".into()),
+                    keep,
+                    project: None,
+                });
+            assert_eq!(parse(&args(&[action, "--id", "12345678"])).unwrap(),
+                Command::Retention {
+                    selection: Selection::Id("12345678".into()),
+                    keep,
+                    project: None,
+                });
             assert!(matches!(parse(&args(&[action, "codex-0aa7ec1a", "--project", "/repo"])),
                 Ok(Command::Retention { project: Some(path), .. }) if path == "/repo"));
             assert!(parse(&args(&[action])).is_err());
             assert!(parse(&args(&[action, ""])).is_err());
+            assert!(parse(&args(&[action, "--id", "123"])).is_err());
+            assert!(parse(&args(&[action, "build", "--id", "12345678"])).is_err());
         }
         assert!(matches!(parse(&args(&["__foreground", "qodercn"])), Ok(Command::Foreground { .. })));
         assert!(matches!(parse(&args(&["keep", "qoder-cn-43422898"])), Ok(Command::Retention { keep: true, .. })));
-        assert!(parse(&args(&["keep", "codex"])).is_err());
-        assert_eq!(parse(&args(&["unkeep", "build"])).unwrap(),
-            Command::UnkeepRun(Selection::Name("build".into()), None));
-        assert_eq!(parse(&args(&["unkeep", "--id", "12345678"])).unwrap(),
-            Command::UnkeepRun(Selection::Id("12345678".into()), None));
-        assert!(parse(&args(&["unkeep", "--id", "123"])).is_err());
-        assert!(parse(&args(&["unkeep", "build", "--id", "12345678"])).is_err());
+        assert!(matches!(parse(&args(&["unkeep", "qoder-cn-43422898"])), Ok(Command::Retention { keep: false, .. })));
         assert!(matches!(parse(&args(&["__foreground", "codex"])), Ok(Command::Foreground { .. })));
         assert!(parse(&args(&["__foreground", "bash"])).is_err());
     }
@@ -1796,6 +2263,7 @@ mod tests {
             attachment_generation: 0,
             writer_attached: None,
             program: None,
+            ..Default::default()
         };
         let rows = vec![
             row("a", Some("same"), "live", 5),
@@ -1879,6 +2347,7 @@ mod tests {
             attachment_generation: 3,
             writer_attached: Some(false),
             program: None,
+            ..Default::default()
         };
         let line = row_line(&row, &row.session_id);
         assert!(line.contains("bad?label"));
@@ -1911,6 +2380,55 @@ mod tests {
     }
 
     #[test]
+    fn workload_identity_precedes_session_id_for_selection_and_display() {
+        let workload = "11111111-2222-4333-9444-555555555555";
+        let row = AccountCatalogRow {
+            session_id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee".into(),
+            run_id: "99999999-8888-4777-8666-555555555555".into(),
+            workload_id: Some(workload.into()),
+            workload_generation: 7,
+            project_id: "p".into(),
+            kind: "foreground".into(),
+            policy: "guarded".into(),
+            label: None,
+            program: Some("sleep".into()),
+            state: "live".into(),
+            writer_attached: Some(true),
+            retained: Some(false),
+            attachment_generation: 2,
+            mru_seq: 4,
+            ..Default::default()
+        };
+        assert_eq!(workload_identity(&row), workload);
+        assert_eq!(display_name(&row), Some("sleep"));
+        assert_eq!(select(&[row.clone()], &Selection::Id("11111111".into())).unwrap().workload_id.as_deref(), Some(workload));
+        assert!(select(&[row.clone()], &Selection::Id("aaaaaaaa".into())).is_err());
+        let line = row_line(&row, workload);
+        assert!(line.contains("sleep"));
+        assert!(line.starts_with("11111111"));
+        assert_eq!(checked_workload_selector(Some(workload), 7).unwrap().1, 7);
+        assert!(checked_workload_selector(Some(workload), 0).is_err());
+        assert!(checked_workload_selector(None, 1).is_err());
+        let unknown = AccountCatalogRow {
+            state: "unknown".into(),
+            retained: None,
+            writer_attached: None,
+            ..row.clone()
+        };
+        assert!(row_visible(&unknown));
+        assert!(!is_live(&unknown));
+        let ended = AccountCatalogRow { state: "ended".into(), ..row.clone() };
+        assert!(!row_visible(&ended));
+        let legacy = AccountCatalogRow {
+            workload_id: None,
+            workload_generation: 0,
+            ..row
+        };
+        assert_eq!(checked_workload_selector(None, 0).unwrap(), (None, 0));
+        assert_eq!(workload_identity(&legacy), legacy.session_id);
+    }
+
+    #[test]
     fn ended_rows_are_never_resumable() {
         let row = AccountCatalogRow {
             session_id: "id".into(),
@@ -1927,6 +2445,7 @@ mod tests {
             attachment_generation: 2,
             writer_attached: None,
             program: None,
+            ..Default::default()
         };
         assert!(!is_live(&row));
     }

@@ -71,6 +71,21 @@ impl NativePty {
     pub(crate) fn session_leader(&self) -> u32 {
         self.process.session_leader()
     }
+    /// Current foreground process group of the owned PTY.
+    #[cfg(unix)]
+    pub(crate) fn foreground_group(&self) -> io::Result<u32> {
+        self.process.foreground_group(&self.writer)
+    }
+    /// Device number of the owned PTY slave, used to verify controlling TTYs.
+    #[cfg(unix)]
+    pub(crate) fn tty_device(&self) -> u64 {
+        self.process.tty_device()
+    }
+    /// Signal one verified foreground group, rechecking the PTY foreground owner.
+    #[cfg(unix)]
+    pub(crate) fn terminate_foreground_group(&self, group: u32, signal: i32) -> io::Result<()> {
+        self.process.terminate_foreground_group(&self.writer, group, signal)
+    }
 
     #[cfg(windows)]
     pub(crate) fn owns_peer(&self, pid: u32) -> bool {
@@ -79,6 +94,10 @@ impl NativePty {
 
     pub fn stop(&mut self) -> io::Result<bool> {
         self.process.stop()
+    }
+    /// Escalate a dedicated owned PTY after the graceful stop grace period.
+    pub fn force_stop(&mut self) -> io::Result<bool> {
+        self.process.force_stop()
     }
 }
 

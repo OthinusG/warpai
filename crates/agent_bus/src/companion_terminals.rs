@@ -3,13 +3,13 @@ use super::*;
 use crate::native_pty::{NativePty, Size};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
     io::{Read, Write},
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc, Arc, Mutex, TryLockError,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const MAX_SESSIONS: usize = 32;
@@ -21,6 +21,7 @@ const MAX_INPUT_RECEIPTS: usize = 64;
 const MAX_PENDING_INPUT_BYTES: usize = 64 * 1024;
 const GUARDED_BUFFER_BUDGET: usize = 64 * 1024 * 1024;
 const ENDED_RETENTION: Duration = Duration::from_secs(5);
+const STOP_GRACE: Duration = Duration::from_secs(1);
 const WAKE_PACING: Duration = Duration::from_millis(300);
 const WAKE_RECONCILE: Duration = Duration::from_secs(5);
 
@@ -349,9 +350,52 @@ impl WriteFence {
         self.epoch.fetch_add(1, Ordering::SeqCst);
     }
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct WorkloadTarget {
+    pub session_id: String,
+    pub run_id: String,
+    pub workload_id: Option<String>,
+    pub workload_generation: u64,
+}
+
+impl WorkloadTarget {
+    pub(super) fn validate(&self) -> Result<(), Error> {
+        if !valid_id(&self.session_id) || !valid_id(&self.run_id) {
+            return Err(Error::ManagedInvalidInput);
+        }
+        match self.workload_id.as_deref() {
+            Some(id) if self.workload_generation > 0 && valid_id(id) => Ok(()),
+            None if self.workload_generation == 0 => Ok(()),
+            _ => Err(Error::ManagedInvalidInput),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct StopTargetKey {
+    pub(super) session_id: String,
+    pub(super) run_id: String,
+    pub(super) workload_id: Option<String>,
+    pub(super) workload_generation: u64,
+    pub(super) writer_generation: u64,
+}
+
+impl StopTargetKey {
+    pub(super) fn validate(&self) -> Result<(), Error> {
+        if !valid_id(&self.session_id) || !valid_id(&self.run_id) {
+            return Err(Error::ManagedInvalidInput);
+        }
+        match self.workload_id.as_deref() {
+            Some(id) if self.workload_generation > 0 && valid_id(id) => Ok(()),
+            None if self.workload_generation == 0 => Ok(()),
+            _ => Err(Error::ManagedInvalidInput),
+        }
+    }
+}
+
 struct StopBatch {
     project_id: Option<String>,
-    target: Option<(String, String)>,
+    target: Option<StopTargetKey>,
     runs: Vec<StoppedRun>,
 }
 
@@ -361,6 +405,10 @@ pub(super) struct Terminals {
     pending_launches: Mutex<BTreeSet<String>>,
     guarded_buffers: Arc<AtomicUsize>,
     stop_batches: Mutex<BTreeMap<Uuid, StopBatch>>,
+    workload_revision: AtomicU64,
+    workload_seq: AtomicU64,
+    workload_rows: Mutex<BTreeMap<String, AccountCatalogRow>>,
+    peers: Mutex<BTreeMap<String, u32>>,
 }
 
 struct GuardedBuffers {
@@ -456,9 +504,28 @@ impl Output {
         Ok(())
     }
 }
+#[derive(Clone)]
+pub(super) struct Workload {
+    pub id: String,
+    pub generation: u64,
+    native: Option<guests::NativeForeground>,
+    pub program: String,
+    pub label: Option<String>,
+    pub alias: Option<String>,
+    pub retained: bool,
+    pub degraded: bool,
+    pub logs_available: bool,
+    pub seq: u64,
+    pub observed_ms: i64,
+}
+
 struct Session {
     launch: TerminalLaunch,
     retain_on_loss: bool,
+    workload: Option<Workload>,
+    workload_counter: u64,
+    observation_degraded: bool,
+    scope_id: String,
     #[cfg(unix)]
     kept_owner: Option<GuestOwner>,
     guarded_root: Option<PathBuf>,
@@ -479,6 +546,8 @@ struct Session {
     failed: Arc<AtomicBool>,
     revoked: Arc<AtomicBool>,
     stop_requested: bool,
+    stop_started: Option<Instant>,
+    stop_escalated: bool,
     ended_at: Option<Instant>,
     boot_id: String,
     service_id: String,
@@ -508,8 +577,40 @@ pub(super) struct EndedSession {
 pub(super) struct StoppedRun {
     pub session_id: String,
     pub run_id: String,
+    pub workload_id: Option<String>,
+    pub workload_generation: u64,
     pub stop_requested: bool,
     pub exit_code: Option<i32>,
+}
+
+fn unix_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as i64)
+}
+
+fn workload_program(launch: &TerminalLaunch) -> String {
+    let basename = Path::new(&launch.executable)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("process");
+    basename.chars().take(64).collect()
+}
+
+fn same_native(left: &guests::NativeForeground, right: &guests::NativeForeground) -> bool {
+    left.session == right.session
+        && left.tty == right.tty
+        && left.group == right.group
+        && (left.started == right.started
+            || left.members.iter().any(|member| right.members.contains(member)))
+}
+
+fn launch_kind_name(kind: Option<i32>) -> &'static str {
+    match kind.and_then(|value| TerminalSessionKind::try_from(value).ok()) {
+        Some(TerminalSessionKind::Agent | TerminalSessionKind::ForegroundAgent) => "agent",
+        Some(TerminalSessionKind::Shell | TerminalSessionKind::ForegroundShell) => "shell",
+        Some(TerminalSessionKind::Command) => "command",
+        _ => "shell",
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>, Error> {
@@ -628,6 +729,10 @@ fn may_control(session: &Session, fence: &ManagedFence, request: &TerminalContro
 }
 
 impl Session {
+    fn hosted_shell(&self) -> bool {
+        self.launch.session_kind == Some(TerminalSessionKind::ForegroundShell as i32)
+    }
+
     fn matches_agent(&self, fence: &ManagedFence, name: &str) -> Result<bool, Error> {
         if self.service_id != fence.service_id || self.boot_id != fence.service_boot_id
             || (!fence.project_id.is_empty() && self.project_id != fence.project_id)
@@ -642,17 +747,230 @@ impl Session {
     }
 }
 
-/// Allow in-flight exit acknowledgement after the writer drains final output.
-fn retain_session(session: &mut Session, now: Instant) -> bool {
-    // A subsequent command in the same shell must not inherit a prior Agent's keep.
-    #[cfg(unix)]
-    if session.kept_owner.as_ref().is_some_and(|owner| !guests::owns_foreground(owner, session.pty.session_leader())) {
-        session.kept_owner = None;
+fn finalize_workload(session: &mut Session) -> bool {
+    let changed = session.workload.take().is_some();
+    if changed {
         session.retain_on_loss = false;
-        if session.connection.is_none() {
-            session.stop_requested = session.stop_process().is_ok();
+        session.label = None;
+        if session.hosted_shell() {
+            session.stop_requested = false;
+            session.stop_started = None;
+            session.stop_escalated = false;
+        }
+        #[cfg(unix)]
+        {
+            session.kept_owner = None;
         }
     }
+    changed
+}
+
+fn new_hosted_workload(
+    session: &mut Session,
+    job: guests::NativeForeground,
+    seq: u64,
+) -> Option<Workload> {
+    let generation = session
+        .workload_counter
+        .checked_add(1)
+        .filter(|generation| *generation > 0)?;
+    session.workload_counter = generation;
+    session.retain_on_loss = false;
+    session.label = None;
+    session.stop_requested = false;
+    session.stop_started = None;
+    session.stop_escalated = false;
+    #[cfg(unix)]
+    {
+        session.kept_owner = None;
+    }
+    Some(Workload {
+        id: Uuid::new_v4().to_string(),
+        generation,
+        program: job.program.clone(),
+        label: None,
+        alias: None,
+        retained: false,
+        degraded: false,
+        logs_available: false,
+        seq,
+        observed_ms: unix_ms(),
+        native: Some(job),
+    })
+}
+
+/// Observe a session's live workload. Only a confirmed exit removes its policy.
+fn refresh_session_workload(
+    session: &mut Session,
+    suppressed: &HashSet<u32>,
+    workload_seq: &AtomicU64,
+    workload_revision: &AtomicU64,
+) -> bool {
+    if session.policy != Policy::Guarded {
+        return false;
+    }
+    let mut changed = false;
+    if session.hosted_shell() {
+        let exited = session.pty.exit_code().ok().flatten().is_some()
+            && !session.pty.is_active().unwrap_or(true);
+        if exited {
+            session.observation_degraded = false;
+            if finalize_workload(session) {
+                workload_revision.fetch_add(1, Ordering::AcqRel);
+                changed = true;
+            }
+            return changed;
+        }
+        if session.stop_requested {
+            // Still observe after a stop request so confirmed exit clears the row.
+        }
+        match guests::observe_foreground(&session.pty, suppressed) {
+            guests::ForegroundObservation::Idle => {
+                session.observation_degraded = false;
+                match session.workload.as_ref() {
+                    None => {}
+                    Some(workload) => {
+                        let presence = workload
+                            .native
+                            .as_ref()
+                            .map_or(guests::NativePresence::Unknown, guests::native_presence);
+                        if presence == guests::NativePresence::Gone {
+                            finalize_workload(session);
+                            workload_revision.fetch_add(1, Ordering::AcqRel);
+                            changed = true;
+                        } else if let Some(workload) = session.workload.as_mut() {
+                            if !workload.degraded {
+                                workload.degraded = true;
+                                workload_revision.fetch_add(1, Ordering::AcqRel);
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+            guests::ForegroundObservation::Job(job) => {
+                session.observation_degraded = false;
+                let same = session
+                    .workload
+                    .as_ref()
+                    .and_then(|workload| workload.native.as_ref())
+                    .is_some_and(|old| same_native(old, &job));
+                if same {
+                    if let Some(workload) = session.workload.as_mut() {
+                        let mut updated = false;
+                        if workload.degraded {
+                            workload.degraded = false;
+                            workload.observed_ms = unix_ms();
+                            updated = true;
+                        }
+                        if workload.program != job.program && workload.label.is_none() {
+                            workload.program = job.program.clone();
+                            updated = true;
+                        }
+                        workload.native = Some(job);
+                        if updated {
+                            workload_revision.fetch_add(1, Ordering::AcqRel);
+                            changed = true;
+                        }
+                    }
+                } else {
+                    let previous_live = session
+                        .workload
+                        .as_ref()
+                        .and_then(|workload| workload.native.as_ref())
+                        .map_or(true, |old| {
+                            guests::native_presence(old) == guests::NativePresence::Gone
+                        });
+                    if previous_live {
+                        let seq = workload_seq.fetch_add(1, Ordering::AcqRel).saturating_add(1);
+                        if let Some(workload) = new_hosted_workload(session, job, seq) {
+                            session.workload = Some(workload);
+                            session.retain_on_loss = false;
+                            #[cfg(unix)]
+                            {
+                                session.kept_owner = None;
+                            }
+                            workload_revision.fetch_add(1, Ordering::AcqRel);
+                            changed = true;
+                        }
+                    } else if let Some(workload) = session.workload.as_mut() {
+                        if !workload.degraded {
+                            workload.degraded = true;
+                            workload_revision.fetch_add(1, Ordering::AcqRel);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            guests::ForegroundObservation::Unavailable => {
+                if !session.observation_degraded {
+                    session.observation_degraded = true;
+                    changed = true;
+                }
+                if let Some(workload) = session.workload.as_mut() {
+                    if !workload.degraded {
+                        workload.degraded = true;
+                        workload_revision.fetch_add(1, Ordering::AcqRel);
+                        changed = true;
+                    }
+                }
+            }
+            guests::ForegroundObservation::Unsupported => {
+                if !session.observation_degraded {
+                    session.observation_degraded = true;
+                    changed = true;
+                }
+                if let Some(workload) = session.workload.as_mut() {
+                    if !workload.degraded {
+                        workload.degraded = true;
+                        workload_revision.fetch_add(1, Ordering::AcqRel);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        return changed;
+    }
+    match session.pty.is_active() {
+        Ok(false) => {
+            if session.pty.exit_code().ok().flatten().is_some() {
+                if finalize_workload(session) {
+                    workload_revision.fetch_add(1, Ordering::AcqRel);
+                    changed = true;
+                }
+            } else if let Some(workload) = session.workload.as_mut() {
+                if !workload.degraded {
+                    workload.degraded = true;
+                    workload_revision.fetch_add(1, Ordering::AcqRel);
+                    changed = true;
+                }
+            }
+        }
+        Ok(true) => {
+            if let Some(workload) = session.workload.as_mut() {
+                if workload.degraded {
+                    workload.degraded = false;
+                    workload.observed_ms = unix_ms();
+                    workload_revision.fetch_add(1, Ordering::AcqRel);
+                    changed = true;
+                }
+            }
+        }
+        Err(_) => {
+            if let Some(workload) = session.workload.as_mut() {
+                if !workload.degraded {
+                    workload.degraded = true;
+                    workload_revision.fetch_add(1, Ordering::AcqRel);
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
+}
+
+/// Allow in-flight exit acknowledgement after the writer drains final output.
+fn retain_session(session: &mut Session, now: Instant) -> bool {
     let owned = session.pty.is_active().unwrap_or(true);
     if !owned {
         session.revoked.store(true, Ordering::Release);
@@ -729,7 +1047,400 @@ fn prune_sessions(sessions: &mut BTreeMap<String, Owner>, now: Instant, under_pr
     }
 }
 
+#[derive(Clone)]
+pub(super) enum WorkloadProjection {
+    Live(AccountCatalogRow),
+    Hidden { session_id: String, run_id: String },
+    Busy { session_id: String, row: Option<AccountCatalogRow> },
+}
+
 impl Terminals {
+    pub(super) fn register_peer(&self, connection: &str, peer_pid: u32) {
+        if peer_pid > 1 {
+            if let Ok(mut peers) = self.peers.lock() {
+                peers.insert(connection.to_owned(), peer_pid);
+            }
+        }
+    }
+
+    pub(super) fn unregister_peer(&self, connection: &str) {
+        if let Ok(mut peers) = self.peers.lock() {
+            peers.remove(connection);
+        }
+    }
+
+    fn suppressed_peers(&self) -> HashSet<u32> {
+        self.peers
+            .lock()
+            .map(|peers| peers.values().copied().collect())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn set_session_scope(&self, session_id: &str, scope: &str) {
+        let Ok(owners) = self.owners.lock() else {
+            return;
+        };
+        let Some(owner) = owners.get(session_id) else {
+            return;
+        };
+        let Ok(mut session) = owner.lock() else {
+            return;
+        };
+        if session.scope_id.is_empty() && !scope.is_empty() {
+            session.scope_id = scope.chars().take(32).collect();
+        }
+    }
+
+    pub(super) fn workload_revision(&self) -> u64 {
+        self.workload_revision.load(Ordering::Acquire)
+    }
+
+    fn workload_row(session: &Session, workload: &Workload) -> AccountCatalogRow {
+        let state = if workload.degraded { "unknown" } else { "live" };
+        AccountCatalogRow {
+            session_id: session.launch.session_id.clone(),
+            run_id: session.run_id.clone(),
+            project_id: session.project_id.clone(),
+            kind: launch_kind_name(session.launch.session_kind).into(),
+            policy: "guarded".into(),
+            label: workload.label.clone(),
+            state: state.into(),
+            created_seq: workload.seq,
+            mru_seq: workload.seq,
+            observed_ms: workload.observed_ms,
+            exit_status: None,
+            attachment_generation: session.writer.attachment.load(Ordering::SeqCst),
+            writer_attached: (!workload.degraded).then_some(session.connection.is_some()),
+            program: Some(workload.program.clone()),
+            workload_id: Some(workload.id.clone()),
+            workload_generation: workload.generation,
+            retained: (!workload.degraded).then_some(workload.retained),
+            agent_alias: workload.alias.clone(),
+            logs_available: (!workload.degraded).then_some(workload.logs_available),
+        }
+    }
+
+    fn workload_ack(session: &Session, workload: &Workload) -> CurrentGuardedSession {
+        CurrentGuardedSession {
+            session_id: session.launch.session_id.clone(),
+            run_id: session.run_id.clone(),
+            workload_id: Some(workload.id.clone()),
+            workload_generation: workload.generation,
+            retained: Some(workload.retained),
+            writer_generation: session.writer.attachment.load(Ordering::SeqCst),
+            writer_attached: Some(session.connection.is_some()),
+        }
+    }
+
+    fn scope_project_matches(filter_scope: &str, filter_project: &str, session: &Session) -> bool {
+        (filter_scope.is_empty() || filter_scope == session.scope_id)
+            && (filter_project.is_empty() || filter_project == session.project_id)
+    }
+
+    /// Refresh live work and return one projection per visible workload.
+    pub(super) fn projections(
+        &self,
+        filter_scope: &str,
+        filter_project: &str,
+    ) -> Vec<WorkloadProjection> {
+        let suppressed = self.suppressed_peers();
+        let Ok(owners) = self.owners.lock() else {
+            return Vec::new();
+        };
+        let present = owners.keys().cloned().collect::<BTreeSet<_>>();
+        let mut rows = Vec::new();
+        let mut snapshots = Vec::new();
+        for (session_id, owner) in owners.iter() {
+            let mut session = match owner.try_lock() {
+                Ok(session) => session,
+                Err(TryLockError::Poisoned(_)) => {
+                    continue;
+                }
+                Err(TryLockError::WouldBlock) => {
+                    // Keep the verified row identity visible while its snapshot is
+                    // unavailable; never fabricate a fresh live proof or target.
+                    let row = self.workload_rows.lock().ok()
+                        .and_then(|rows| rows.get(session_id).cloned())
+                        .map(|mut row| {
+                            row.state = "unknown".into();
+                            row.writer_attached = None;
+                            row.retained = None;
+                            row.logs_available = None;
+                            row
+                        });
+                    rows.push(WorkloadProjection::Busy {
+                        session_id: session_id.clone(),
+                        row,
+                    });
+                    continue;
+                }
+            };
+            if session.policy != Policy::Guarded {
+                snapshots.push((session_id.clone(), None));
+                continue;
+            }
+            refresh_session_workload(
+                &mut session,
+                &suppressed,
+                &self.workload_seq,
+                &self.workload_revision,
+            );
+            Self::advance_disconnected_workload(&mut session);
+            if let Some(workload) = session.workload.as_ref() {
+                let row = Self::workload_row(&session, workload);
+                snapshots.push((session_id.clone(), Some(row.clone())));
+                if Self::scope_project_matches(filter_scope, filter_project, &session) {
+                    rows.push(WorkloadProjection::Live(row));
+                }
+            } else {
+                snapshots.push((session_id.clone(), None));
+                if Self::scope_project_matches(filter_scope, filter_project, &session) {
+                    rows.push(WorkloadProjection::Hidden {
+                        session_id: session.launch.session_id.clone(),
+                        run_id: session.run_id.clone(),
+                    });
+                }
+            }
+        }
+        drop(owners);
+        if let Ok(mut cached) = self.workload_rows.lock() {
+            for (session_id, row) in snapshots {
+                if let Some(row) = row {
+                    cached.insert(session_id, row);
+                } else {
+                    cached.remove(&session_id);
+                }
+            }
+            cached.retain(|session_id, _| present.contains(session_id));
+        }
+        rows
+    }
+
+    fn advance_disconnected_workload(session: &mut Session) {
+        if session.hosted_shell() && session.connection.is_none() && !session.stop_requested {
+            match session.workload.as_ref() {
+                Some(workload) if !workload.degraded && !workload.retained => {
+                    if session.stop_process().unwrap_or(false) {
+                        session.stop_requested = true;
+                        session.stop_started.get_or_insert_with(Instant::now);
+                    }
+                }
+                Some(_) => {}
+                None if !session.observation_degraded => {
+                    if session.retire_host().unwrap_or(false) {
+                        session.stop_requested = true;
+                        session.stop_started.get_or_insert_with(Instant::now);
+                    }
+                }
+                None => {}
+            }
+        }
+        if !session.stop_requested || session.stop_escalated {
+            return;
+        }
+        let Some(started) = session.stop_started else { return };
+        if started.elapsed() < STOP_GRACE {
+            return;
+        }
+        #[cfg(unix)]
+        {
+            if session.hosted_shell() {
+                let Some(workload) = session.workload.as_ref().filter(|workload| !workload.degraded) else {
+                    return;
+                };
+                let Some(native) = workload.native.as_ref() else { return };
+                if guests::native_presence(native) != guests::NativePresence::Present {
+                    return;
+                }
+                if session.pty.foreground_group().ok() != Some(native.group) {
+                    return;
+                }
+                if session.pty.terminate_foreground_group(native.group, libc::SIGKILL).is_ok() {
+                    session.stop_escalated = true;
+                }
+            } else if session.pty.is_active().unwrap_or(false) && session.pty.force_stop().is_ok() {
+                session.stop_escalated = true;
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            if !session.hosted_shell()
+                && session.pty.is_active().unwrap_or(false)
+                && session.pty.force_stop().is_ok()
+            {
+                session.stop_escalated = true;
+            }
+        }
+    }
+
+    fn valid_agent_name(name: &str) -> bool {
+        !name.is_empty()
+            && name.len() <= 64
+            && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+    }
+
+    /// Apply a retention transition to an already validated live workload.
+    fn apply_retention(
+        session: &mut Session,
+        keep: Option<bool>,
+        alias: Option<&str>,
+        workload_revision: &AtomicU64,
+    ) -> Result<(), Error> {
+        let Some(workload) = session.workload.as_ref() else {
+            return Err(Error::ManagedNotFound);
+        };
+        if workload.degraded {
+            return Err(Error::ManagedConflict);
+        }
+        match keep {
+            None if !workload.retained => return Err(Error::ManagedConflict),
+            Some(false) if session.connection.is_none() => return Err(Error::ManagedConflict),
+            Some(true) if session.connection.is_none() && !workload.retained => {
+                return Err(Error::ManagedConflict);
+            }
+            _ => {}
+        }
+        if session.stop_requested && keep.is_some() {
+            return Err(Error::ManagedConflict);
+        }
+        let mut changed = false;
+        if let Some(keep) = keep {
+            if workload.retained != keep {
+                if let Some(workload) = session.workload.as_mut() {
+                    workload.retained = keep;
+                }
+                changed = true;
+            }
+            session.retain_on_loss = keep;
+            if !keep {
+                #[cfg(unix)]
+                {
+                    session.kept_owner = None;
+                }
+            }
+        }
+        if let Some(alias) = alias {
+            if session.workload.as_ref().and_then(|workload| workload.alias.as_deref()) != Some(alias) {
+                if let Some(workload) = session.workload.as_mut() {
+                    workload.alias = Some(alias.to_owned());
+                }
+                changed = true;
+            }
+        }
+        if changed {
+            workload_revision.fetch_add(1, Ordering::AcqRel);
+        }
+        Ok(())
+    }
+
+    fn workload_matches_target(
+        session: &Session,
+        workload: &Workload,
+        target: &WorkloadTarget,
+    ) -> Result<(), Error> {
+        match target.workload_id.as_deref() {
+            Some(id) if workload.id == id && workload.generation == target.workload_generation => Ok(()),
+            Some(_) => Err(Error::ManagedStaleAttachment),
+            None if !session.hosted_shell() && workload.id == session.launch.session_id => Ok(()),
+            None => Err(Error::ManagedStaleAttachment),
+        }
+    }
+
+    pub(super) fn set_workload_retention(
+        &self,
+        fence: &ManagedFence,
+        target: &WorkloadTarget,
+        keep: Option<bool>,
+        writer_generation: u64,
+        alias: Option<&str>,
+    ) -> Result<CurrentGuardedSession, Error> {
+        if let Some(alias) = alias {
+            if !Self::valid_agent_name(alias) {
+                return Err(Error::ManagedInvalidInput);
+            }
+        }
+        let suppressed = self.suppressed_peers();
+        let owner = lock(&self.owners)?
+            .get(&target.session_id)
+            .cloned()
+            .ok_or(Error::ManagedNotFound)?;
+        let mut session = lock(&owner)?;
+        if session.service_id != fence.service_id
+            || session.boot_id != fence.service_boot_id
+            || (!fence.project_id.is_empty() && session.project_id != fence.project_id)
+            || session.policy != Policy::Guarded
+        {
+            return Err(Error::ManagedNotFound);
+        }
+        if session.run_id != target.run_id {
+            return Err(Error::ManagedStaleAttachment);
+        }
+        refresh_session_workload(
+            &mut session,
+            &suppressed,
+            &self.workload_seq,
+            &self.workload_revision,
+        );
+        if writer_generation > 0
+            && session.writer.attachment.load(Ordering::SeqCst) != writer_generation
+        {
+            return Err(Error::ManagedStaleAttachment);
+        }
+        let workload = session.workload.as_ref().ok_or(Error::ManagedNotFound)?;
+        Self::workload_matches_target(&session, workload, target)?;
+        Self::apply_retention(&mut session, keep, alias, &self.workload_revision)?;
+        let workload = session.workload.as_ref().ok_or(Error::ManagedNotFound)?;
+        Ok(Self::workload_ack(&session, workload))
+    }
+
+    pub(super) fn rename_workload(
+        &self,
+        fence: &ManagedFence,
+        target: &WorkloadTarget,
+        label: &str,
+    ) -> Result<AccountCatalogRow, Error> {
+        if label.trim().is_empty() || !valid_label(Some(label)) {
+            return Err(Error::ManagedInvalidInput);
+        }
+        let suppressed = self.suppressed_peers();
+        let owner = lock(&self.owners)?
+            .get(&target.session_id)
+            .cloned()
+            .ok_or(Error::ManagedNotFound)?;
+        let mut session = lock(&owner)?;
+        if session.service_id != fence.service_id
+            || session.boot_id != fence.service_boot_id
+            || (!fence.project_id.is_empty() && session.project_id != fence.project_id)
+            || session.policy != Policy::Guarded
+        {
+            return Err(Error::ManagedNotFound);
+        }
+        if session.run_id != target.run_id {
+            return Err(Error::ManagedStaleAttachment);
+        }
+        refresh_session_workload(
+            &mut session,
+            &suppressed,
+            &self.workload_seq,
+            &self.workload_revision,
+        );
+        let workload = session.workload.as_ref().ok_or(Error::ManagedNotFound)?;
+        Self::workload_matches_target(&session, workload, target)?;
+        if workload.degraded {
+            return Err(Error::ManagedConflict);
+        }
+        let changed = workload.label.as_deref() != Some(label);
+        if changed {
+            if let Some(workload) = session.workload.as_mut() {
+                workload.label = Some(label.to_owned());
+            }
+            session.label = Some(label.to_owned());
+            self.workload_revision.fetch_add(1, Ordering::AcqRel);
+        }
+        let workload = session.workload.as_ref().ok_or(Error::ManagedNotFound)?;
+        Ok(Self::workload_row(&session, workload))
+    }
+
     pub(super) fn launch(
         &self,
         request: TerminalLaunch,
@@ -1101,10 +1812,15 @@ impl Terminals {
             Policy::ConnectionOwned
         };
         let label = request.label.clone();
+        let hosted = request.session_kind == Some(TerminalSessionKind::ForegroundShell as i32);
         let mut session = Session {
             #[cfg(unix)]
             kept_owner: None,
-            retain_on_loss: request.guarded && !is_foreground(request.session_kind),
+            retain_on_loss: policy == Policy::Guarded,
+            workload: None,
+            workload_counter: 0,
+            observation_degraded: false,
+            scope_id: String::new(),
             launch: request,
             guarded_root: (policy == Policy::Guarded).then(|| root.to_owned()),
             policy,
@@ -1124,6 +1840,8 @@ impl Terminals {
             failed,
             revoked,
             stop_requested: false,
+            stop_started: None,
+            stop_escalated: false,
             ended_at: None,
             boot_id: fence.service_boot_id.clone(),
             service_id: fence.service_id.clone(),
@@ -1131,6 +1849,28 @@ impl Terminals {
             end_reported: policy != Policy::Guarded || !catalog_enabled,
             catalog_generation: 0,
         };
+        if policy == Policy::Guarded && !hosted {
+            let seq = self.workload_seq.fetch_add(1, Ordering::AcqRel).saturating_add(1);
+            let program = workload_program(&session.launch);
+            let label = session.launch.label.clone();
+            session.workload_counter = 1;
+            session.workload = Some(Workload {
+                id: session.launch.session_id.clone(),
+                generation: 1,
+                native: None,
+                program,
+                label,
+                alias: None,
+                retained: true,
+                degraded: false,
+                logs_available: true,
+                seq,
+                observed_ms: unix_ms(),
+            });
+            session.retain_on_loss = true;
+        } else if hosted {
+            session.retain_on_loss = false;
+        }
         let state = session.state(fence, None, None)?;
         lock(&self.owners)?.insert(
             session.launch.session_id.clone(),
@@ -1170,6 +1910,35 @@ impl Terminals {
             || (!request.attachment_id.is_empty() && !valid_id(&request.attachment_id))
         {
             return Err(Error::ManagedInvalidInput);
+        }
+        let workload_selector = match (request.workload_id.as_deref(), request.workload_generation) {
+            (None, 0) => None,
+            (Some(id), generation) if generation > 0 && valid_id(id) => {
+                Some((id.to_owned(), generation))
+            }
+            _ => return Err(Error::ManagedInvalidInput),
+        };
+        if workload_selector.is_some() && action != TerminalAction::TerminalAttach {
+            return Err(Error::ManagedInvalidInput);
+        }
+        if session.policy == Policy::Guarded {
+            let suppressed = self.suppressed_peers();
+            refresh_session_workload(
+                &mut session,
+                &suppressed,
+                &self.workload_seq,
+                &self.workload_revision,
+            );
+        }
+        if let Some((id, generation)) = &workload_selector {
+            let matches = session.workload.as_ref().is_some_and(|workload| {
+                !workload.degraded
+                    && workload.id == *id
+                    && workload.generation == *generation
+            });
+            if !matches {
+                return Err(Error::ManagedStaleAttachment);
+            }
         }
         let mut receipt = None;
         match action {
@@ -1290,8 +2059,24 @@ impl Terminals {
                 if !may_control(&session, fence, &request) {
                     return Err(Error::ManagedStaleAttachment);
                 }
-                session.stop_process().map_err(path_error)?;
-                session.stop_requested = true;
+                if session.policy == Policy::Guarded && session.hosted_shell() {
+                    let safe = session.workload.as_ref().is_some_and(|workload| {
+                        !workload.degraded && workload.native.is_some()
+                    });
+                    if !safe {
+                        return Err(Error::ManagedConflict);
+                    }
+                    let requested = session.stop_process().map_err(path_error)?;
+                    if !requested {
+                        return Err(Error::ManagedConflict);
+                    }
+                    session.stop_requested = true;
+                    session.stop_started.get_or_insert_with(Instant::now);
+                } else {
+                    session.pty.stop().map_err(path_error)?;
+                    session.stop_requested = true;
+                    session.stop_started.get_or_insert_with(Instant::now);
+                }
             }
             TerminalAction::TerminalRead => {
                 if !may_control(&session, fence, &request) {
@@ -1343,15 +2128,40 @@ impl Terminals {
                 if !may_control(&session, fence, &request) {
                     return Err(Error::ManagedStaleAttachment);
                 }
-                if !session.retain_on_loss {
-                    session.stop_process().map_err(path_error)?;
-                    session.stop_requested = true;
-                }
                 // The attachment identity survives so the same writer can reattach after a transport loss.
                 session.connection = None;
                 session.writer.cancel_input();
                 if let Ok(mut ledger) = session.ledger.lock() {
                     ledger.cancel_pending();
+                }
+                if session.hosted_shell() {
+                    match session.workload.as_ref() {
+                        None if !session.observation_degraded => {
+                            if session.retire_host().map_err(path_error)? {
+                                session.stop_requested = true;
+                                session.stop_started.get_or_insert_with(Instant::now);
+                            }
+                        }
+                        Some(workload) if !workload.degraded && !workload.retained => {
+                            if session.stop_process().map_err(path_error)? {
+                                session.stop_requested = true;
+                                session.stop_started.get_or_insert_with(Instant::now);
+                            }
+                        }
+                        _ => {}
+                    }
+                } else {
+                    let unretained = session
+                        .workload
+                        .as_ref()
+                        .is_some_and(|workload| !workload.degraded && !workload.retained);
+                    if unretained {
+                        session.revoked.store(true, Ordering::Release);
+                        session.binding.take();
+                        let requested = session.pty.stop().map_err(path_error)?;
+                        session.stop_requested |= requested;
+                        session.stop_started.get_or_insert_with(Instant::now);
+                    }
                 }
             }
             TerminalAction::TerminalRelease => {
@@ -1393,11 +2203,28 @@ impl Terminals {
         project_id: Option<&str>,
         target: Option<(&str, &str)>,
     ) -> Result<Vec<StoppedRun>, Error> {
+        let target = target.map(|(session_id, run_id)| StopTargetKey {
+            session_id: session_id.to_owned(),
+            run_id: run_id.to_owned(),
+            workload_id: None,
+            workload_generation: 0,
+            writer_generation: 0,
+        });
+        self.stop_target(request_id, project_id, target)
+    }
+
+    pub(super) fn stop_target(
+        &self,
+        request_id: Uuid,
+        project_id: Option<&str>,
+        target: Option<StopTargetKey>,
+    ) -> Result<Vec<StoppedRun>, Error> {
+        if let Some(target) = &target {
+            target.validate()?;
+        }
         let mut batches = lock(&self.stop_batches)?;
         if let Some(batch) = batches.get(&request_id) {
-            if batch.project_id.as_deref() != project_id
-                || batch.target.as_ref().map(|(id, run)| (id.as_str(), run.as_str())) != target
-            {
+            if batch.project_id.as_deref() != project_id || batch.target != target {
                 return Err(Error::ManagedConflict);
             }
             return Ok(batch.runs.clone());
@@ -1407,29 +2234,87 @@ impl Terminals {
         if batches.len() >= MAX_STOP_BATCHES {
             return Err(Error::ManagedCapacityExceeded);
         }
-        let owners = lock(&self.owners)?.values().cloned().collect::<Vec<_>>();
+        let suppressed = self.suppressed_peers();
         let mut stopped = Vec::new();
-        for owner in owners {
+        if let Some(target) = &target {
+            let owner = lock(&self.owners)?
+                .get(&target.session_id)
+                .cloned()
+                .ok_or(Error::ManagedNotFound)?;
             let mut session = match owner.lock() {
                 Ok(session) => session,
                 Err(error) => error.into_inner(),
             };
             if session.policy != Policy::Guarded
                 || project_id.is_some_and(|project| project != session.project_id)
-                || target.is_some_and(|(id, run)| {
-                    id != session.launch.session_id || run != session.run_id
-                })
             {
-                continue;
+                return Err(Error::ManagedNotFound);
             }
-            let (stop_requested, exit_code) = if owner.is_poisoned() {
+            if session.run_id != target.run_id {
+                return Err(Error::ManagedStaleAttachment);
+            }
+            refresh_session_workload(
+                &mut session,
+                &suppressed,
+                &self.workload_seq,
+                &self.workload_revision,
+            );
+            if target.writer_generation > 0
+                && session.writer.attachment.load(Ordering::SeqCst) != target.writer_generation
+            {
+                return Err(Error::ManagedStaleAttachment);
+            }
+            let canonical = target.workload_id.is_some();
+            let workload = if canonical {
+                let workload = session
+                    .workload
+                    .as_ref()
+                    .filter(|workload| {
+                        workload.id == target.workload_id.as_deref().unwrap_or_default()
+                            && workload.generation == target.workload_generation
+                    })
+                    .ok_or(Error::ManagedStaleAttachment)?;
+                if workload.degraded {
+                    return Err(Error::ManagedConflict);
+                }
+                Some(workload)
+            } else if session.hosted_shell() {
+                // A session/run pair can host successive jobs; never retarget a
+                // delayed Stop to whichever command now owns the shell.
+                return Err(Error::ManagedStaleAttachment);
+            } else {
+                None
+            };
+            if session.workload.as_ref().is_some_and(|workload| workload.degraded) {
+                return Err(Error::ManagedConflict);
+            }
+            let workload_id = workload.map(|workload| workload.id.clone());
+            let workload_generation = workload.map_or(0, |workload| workload.generation);
+            let (stop_requested, exit_code) = if session.hosted_shell() {
+                let requested = if owner.is_poisoned() {
+                    false
+                } else {
+                    match session.stop_process() {
+                        Ok(requested) => requested,
+                        Err(_) => false,
+                    }
+                };
+                if requested {
+                    session.stop_requested = true;
+                    session.stop_started.get_or_insert_with(Instant::now);
+                }
+                (requested, None)
+            } else if owner.is_poisoned() {
                 (false, None)
             } else {
                 match session.pty.is_active() {
                     Ok(false) => (true, session.pty.exit_code().ok().flatten()),
                     Ok(true) => {
                         let requested = session.stop_process().is_ok();
-                        session.stop_requested |= requested;
+                        if requested {
+                            session.stop_requested = true;
+                            session.stop_started.get_or_insert_with(Instant::now);
+                        }
                         (requested, None)
                     }
                     Err(_) => (false, None),
@@ -1438,9 +2323,69 @@ impl Terminals {
             stopped.push(StoppedRun {
                 session_id: session.launch.session_id.clone(),
                 run_id: session.run_id.clone(),
+                workload_id,
+                workload_generation,
                 stop_requested,
                 exit_code,
             });
+        } else {
+            let owners = lock(&self.owners)?.values().cloned().collect::<Vec<_>>();
+            for owner in owners {
+                let mut session = match owner.lock() {
+                    Ok(session) => session,
+                    Err(error) => error.into_inner(),
+                };
+                if session.policy != Policy::Guarded
+                    || project_id.is_some_and(|project| project != session.project_id)
+                {
+                    continue;
+                }
+                refresh_session_workload(
+                    &mut session,
+                    &suppressed,
+                    &self.workload_seq,
+                    &self.workload_revision,
+                );
+                let (stop_requested, exit_code) = if owner.is_poisoned() {
+                    (false, None)
+                } else if session.hosted_shell() {
+                    let requested = session
+                        .workload
+                        .as_ref()
+                        .is_some_and(|workload| !workload.degraded && workload.native.is_some())
+                        && session.stop_process().unwrap_or(false);
+                    if requested {
+                        session.stop_requested = true;
+                        session.stop_started.get_or_insert_with(Instant::now);
+                    }
+                    (requested, None)
+                } else {
+                    match session.pty.is_active() {
+                        Ok(false) => (true, session.pty.exit_code().ok().flatten()),
+                        Ok(true) => {
+                            let requested = session.stop_process().is_ok();
+                            if requested {
+                                session.stop_requested = true;
+                                session.stop_started.get_or_insert_with(Instant::now);
+                            }
+                            (requested, None)
+                        }
+                        Err(_) => (false, None),
+                    }
+                };
+                let live = session
+                    .workload
+                    .as_ref()
+                    .filter(|workload| !workload.degraded);
+                stopped.push(StoppedRun {
+                    session_id: session.launch.session_id.clone(),
+                    run_id: session.run_id.clone(),
+                    workload_id: live.map(|workload| workload.id.clone()),
+                    workload_generation: live.map_or(0, |workload| workload.generation),
+                    stop_requested,
+                    exit_code,
+                });
+            }
         }
         if stopped.is_empty() && target.is_some() {
             return Err(Error::ManagedNotFound);
@@ -1449,7 +2394,7 @@ impl Terminals {
             request_id,
             StopBatch {
                 project_id: project_id.map(str::to_owned),
-                target: target.map(|(id, run)| (id.to_owned(), run.to_owned())),
+                target,
                 runs: stopped.clone(),
             },
         );
@@ -1459,24 +2404,36 @@ impl Terminals {
     pub(super) fn unkeep_run(
         &self, fence: &ManagedFence, run: &CurrentGuardedSession, generation: u64,
     ) -> Result<(), Error> {
+        let suppressed = self.suppressed_peers();
         let owner = lock(&self.owners)?.get(&run.session_id).cloned().ok_or(Error::ManagedNotFound)?;
         // Serialize the policy change with writer rotation, detach and transport loss.
         let mut session = lock(&owner)?;
-        if session.service_id != fence.service_id || session.boot_id != fence.service_boot_id
+        if session.service_id != fence.service_id || session.boot_id != fence.boot_id
             || session.project_id != fence.project_id || session.run_id != run.run_id
             || session.policy != Policy::Guarded || session.launch.agent_program.is_some()
         {
             return Err(Error::ManagedNotFound);
         }
+        refresh_session_workload(
+            &mut session,
+            &suppressed,
+            &self.workload_seq,
+            &self.workload_revision,
+        );
         if session.connection.is_none() || generation == 0
             || session.writer.attachment.load(Ordering::SeqCst) != generation
             || session.stop_requested || !session.pty.is_active().map_err(path_error)?
         {
             return Err(Error::ManagedStaleAttachment);
         }
-        session.retain_on_loss = false;
-        #[cfg(unix)]
-        { session.kept_owner = None; }
+        let workload = session.workload.as_ref().ok_or(Error::ManagedNotFound)?;
+        if workload.degraded {
+            return Err(Error::ManagedConflict);
+        }
+        if workload.id != session.launch.session_id {
+            return Err(Error::ManagedStaleAttachment);
+        }
+        Self::apply_retention(&mut session, Some(false), None, &self.workload_revision)?;
         Ok(())
     }
 
@@ -1484,11 +2441,10 @@ impl Terminals {
     pub(super) fn shell_retention(
         &self, fence: &ManagedFence, project: Option<&Path>, owner: GuestOwner, keep: Option<bool>,
     ) -> Result<CurrentGuardedSession, Error> {
-        if owner.agent_name.is_empty() || owner.agent_name.len() > 64
-            || !owner.agent_name.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
-        {
+        if !Self::valid_agent_name(&owner.agent_name) {
             return Err(Error::ManagedInvalidInput);
         }
+        let suppressed = self.suppressed_peers();
         let owners = lock(&self.owners)?;
         // A native guest and a separately registered managed Agent must never
         // silently compete for the same name across checkouts.
@@ -1521,21 +2477,49 @@ impl Terminals {
                     continue;
                 }
             }
-            // Explicit runs already retain their PTY without a separate keep.
-            let explicit = !is_foreground(session.launch.session_kind);
-            if keep.is_some() && session.connection.is_none()
-                || keep.is_none() && (!session.retain_on_loss
-                    || (!explicit && session.kept_owner.as_ref() != Some(&owner)))
-            {
+            refresh_session_workload(
+                &mut session,
+                &suppressed,
+                &self.workload_seq,
+                &self.workload_revision,
+            );
+            let Some(workload) = session.workload.as_ref() else {
+                return Err(Error::ManagedConflict);
+            };
+            if workload.degraded {
                 return Err(Error::ManagedConflict);
             }
+            if session.hosted_shell() {
+                let matches_owner = workload.native.as_ref().is_some_and(|native| {
+                    native.group == owner.pid
+                        && native.started == owner.started
+                        && guests::native_presence(native) == guests::NativePresence::Present
+                });
+                if !matches_owner {
+                    return Err(Error::ManagedConflict);
+                }
+            }
+            // Explicit runs already retain their PTY without a separate keep.
+            let explicit = !is_foreground(session.launch.session_kind);
+            // Ownership was verified above; a retained workload can be
+            // resolved by its exact alias even when policy was set by ID.
+            if keep.is_none() && !workload.retained {
+                return Err(Error::ManagedConflict);
+            }
+            Self::apply_retention(
+                &mut session,
+                keep,
+                Some(&owner.agent_name),
+                &self.workload_revision,
+            )?;
             if let Some(keep) = keep {
                 session.kept_owner = (keep && !explicit).then_some(owner);
-                session.retain_on_loss = keep;
+                if keep && !explicit {
+                    session.retain_on_loss = true;
+                }
             }
-            return Ok(CurrentGuardedSession {
-                session_id: session.launch.session_id.clone(), run_id: session.run_id.clone(),
-            });
+            let workload = session.workload.as_ref().ok_or(Error::ManagedConflict)?;
+            return Ok(Self::workload_ack(&session, workload));
         }
         Err(Error::ManagedNotFound)
     }
@@ -1543,9 +2527,10 @@ impl Terminals {
     pub(super) fn agent_retention(
         &self, fence: &ManagedFence, name: &str, keep: Option<bool>,
     ) -> Result<CurrentGuardedSession, Error> {
-        if name.is_empty() || name.len() > 64 {
+        if !Self::valid_agent_name(name) {
             return Err(Error::ManagedInvalidInput);
         }
+        let suppressed = self.suppressed_peers();
         let owners = lock(&self.owners)?;
         let mut matched = None;
         for owner in owners.values() {
@@ -1555,9 +2540,23 @@ impl Terminals {
             }
         }
         let mut session = matched.ok_or(Error::ManagedNotFound)?;
-        if !session.pty.is_active().map_err(path_error)?
-            || (session.connection.is_none() && (keep == Some(false) || !session.retain_on_loss))
-            || (keep.is_none() && !session.retain_on_loss)
+        refresh_session_workload(
+            &mut session,
+            &suppressed,
+            &self.workload_seq,
+            &self.workload_revision,
+        );
+        let Some(workload) = session.workload.as_ref() else {
+            return Err(Error::ManagedNotFound);
+        };
+        if workload.degraded || !session.pty.is_active().map_err(path_error)? {
+            return Err(Error::ManagedConflict);
+        }
+        if keep.is_none() && !workload.retained {
+            return Err(Error::ManagedConflict);
+        }
+        if keep.is_some() && session.connection.is_none()
+            && (keep == Some(false) || !workload.retained)
         {
             return Err(Error::ManagedConflict);
         }
@@ -1566,17 +2565,26 @@ impl Terminals {
             .map_err(|_| Error::ManagedUnavailable)? {
             return Err(Error::ManagedNotFound);
         }
-        if let Some(keep) = keep {
+        // Registered aliases never fall back to a display label; persist the
+        // exact broker identity alongside the verified workload.
+        Self::apply_retention(
+            &mut session,
+            keep,
+            Some(name),
+            &self.workload_revision,
+        )?;
+        if keep.is_some() {
             #[cfg(unix)]
-            { session.kept_owner = None; }
-            session.retain_on_loss = keep;
+            {
+                session.kept_owner = None;
+            }
         }
-        Ok(CurrentGuardedSession {
-            session_id: session.launch.session_id.clone(), run_id: session.run_id.clone(),
-        })
+        let workload = session.workload.as_ref().ok_or(Error::ManagedNotFound)?;
+        Ok(Self::workload_ack(&session, workload))
     }
 
     pub(super) fn disconnect(&self, connection: &str) {
+        let suppressed = self.suppressed_peers();
         let Ok(owners) = self
             .owners
             .lock()
@@ -1594,24 +2602,89 @@ impl Terminals {
                 if let Ok(mut ledger) = session.ledger.lock() {
                     ledger.cancel_pending();
                 }
-                if session.retain_on_loss {
+                if session.policy != Policy::Guarded {
+                    session.revoked.store(true, Ordering::Release);
+                    session.binding.take();
+                    session.stop_requested = session.stop_process().is_ok();
+                    if session.stop_requested {
+                        session.stop_started.get_or_insert_with(Instant::now);
+                    }
                     continue;
                 }
-                session.revoked.store(true, Ordering::Release);
-                session.binding.take();
-                // Keep native ownership on stop failure; idle exit must still observe it.
-                session.stop_requested = session.stop_process().is_ok();
+                refresh_session_workload(
+                    &mut session,
+                    &suppressed,
+                    &self.workload_seq,
+                    &self.workload_revision,
+                );
+                if session.hosted_shell() {
+                    Self::advance_disconnected_workload(&mut session);
+                    continue;
+                }
+                match session.workload.as_ref() {
+                    Some(workload) if workload.degraded || workload.retained => {
+                        // Retained and degraded dedicated runs stay intact for
+                        // Resume; degraded observations never trigger a stop.
+                    }
+                    Some(_) => {
+                        session.revoked.store(true, Ordering::Release);
+                        session.binding.take();
+                        if session.stop_process().is_ok() {
+                            session.stop_requested = true;
+                            session.stop_started.get_or_insert_with(Instant::now);
+                        }
+                    }
+                    None => {
+                        session.binding.take();
+                    }
+                }
             }
         }
     }
 
     /// Active slices that must count against idle exit: running work, retained output or a writer.
     pub(super) fn active(&self) -> bool {
-        let Ok(mut owners) = self.owners.lock() else {
-            return true;
+        let suppressed = self.suppressed_peers();
+        let snapshot = {
+            let Ok(mut owners) = self.owners.lock() else {
+                return true;
+            };
+            prune_sessions(&mut owners, Instant::now(), |_| false);
+            owners.values().cloned().collect::<Vec<_>>()
         };
-        prune_sessions(&mut owners, Instant::now(), |_| false);
-        !owners.is_empty()
+        let mut active = false;
+        for owner in snapshot {
+            let mut session = match owner.try_lock() {
+                Ok(session) => session,
+                Err(TryLockError::Poisoned(_)) => {
+                    active = true;
+                    continue;
+                }
+                Err(TryLockError::WouldBlock) => {
+                    active = true;
+                    continue;
+                }
+            };
+            if session.policy == Policy::Guarded {
+                refresh_session_workload(
+                    &mut session,
+                    &suppressed,
+                    &self.workload_seq,
+                    &self.workload_revision,
+                );
+                Self::advance_disconnected_workload(&mut session);
+                if session.workload.is_some()
+                    || session.connection.is_some()
+                    || (session.hosted_shell() && session.observation_degraded)
+                    || session.pty.is_active().unwrap_or(true)
+                {
+                    active = true;
+                }
+            } else if session.connection.is_some() || session.pty.is_active().unwrap_or(true) {
+                active = true;
+            }
+        }
+        active
     }
     pub(super) fn guarded_project(
         &self,
@@ -1633,7 +2706,20 @@ impl Terminals {
         let Some(root) = session.guarded_root.clone() else {
             return Err(Error::ManagedNotFound);
         };
-        if !session.pty.is_active().map_err(path_error)? {
+        let suppressed = self.suppressed_peers();
+        refresh_session_workload(
+            &mut session,
+            &suppressed,
+            &self.workload_seq,
+            &self.workload_revision,
+        );
+        if session.stop_requested
+            || !session.pty.is_active().map_err(path_error)?
+            || !session
+                .workload
+                .as_ref()
+                .is_some_and(|workload| !workload.degraded)
+        {
             return Err(Error::ManagedNotFound);
         }
         Ok((root, session.project_id.clone()))
@@ -1654,15 +2740,30 @@ impl Terminals {
     }
 
     pub(super) fn guarded_output(&self, row: &guardian_catalog::Record) -> Result<AccountTaskOutput, Error> {
+        let suppressed = self.suppressed_peers();
         let owner = lock(&self.owners)?
             .get(&row.session_id)
             .cloned()
             .ok_or(Error::ManagedNotFound)?;
-        let session = lock(&owner)?;
+        let mut session = lock(&owner)?;
         if session.policy != Policy::Guarded || session.run_id != row.run_id
             || session.boot_id != row.boot_id || session.service_id != row.service_id
         {
             return Err(Error::ManagedNotFound);
+        }
+        // A shared login terminal buffer can contain another job's output.
+        if session.hosted_shell() {
+            return Err(Error::ManagedFeatureUnavailable);
+        }
+        refresh_session_workload(
+            &mut session,
+            &suppressed,
+            &self.workload_seq,
+            &self.workload_revision,
+        );
+        let workload = session.workload.as_ref().ok_or(Error::ManagedNotFound)?;
+        if workload.degraded || !workload.logs_available {
+            return Err(Error::ManagedFeatureUnavailable);
         }
         let output = lock(&session.output)?;
         Ok(AccountTaskOutput {
@@ -1676,18 +2777,39 @@ impl Terminals {
         let pid = libc::pid_t::try_from(peer_pid).ok().filter(|pid| *pid > 0)?;
         #[cfg(unix)]
         let leader = u32::try_from(unsafe { libc::getsid(pid) }).ok()?;
+        let suppressed = self.suppressed_peers();
         let owners = self.owners.lock().ok()?;
         owners.values().find_map(|owner| {
-            let session = owner.lock().ok()?;
+            let mut session = owner.lock().ok()?;
             #[cfg(unix)]
             let owns_peer = || session.pty.session_leader() == leader;
             #[cfg(windows)]
             let owns_peer = || session.pty.owns_peer(peer_pid);
-            (session.policy == Policy::Guarded && owns_peer())
-                .then(|| remote_protocol::proto::CurrentGuardedSession {
-                    session_id: session.launch.session_id.clone(),
-                    run_id: session.run_id.clone(),
-                })
+            if session.policy != Policy::Guarded || !owns_peer() {
+                return None;
+            }
+            refresh_session_workload(
+                &mut session,
+                &suppressed,
+                &self.workload_seq,
+                &self.workload_revision,
+            );
+            let workload = session.workload.as_ref();
+            Some(remote_protocol::proto::CurrentGuardedSession {
+                session_id: session.launch.session_id.clone(),
+                run_id: session.run_id.clone(),
+                workload_id: workload.map(|workload| workload.id.clone()),
+                workload_generation: workload.map_or(0, |workload| workload.generation),
+                retained: workload
+                    .filter(|workload| !workload.degraded)
+                    .map(|workload| workload.retained),
+                writer_generation: workload.map_or(0, |_| {
+                    session.writer.attachment.load(Ordering::SeqCst)
+                }),
+                writer_attached: workload
+                    .filter(|workload| !workload.degraded)
+                    .map(|_| session.connection.is_some()),
+            })
         })
     }
     pub(super) fn pending_attachments(&self) -> Vec<PendingAttachment> {
@@ -2406,14 +3528,33 @@ mod tests {
 impl Session {
     fn stop_process(&mut self) -> std::io::Result<bool> {
         #[cfg(unix)]
-        if self.launch.session_kind == Some(TerminalSessionKind::ForegroundShell as i32)
-            && self.pty.exit_code()?.is_none()
         {
-            // Interactive shells can ignore SIGTERM. Hang up the owned login shell.
-            if unsafe { libc::kill(self.pty.session_leader() as i32, libc::SIGHUP) } != 0 {
-                return Err(std::io::Error::last_os_error());
+            if self.hosted_shell() {
+                let Some(workload) = self.workload.as_ref().filter(|workload| !workload.degraded) else {
+                    return Ok(false);
+                };
+                let Some(native) = workload.native.as_ref() else {
+                    return Ok(false);
+                };
+                if guests::native_presence(native) != guests::NativePresence::Present {
+                    return Ok(false);
+                }
+                // Recheck the PTY foreground owner immediately before signaling its group.
+                let group = self.pty.foreground_group()?;
+                if group != native.group {
+                    return Ok(false);
+                }
+                self.pty.terminate_foreground_group(native.group, libc::SIGTERM)?;
+                return Ok(true);
             }
-            return Ok(true);
+        }
+        self.pty.stop()
+    }
+
+    /// Retire an idle disconnected host without signaling any foreground job.
+    fn retire_host(&mut self) -> std::io::Result<bool> {
+        if self.workload.is_some() {
+            return Ok(false);
         }
         self.pty.stop()
     }
@@ -2491,6 +3632,137 @@ impl Session {
             attachment_generation,
             attachment_id,
             input_receipt: receipt.as_ref().map(InputRecord::proto),
+            workload_id: self.workload.as_ref().map(|workload| workload.id.clone()),
+            workload_generation: self.workload.as_ref().map_or(0, |workload| workload.generation),
+            retained: self
+                .workload
+                .as_ref()
+                .filter(|workload| !workload.degraded)
+                .map(|workload| workload.retained),
         })
+    }
+}
+
+#[cfg(all(test, unix))]
+mod workload_identity_tests {
+    use super::*;
+
+    #[test]
+    fn native_identity_rejects_pid_reuse_without_a_shared_member() {
+        let native = |group, started, members: Vec<(u32, u64)>| guests::NativeForeground {
+            group,
+            started,
+            session: 7,
+            tty: 9,
+            program: "sleep".into(),
+            members,
+        };
+        let original = native(100, 1000, vec![(100, 1000), (101, 1000)]);
+        assert!(same_native(&original, &original));
+        assert!(same_native(
+            &original,
+            &native(100, 1000, vec![(100, 1000)])
+        ));
+        assert!(same_native(
+            &original,
+            &native(100, 2000, vec![(101, 1000)])
+        ));
+        assert!(!same_native(
+            &original,
+            &native(100, 2000, vec![(100, 2000)])
+        ));
+        assert!(!same_native(
+            &original,
+            &native(101, 1000, vec![(100, 1000)])
+        ));
+        let mut other_tty = original.clone();
+        other_tty.tty = 10;
+        assert!(!same_native(&original, &other_tty));
+        let mut other_session = original.clone();
+        other_session.session = 8;
+        assert!(!same_native(&original, &other_session));
+    }
+
+    #[test]
+    fn projections_keep_verified_identity_without_live_proof_while_owner_is_busy() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let terminals = Terminals::default();
+        let projects = tasks::Projects::new(&root);
+        let fence = ManagedFence {
+            service_id: Uuid::new_v4().to_string(),
+            service_boot_id: Uuid::new_v4().to_string(),
+            connection_id: Uuid::new_v4().to_string(),
+            project_id: Uuid::new_v4().to_string(),
+        };
+        let state = terminals
+            .launch(
+                TerminalLaunch {
+                    fence: Some(fence.clone()),
+                    session_id: Uuid::new_v4().to_string(),
+                    executable: "/bin/sleep".into(),
+                    arguments: vec!["30".into()],
+                    columns: 80,
+                    rows: 24,
+                    guarded: true,
+                    session_kind: Some(TerminalSessionKind::Command as i32),
+                    ..Default::default()
+                },
+                &fence,
+                &root,
+                &projects,
+                false,
+                false,
+                |_, _| Ok(()),
+            )
+            .unwrap();
+        let workload_id = state.workload_id.clone().unwrap();
+        let live = terminals.projections("", &fence.project_id);
+        let live_row = match &live[0] {
+            WorkloadProjection::Live(row) => row.clone(),
+            _ => panic!("Expected live projection"),
+        };
+        assert_eq!(live_row.state, "live");
+        assert_eq!(live_row.workload_id.as_deref(), Some(workload_id.as_str()));
+        assert_eq!(live_row.retained, Some(true));
+        assert_eq!(live_row.writer_attached, Some(true));
+        assert_eq!(live_row.logs_available, Some(true));
+
+        let owner = terminals
+            .owners
+            .lock()
+            .unwrap()
+            .get(&state.session_id)
+            .unwrap()
+            .clone();
+        let guard = owner.lock().unwrap();
+        let busy = terminals.projections("", &fence.project_id);
+        match busy.as_slice() {
+            [WorkloadProjection::Busy { session_id, row }] => {
+                assert_eq!(session_id, &state.session_id);
+                let row = row.as_ref().expect("Verified snapshot must survive contention");
+                assert_eq!(row.state, "unknown");
+                assert_eq!(row.session_id, state.session_id);
+                assert_eq!(row.run_id, state.run_id);
+                assert_eq!(row.workload_id.as_deref(), Some(workload_id.as_str()));
+                assert_eq!(row.workload_generation, 1);
+                assert_eq!(row.writer_attached, None);
+                assert_eq!(row.retained, None);
+                assert_eq!(row.logs_available, None);
+            }
+            _ => panic!("Expected busy projection while owner is locked"),
+        }
+        drop(guard);
+        let restored = terminals.projections("", &fence.project_id);
+        match &restored[0] {
+            WorkloadProjection::Live(row) => {
+                assert_eq!(row.state, "live");
+                assert_eq!(row.workload_id.as_deref(), Some(workload_id.as_str()));
+                assert_eq!(row.retained, Some(true));
+                assert_eq!(row.writer_attached, Some(true));
+                assert_eq!(row.logs_available, Some(true));
+            }
+            _ => panic!("Expected proof to recover after contention"),
+        }
     }
 }

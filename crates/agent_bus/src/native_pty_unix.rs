@@ -3,13 +3,14 @@ use super::*;
 use std::{
     os::{
         fd::{AsRawFd, FromRawFd},
-        unix::process::CommandExt,
+        unix::{fs::MetadataExt, process::CommandExt},
     },
     process::{Child, Command, Stdio},
 };
 
 pub(super) struct Process {
     child: Child,
+    tty_device: u64,
 }
 impl Drop for Process {
     fn drop(&mut self) {
@@ -104,17 +105,56 @@ pub(super) fn spawn(
             Ok(())
         });
     }
+    let tty_device = slave.metadata()?.rdev();
     let reader = master.try_clone()?;
     let child = command.spawn()?;
     Ok(NativePty {
         reader,
         writer: master,
-        process: Process { child },
+        process: Process { child, tty_device },
     })
 }
 impl Process {
     pub(super) fn session_leader(&self) -> u32 {
         self.child.id()
+    }
+    pub(super) fn tty_device(&self) -> u64 {
+        self.tty_device
+    }
+    pub(super) fn foreground_group(&self, file: &File) -> io::Result<u32> {
+        let group = unsafe { libc::tcgetpgrp(file.as_raw_fd()) };
+        if group < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(group as u32)
+    }
+    pub(super) fn terminate_foreground_group(
+        &self,
+        file: &File,
+        group: u32,
+        signal: i32,
+    ) -> io::Result<()> {
+        if group <= 1 || group == self.session_leader() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Refusing to terminate the host shell group",
+            ));
+        }
+        if self.foreground_group(file)? != group {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "Foreground process group changed",
+            ));
+        }
+        let result = unsafe { libc::kill(-(group as i32), signal) };
+        if result < 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::ESRCH) {
+                return Ok(());
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     #[cfg(target_os = "macos")]
@@ -255,6 +295,26 @@ impl Process {
             return Ok(false);
         }
         checked(result)?;
+        Ok(running)
+    }
+
+    pub(super) fn force_stop(&mut self) -> io::Result<bool> {
+        let running = self.exit_code()?.is_none();
+        if !self.active()? {
+            return Ok(false);
+        }
+        let result = unsafe { libc::kill(-(self.child.id() as i32), libc::SIGKILL) };
+        if result < 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::ESRCH) {
+                return Ok(running);
+            }
+            #[cfg(target_os = "macos")]
+            if error.raw_os_error() == Some(libc::EPERM) && self.only_exited_leader() {
+                return Ok(running);
+            }
+            return Err(error);
+        }
         Ok(running)
     }
 }

@@ -64,6 +64,10 @@ message AgentRetention {
   CurrentGuardedSession explicit_run = 4;
   uint64 writer_generation = 5;
   GuestOwner guest_owner = 6;
+  // Canonical workload control under workload_retention_v1. The resolved
+  // session/run travels in explicit_run; legacy peers reject this combination.
+  optional string workload_id = 7;
+  uint64 workload_generation = 8;
 }
 message ManagedRequest {
   reserved 3, 6, 12;
@@ -138,6 +142,12 @@ message ManagedInitialized {
 message CurrentGuardedSession {
   string session_id = 1;
   string run_id = 2;
+  // Present under workload_retention_v1 for a live verified workload.
+  optional string workload_id = 3;
+  uint64 workload_generation = 4;
+  optional bool retained = 5;
+  uint64 writer_generation = 6;
+  optional bool writer_attached = 7;
 }
 // Binds catalog operations to one verified guardian boot and connection.
 message AccountFence {
@@ -161,6 +171,9 @@ message AccountCatalogInspect {
   AccountFence fence = 1;
   string session_id = 2;
   string run_id = 3;
+  // Optional live workload generation fence under workload_retention_v1.
+  optional string workload_id = 4;
+  uint64 workload_generation = 5;
 }
 message AccountTaskRename {
   AccountCatalogInspect target = 1;
@@ -188,6 +201,12 @@ message AccountCatalogRow {
   // Read-only observation for the matching live generation; omitted if unavailable.
   optional bool writer_attached = 13;
   optional string program = 14;
+  // workload_retention_v1 observations; absent on legacy peers or unknown.
+  optional string workload_id = 15;
+  uint64 workload_generation = 16;
+  optional bool retained = 17;
+  optional string agent_alias = 18;
+  optional bool logs_available = 19;
 }
 message AccountCatalogPage {
   repeated AccountCatalogRow rows = 1;
@@ -198,6 +217,9 @@ message AccountCatalogPage {
 message AccountStopTarget {
   string session_id = 1;
   string run_id = 2;
+  optional string workload_id = 3;
+  uint64 workload_generation = 4;
+  uint64 writer_generation = 5;
 }
 message AccountStop {
   AccountFence fence = 1;
@@ -216,6 +238,8 @@ message AccountStopReceipt {
   string run_id = 2;
   AccountStopOutcome outcome = 3;
   optional int32 exit_status = 4;
+  optional string workload_id = 5;
+  uint64 workload_generation = 6;
 }
 enum AccountStopStatus {
   ACCOUNT_STOP_STATUS_UNSPECIFIED = 0;
@@ -375,6 +399,9 @@ message TerminalControl {
   // Explicitly fence the observed writer generation on a conflicted attach.
   bool takeover = 13;
   uint64 resize_sequence = 14;
+  // Optional live workload fence on attach under workload_retention_v1.
+  optional string workload_id = 15;
+  uint64 workload_generation = 16;
 }
 message TerminalState {
   reserved 4, 5;
@@ -399,6 +426,10 @@ message TerminalState {
   // Receipt for the requested or most recent human input; legacy states omit it.
   optional InputReceipt input_receipt = 20;
   uint64 accepted_resize_sequence = 21;
+  // Live workload identity and committed retention under workload_retention_v1.
+  optional string workload_id = 22;
+  uint64 workload_generation = 23;
+  optional bool retained = 24;
 }
 // Queue acceptance is not native write completion, Agent acknowledgement or task
 // execution. A receipt is a selector, never an authority credential.

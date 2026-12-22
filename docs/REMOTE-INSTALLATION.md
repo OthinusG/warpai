@@ -141,12 +141,23 @@ for complete installation, MCP configuration and troubleshooting steps.
 In the participating Bash, Zsh or PowerShell shell inside Warpai, start a
 guarded task with `warpai run program arguments --name task1`. Press Ctrl+B
 then lowercase q to detach. Edit **Detach guarded task** in **Settings > Keys**
-to change the shortcut. The command continues after Warpai closes. Reconnect normally,
-then use `warpai list`, `warpai resume task1` or `warpai stop task1`. Ordinary
-commands keep their existing lifetime. A host restart ends the native task.
-Use `--background` at launch to return immediately, `warpai logs task1` to read
-retained output, and `warpai rename task1 task2` to change its label.
-When labels collide, pass the short ID from `warpai list` with `--id`.
+to change the shortcut. The command continues after Warpai closes. Reconnect
+normally, then manage it from **Warpai Processes** with Keep, Unkeep, Resume,
+Rename and Stop actions, or use `warpai list`, `warpai resume task1` and
+`warpai stop task1`. A confirmed exited task disappears from the live list.
+Unkeep requires an attached writer; resume a detached retained task first.
+Stop reports requested versus observed exit and preserves unrelated work.
+
+Direct foreground commands in supported native shells are also managed
+workloads and appear in **Warpai Processes** with Keep, Unkeep and Resume
+actions. **Agents** handles collaboration, Send to Agent and History; retention
+controls do not require an Agent registration. Ordinary commands keep their
+existing lifetime, shell background jobs are not adopted and a host restart
+ends native tasks. Use `--background` at launch to return immediately,
+`warpai logs task1` to read isolated retained output when available and
+`warpai rename task1 task2` to change its display label. `warpai list --json`
+returns machine-readable current workloads. When labels collide, pass the
+workload ID from `warpai list` or **Warpai Processes** with `--id`.
 
 The command comes from the matching Companion and is scoped to the current
 Warpai shell. It does not install a global command or modify shell profiles.

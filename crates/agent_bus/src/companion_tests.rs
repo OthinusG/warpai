@@ -695,6 +695,7 @@ fn guarded_session_lifecycle_is_recorded_in_the_catalog() {
                 fence: Some(account.clone()),
                 session_id: launched.session_id.clone(),
                 run_id: launched.run_id.clone(),
+                ..Default::default()
             },
         )))),
         managed_response::Result::AccountCatalogRow(_)
@@ -781,13 +782,14 @@ fn guarded_attach_survives_catalog_write_failure_and_reconciles() {
         assert!(Instant::now() < deadline, "Owned PTY did not report its PID");
         std::thread::sleep(Duration::from_millis(10));
     };
-    assert_eq!(
-        companion.terminals.current_guarded_session(pid),
-        Some(CurrentGuardedSession {
-            session_id: launched.session_id.clone(),
-            run_id: launched.run_id.clone(),
-        }),
-    );
+    assert!(companion.terminals.current_guarded_session(pid).is_some_and(|run| {
+        run.session_id == launched.session_id
+            && run.run_id == launched.run_id
+            && run.workload_id == Some(launched.session_id.clone())
+            && run.workload_generation == 1
+            && run.retained == Some(true)
+            && run.writer_attached == Some(true)
+    }));
     assert!(companion.terminals.current_guarded_session(std::process::id()).is_none());
     assert!(matches!(
         result(companion.handle(control(
@@ -946,4 +948,929 @@ fn legacy_stop_requires_the_owning_connection() {
         std::thread::sleep(Duration::from_millis(20));
     }
     panic!("Legacy run did not exit after stop");
+}
+
+#[cfg(unix)]
+fn guarded_workload_companion(
+    root: &Path,
+    state: &Path,
+) -> (Companion, ManagedFence, AccountFence) {
+    let catalog_path = state.join("guardian/catalog.sqlite3");
+    std::fs::create_dir_all(catalog_path.parent().unwrap()).unwrap();
+    let catalog = std::sync::Arc::new(std::sync::Mutex::new(
+        guardian_catalog::Catalog::open(&catalog_path).unwrap(),
+    ));
+    let (mut companion, fence) = file_attachment(root, &state.join("private"));
+    companion.catalog = Some(catalog);
+    companion.account_guardian = Some(Uuid::parse_str(&fence.service_id).unwrap());
+    companion.account_operator = true;
+    companion.route = Some(Route::Ssh);
+    let account = AccountFence {
+        guardian_id: fence.service_id.clone(),
+        boot_id: fence.service_boot_id.clone(),
+        connection_id: fence.connection_id.clone(),
+    };
+    (companion, fence, account)
+}
+
+#[cfg(unix)]
+fn catalog_rows(
+    companion: &mut Companion,
+    account: &AccountFence,
+    project_id: &str,
+) -> Vec<AccountCatalogRow> {
+    let reply = companion.handle(request(
+        managed_request::Operation::AccountCatalogList(AccountCatalogList {
+            fence: Some(account.clone()),
+            filter: Some(AccountCatalogFilter {
+                scope_id: String::new(),
+                project_id: project_id.to_owned(),
+            }),
+            limit: 32,
+            cursor: String::new(),
+        }),
+    ));
+    let managed_response::Result::AccountCatalogPage(page) = result(reply) else {
+        panic!("Expected account catalog page")
+    };
+    page.rows
+}
+
+#[cfg(unix)]
+fn wait_rows(
+    companion: &mut Companion,
+    account: &AccountFence,
+    project_id: &str,
+    expected: impl Fn(&[AccountCatalogRow]) -> bool,
+) -> Vec<AccountCatalogRow> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let rows = catalog_rows(companion, account, project_id);
+        if expected(&rows) {
+            return rows;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Timed out waiting for expected workload rows"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[cfg(unix)]
+fn terminal_call(
+    companion: &mut Companion,
+    control: TerminalControl,
+) -> Result<TerminalState, i32> {
+    match result(companion.handle(request(
+        managed_request::Operation::TerminalControl(control),
+    ))) {
+        managed_response::Result::TerminalState(state) => Ok(state),
+        managed_response::Result::Error(error) => Err(error.code),
+        _ => panic!("Expected terminal state"),
+    }
+}
+
+#[cfg(unix)]
+fn terminal_control(
+    fence: &ManagedFence,
+    session_id: &str,
+    run_id: &str,
+    action: TerminalAction,
+    attachment_id: &str,
+    attachment_generation: u64,
+) -> TerminalControl {
+    TerminalControl {
+        fence: Some(fence.clone()),
+        session_id: session_id.to_owned(),
+        run_id: run_id.to_owned(),
+        action: action as i32,
+        attachment_id: attachment_id.to_owned(),
+        attachment_generation,
+        ..Default::default()
+    }
+}
+
+#[cfg(unix)]
+fn send_terminal_input(
+    companion: &mut Companion,
+    fence: &ManagedFence,
+    session_id: &str,
+    run_id: &str,
+    attachment_id: &str,
+    attachment_generation: u64,
+    sequence: u64,
+    bytes: &[u8],
+) -> TerminalState {
+    let mut control = terminal_control(
+        fence,
+        session_id,
+        run_id,
+        TerminalAction::TerminalInput,
+        attachment_id,
+        attachment_generation,
+    );
+    control.input = bytes.to_vec();
+    control.input_sequence = sequence;
+    terminal_call(companion, control).expect("Terminal input must be accepted")
+}
+
+#[cfg(unix)]
+fn read_terminal_until(
+    companion: &mut Companion,
+    fence: &ManagedFence,
+    session_id: &str,
+    run_id: &str,
+    attachment_id: &str,
+    attachment_generation: u64,
+    offset: &mut u64,
+    needle: &str,
+) -> String {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut seen = String::new();
+    loop {
+        let mut control = terminal_control(
+            fence,
+            session_id,
+            run_id,
+            TerminalAction::TerminalRead,
+            attachment_id,
+            attachment_generation,
+        );
+        control.output_offset = *offset;
+        let state = terminal_call(companion, control).unwrap_or_else(|code| {
+            panic!("Terminal read failed with code {code}")
+        });
+        seen.push_str(&String::from_utf8_lossy(&state.output));
+        *offset = state.output_offset + state.output.len() as u64;
+        if seen.contains(needle) {
+            return seen;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Timed out waiting for {needle:?} in {seen:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[cfg(unix)]
+fn error_code(reply: ServerMessage) -> i32 {
+    match result(reply) {
+        managed_response::Result::Error(error) => error.code,
+        _ => panic!("Expected managed error"),
+    }
+}
+
+#[cfg(unix)]
+fn workload_inspect(account: &AccountFence, row: &AccountCatalogRow) -> AccountCatalogInspect {
+    AccountCatalogInspect {
+        fence: Some(account.clone()),
+        session_id: row.session_id.clone(),
+        run_id: row.run_id.clone(),
+        workload_id: row.workload_id.clone(),
+        workload_generation: row.workload_generation,
+    }
+}
+
+#[cfg(unix)]
+fn workload_retention_request(
+    fence: &ManagedFence,
+    row: &AccountCatalogRow,
+    keep: Option<bool>,
+) -> AgentRetention {
+    AgentRetention {
+        fence: Some(fence.clone()),
+        keep,
+        explicit_run: Some(CurrentGuardedSession {
+            session_id: row.session_id.clone(),
+            run_id: row.run_id.clone(),
+            workload_id: row.workload_id.clone(),
+            workload_generation: row.workload_generation,
+            writer_generation: row.attachment_generation,
+            ..Default::default()
+        }),
+        writer_generation: row.attachment_generation,
+        workload_id: row.workload_id.clone(),
+        workload_generation: row.workload_generation,
+        ..Default::default()
+    }
+}
+
+#[cfg(unix)]
+fn workload_rename_request(
+    account: &AccountFence,
+    row: &AccountCatalogRow,
+    label: &str,
+) -> AccountTaskRename {
+    AccountTaskRename {
+        target: Some(workload_inspect(account, row)),
+        label: label.to_owned(),
+    }
+}
+
+#[cfg(unix)]
+fn workload_stop_request(
+    account: &AccountFence,
+    project_id: &str,
+    row: &AccountCatalogRow,
+) -> AccountStop {
+    AccountStop {
+        fence: Some(account.clone()),
+        target: Some(AccountStopTarget {
+            session_id: row.session_id.clone(),
+            run_id: row.run_id.clone(),
+            workload_id: row.workload_id.clone(),
+            workload_generation: row.workload_generation,
+            writer_generation: row.attachment_generation,
+        }),
+        project_id: project_id.to_owned(),
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn hosted_shell_projects_foreground_workloads_and_rejects_stale_successors() {
+    let root = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let (mut companion, fence, account) = guarded_workload_companion(root.path(), state.path());
+    let managed_response::Result::TerminalState(launched) = result(companion.handle(request(
+        managed_request::Operation::TerminalLaunch(TerminalLaunch {
+            fence: Some(fence.clone()),
+            session_id: Uuid::new_v4().to_string(),
+            executable: "/bin/sh".into(),
+            arguments: vec![
+                "-c".into(),
+                "export TERM_PROGRAM=WarpTerminal; set -m; while IFS= read -r command; do case \"$command\" in bg) /bin/sleep 30 & echo $! > bgpid ;; *) /bin/sh -c \"$command\" ;; esac; done".into(),
+            ],
+            columns: 80,
+            rows: 24,
+            guarded: true,
+            session_kind: Some(TerminalSessionKind::ForegroundShell as i32),
+            ..Default::default()
+        }),
+    ))) else {
+        panic!("Foreground shell launch required")
+    };
+    assert!(
+        catalog_rows(&mut companion, &account, &fence.project_id).is_empty(),
+        "An idle foreground shell must not create a workload row"
+    );
+    let attachment_id = launched.attachment_id.clone();
+    let attachment_generation = launched.attachment_generation;
+    let mut sequence = 0;
+
+    sequence += 1;
+    let input = send_terminal_input(
+        &mut companion,
+        &fence,
+        &launched.session_id,
+        &launched.run_id,
+        &attachment_id,
+        attachment_generation,
+        sequence,
+        b"bg\n",
+    );
+    assert_eq!(input.accepted_input_sequence, sequence);
+    let bgpid = root.path().join("bgpid");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !bgpid.exists() {
+        assert!(std::time::Instant::now() < deadline, "Background job did not start");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        catalog_rows(&mut companion, &account, &fence.project_id).is_empty(),
+        "A shell background job must not be projected as a workload"
+    );
+
+    sequence += 1;
+    send_terminal_input(
+        &mut companion,
+        &fence,
+        &launched.session_id,
+        &launched.run_id,
+        &attachment_id,
+        attachment_generation,
+        sequence,
+        b"/bin/sleep 40 | /bin/sleep 50\n",
+    );
+    let rows = wait_rows(&mut companion, &account, &fence.project_id, |rows| rows.len() == 1);
+    let first = rows[0].clone();
+    assert_eq!(first.session_id, launched.session_id);
+    assert_eq!(first.run_id, launched.run_id);
+    assert_eq!(first.policy, "guarded");
+    assert_eq!(first.kind, "shell");
+    assert_eq!(first.state, "live");
+    let first_id = first.workload_id.clone().expect("Hosted workload ID");
+    assert!(Uuid::parse_str(&first_id).is_ok_and(|id| !id.is_nil()));
+    assert_ne!(first_id, launched.session_id);
+    assert_eq!(first.workload_generation, 1);
+    assert_eq!(first.retained, Some(false));
+    assert_eq!(first.writer_attached, Some(true));
+    assert_eq!(first.logs_available, Some(false));
+    assert_eq!(first.label, None);
+    assert_eq!(first.agent_alias, None);
+    assert!(first.program.as_deref().is_some_and(|program| !program.is_empty()));
+
+    let legacy_stop = companion.handle(request(managed_request::Operation::AccountStop(
+        AccountStop {
+            fence: Some(account.clone()),
+            target: Some(AccountStopTarget {
+                session_id: first.session_id.clone(),
+                run_id: first.run_id.clone(),
+                ..Default::default()
+            }),
+            project_id: fence.project_id.clone(),
+        },
+    )));
+    assert_eq!(
+        error_code(legacy_stop),
+        ManagedErrorCode::ManagedStaleAttachment as i32,
+        "A session-only stop must not target a hosted shell's current job"
+    );
+
+    let managed_response::Result::AccountCatalogRow(renamed) = result(companion.handle(request(
+        managed_request::Operation::AccountTaskRename(workload_rename_request(
+            &account,
+            &first,
+            "sleep",
+        )),
+    ))) else {
+        panic!("Workload rename required")
+    };
+    assert_eq!(renamed.label.as_deref(), Some("sleep"));
+    assert_eq!(renamed.workload_id.as_deref(), Some(first_id.as_str()));
+    let legacy_alias = companion.handle(request(managed_request::Operation::AgentRetention(
+        AgentRetention {
+            fence: Some(fence.clone()),
+            name: "sleep".into(),
+            ..Default::default()
+        },
+    )));
+    assert_eq!(
+        error_code(legacy_alias),
+        ManagedErrorCode::ManagedNotFound as i32,
+        "A display label must never resolve as a broker alias"
+    );
+
+    let managed_response::Result::ResolvedAgent(kept) = result(companion.handle(request(
+        managed_request::Operation::AgentRetention(workload_retention_request(
+            &fence,
+            &first,
+            Some(true),
+        )),
+    ))) else {
+        panic!("Workload keep required")
+    };
+    assert_eq!(kept.session_id, launched.session_id);
+    assert_eq!(kept.run_id, launched.run_id);
+    assert_eq!(kept.workload_id.as_deref(), Some(first_id.as_str()));
+    assert_eq!(kept.workload_generation, 1);
+    assert_eq!(kept.retained, Some(true));
+    assert_eq!(kept.writer_attached, Some(true));
+    let rows = catalog_rows(&mut companion, &account, &fence.project_id);
+    assert_eq!(rows.len(), 1);
+    let kept_row = rows[0].clone();
+    assert_eq!(kept_row.workload_id.as_deref(), Some(first_id.as_str()));
+    assert_eq!(kept_row.workload_generation, 1);
+    assert_eq!(kept_row.retained, Some(true));
+    assert_eq!(kept_row.writer_attached, Some(true));
+    assert_eq!(kept_row.label.as_deref(), Some("sleep"));
+
+    let managed_response::Result::ResolvedAgent(repeated_keep) = result(companion.handle(request(
+        managed_request::Operation::AgentRetention(workload_retention_request(
+            &fence,
+            &kept_row,
+            Some(true),
+        )),
+    ))) else {
+        panic!("Idempotent keep required")
+    };
+    assert_eq!(repeated_keep.workload_id, kept.workload_id);
+    assert_eq!(repeated_keep.workload_generation, kept.workload_generation);
+    assert_eq!(repeated_keep.retained, Some(true));
+
+    let managed_response::Result::ResolvedAgent(unkept) = result(companion.handle(request(
+        managed_request::Operation::AgentRetention(workload_retention_request(
+            &fence,
+            &kept_row,
+            Some(false),
+        )),
+    ))) else {
+        panic!("Workload unkeep required")
+    };
+    assert_eq!(unkept.workload_id, kept.workload_id);
+    assert_eq!(unkept.workload_generation, kept.workload_generation);
+    assert_eq!(unkept.retained, Some(false));
+    let rows = catalog_rows(&mut companion, &account, &fence.project_id);
+    assert_eq!(rows.len(), 1);
+    let unkept_row = rows[0].clone();
+    assert_eq!(unkept_row.retained, Some(false));
+    assert_eq!(unkept_row.workload_id, kept.workload_id);
+    assert_eq!(unkept_row.workload_generation, kept.workload_generation);
+    assert_eq!(unkept_row.label.as_deref(), Some("sleep"));
+
+    assert_eq!(
+        error_code(companion.handle(request(
+            managed_request::Operation::AccountTaskOutput(workload_inspect(
+                &account,
+                &unkept_row,
+            ))
+        ))),
+        ManagedErrorCode::ManagedFeatureUnavailable as i32,
+        "Hosted shell output must not expose a shared terminal buffer"
+    );
+
+    let managed_response::Result::AccountStopReceipts(receipts) = result(companion.handle(
+        request(managed_request::Operation::AccountStop(workload_stop_request(
+            &account,
+            &fence.project_id,
+            &unkept_row,
+        ))),
+    )) else {
+        panic!("Canonical workload stop required")
+    };
+    assert_eq!(receipts.receipts.len(), 1);
+    let receipt = &receipts.receipts[0];
+    assert_eq!(receipt.session_id, launched.session_id);
+    assert_eq!(receipt.run_id, launched.run_id);
+    assert_eq!(receipt.workload_id.as_deref(), Some(first_id.as_str()));
+    assert_eq!(receipt.workload_generation, 1);
+    assert_eq!(receipt.outcome, AccountStopOutcome::Requested as i32);
+    assert_eq!(receipts.status, AccountStopStatus::Partial as i32);
+    wait_rows(&mut companion, &account, &fence.project_id, |rows| rows.is_empty());
+
+    let mut offset = 0;
+    sequence += 1;
+    send_terminal_input(
+        &mut companion,
+        &fence,
+        &launched.session_id,
+        &launched.run_id,
+        &attachment_id,
+        attachment_generation,
+        sequence,
+        b"echo AFTER_$((40+2))\n",
+    );
+    read_terminal_until(
+        &mut companion,
+        &fence,
+        &launched.session_id,
+        &launched.run_id,
+        &attachment_id,
+        attachment_generation,
+        &mut offset,
+        "AFTER_42",
+    );
+    sequence += 1;
+    send_terminal_input(
+        &mut companion,
+        &fence,
+        &launched.session_id,
+        &launched.run_id,
+        &attachment_id,
+        attachment_generation,
+        sequence,
+        b"kill -0 $(cat bgpid) && echo SIBLING_$((6*7))\n",
+    );
+    read_terminal_until(
+        &mut companion,
+        &fence,
+        &launched.session_id,
+        &launched.run_id,
+        &attachment_id,
+        attachment_generation,
+        &mut offset,
+        "SIBLING_42",
+    );
+    sequence += 1;
+    send_terminal_input(
+        &mut companion,
+        &fence,
+        &launched.session_id,
+        &launched.run_id,
+        &attachment_id,
+        attachment_generation,
+        sequence,
+        b"kill $(cat bgpid) 2>/dev/null || true\n",
+    );
+
+    sequence += 1;
+    send_terminal_input(
+        &mut companion,
+        &fence,
+        &launched.session_id,
+        &launched.run_id,
+        &attachment_id,
+        attachment_generation,
+        sequence,
+        b"/bin/sleep 30\n",
+    );
+    let rows = wait_rows(&mut companion, &account, &fence.project_id, |rows| {
+        rows.len() == 1 && rows[0].workload_generation == 2
+    });
+    let successor = rows[0].clone();
+    let successor_id = successor.workload_id.clone().expect("Successor workload ID");
+    assert_ne!(successor_id, first_id);
+    assert_eq!(successor.session_id, launched.session_id);
+    assert_eq!(successor.workload_generation, 2);
+    assert_eq!(successor.retained, Some(false));
+    assert_eq!(successor.label, None);
+    assert_eq!(successor.agent_alias, None);
+    assert_eq!(successor.writer_attached, Some(true));
+
+    assert_eq!(
+        error_code(companion.handle(request(
+            managed_request::Operation::AgentRetention(workload_retention_request(
+                &fence,
+                &first,
+                Some(true),
+            ))
+        ))),
+        ManagedErrorCode::ManagedStaleAttachment as i32
+    );
+    assert_eq!(
+        error_code(companion.handle(request(
+            managed_request::Operation::AccountTaskRename(workload_rename_request(
+                &account,
+                &first,
+                "stale",
+            ))
+        ))),
+        ManagedErrorCode::ManagedStaleAttachment as i32
+    );
+    assert_eq!(
+        error_code(companion.handle(request(
+            managed_request::Operation::AccountTaskOutput(workload_inspect(&account, &first))
+        ))),
+        ManagedErrorCode::ManagedStaleAttachment as i32
+    );
+    assert_eq!(
+        error_code(companion.handle(request(
+            managed_request::Operation::AccountCatalogInspect(workload_inspect(&account, &first))
+        ))),
+        ManagedErrorCode::ManagedStaleAttachment as i32
+    );
+    assert_eq!(
+        error_code(companion.handle(request(managed_request::Operation::AccountStop(
+            workload_stop_request(&account, &fence.project_id, &first)
+        )))),
+        ManagedErrorCode::ManagedStaleAttachment as i32
+    );
+    let rows = catalog_rows(&mut companion, &account, &fence.project_id);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].workload_id.as_deref(), Some(successor_id.as_str()));
+    assert_eq!(rows[0].workload_generation, 2);
+    assert_eq!(rows[0].retained, Some(false));
+    assert_eq!(rows[0].label, None);
+
+    let managed_response::Result::AccountStopReceipts(receipts) = result(companion.handle(
+        request(managed_request::Operation::AccountStop(workload_stop_request(
+            &account,
+            &fence.project_id,
+            &rows[0],
+        ))),
+    )) else {
+        panic!("Successor stop required")
+    };
+    assert_eq!(receipts.receipts.len(), 1);
+    assert_eq!(
+        receipts.receipts[0].workload_id.as_deref(),
+        Some(successor_id.as_str())
+    );
+    assert_eq!(receipts.receipts[0].workload_generation, 2);
+    wait_rows(&mut companion, &account, &fence.project_id, |rows| rows.is_empty());
+    companion.terminals.disconnect(&fence.connection_id);
+}
+
+#[cfg(unix)]
+#[test]
+fn explicit_workload_retains_resumes_detached_unkeep_and_logs() {
+    let root = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let (mut companion, fence, account) = guarded_workload_companion(root.path(), state.path());
+    let managed_response::Result::TerminalState(launched) = result(companion.handle(request(
+        managed_request::Operation::TerminalLaunch(TerminalLaunch {
+            fence: Some(fence.clone()),
+            session_id: Uuid::new_v4().to_string(),
+            executable: "/bin/sh".into(),
+            arguments: vec![
+                "-c".into(),
+                "printf 'EXPLICIT_MARKER\\n'; IFS= read -r line; printf 'GOT=%s\\n' \"$line\"; exec /bin/sleep 30".into(),
+            ],
+            columns: 80,
+            rows: 24,
+            guarded: true,
+            session_kind: Some(TerminalSessionKind::Command as i32),
+            ..Default::default()
+        }),
+    ))) else {
+        panic!("Explicit guarded launch required")
+    };
+    assert_eq!(
+        launched.workload_id.as_deref(),
+        Some(launched.session_id.as_str())
+    );
+    assert_eq!(launched.workload_generation, 1);
+    assert_eq!(launched.retained, Some(true));
+    assert!(!launched.attachment_id.is_empty());
+
+    let mut sequence = 0;
+    sequence += 1;
+    send_terminal_input(
+        &mut companion,
+        &fence,
+        &launched.session_id,
+        &launched.run_id,
+        &launched.attachment_id,
+        launched.attachment_generation,
+        sequence,
+        b"hello\n",
+    );
+    let mut offset = 0;
+    let seen = read_terminal_until(
+        &mut companion,
+        &fence,
+        &launched.session_id,
+        &launched.run_id,
+        &launched.attachment_id,
+        launched.attachment_generation,
+        &mut offset,
+        "GOT=hello",
+    );
+    assert!(seen.contains("EXPLICIT_MARKER"));
+    let rows = catalog_rows(&mut companion, &account, &fence.project_id);
+    assert_eq!(rows.len(), 1);
+    let row = rows[0].clone();
+    assert_eq!(row.session_id, launched.session_id);
+    assert_eq!(row.run_id, launched.run_id);
+    assert_eq!(row.kind, "command");
+    assert_eq!(row.policy, "guarded");
+    assert_eq!(row.state, "live");
+    assert_eq!(row.program.as_deref(), Some("sh"));
+    assert_eq!(row.label, None);
+    assert_eq!(row.workload_id.as_deref(), Some(launched.session_id.as_str()));
+    assert_eq!(row.workload_generation, 1);
+    assert_eq!(row.retained, Some(true));
+    assert_eq!(row.writer_attached, Some(true));
+    assert_eq!(row.logs_available, Some(true));
+    assert_eq!(row.attachment_generation, launched.attachment_generation);
+
+    let managed_response::Result::AccountTaskOutput(logs) = result(companion.handle(request(
+        managed_request::Operation::AccountTaskOutput(workload_inspect(&account, &row)),
+    ))) else {
+        panic!("Explicit run logs required")
+    };
+    let text = String::from_utf8_lossy(&logs.output);
+    assert!(text.contains("EXPLICIT_MARKER"));
+    assert!(text.contains("GOT=hello"));
+
+    let managed_response::Result::AccountCatalogRow(renamed) = result(companion.handle(request(
+        managed_request::Operation::AccountTaskRename(workload_rename_request(
+            &account,
+            &row,
+            "Renamed explicit",
+        )),
+    ))) else {
+        panic!("Explicit rename required")
+    };
+    assert_eq!(renamed.label.as_deref(), Some("Renamed explicit"));
+    assert_eq!(renamed.workload_id.as_deref(), Some(launched.session_id.as_str()));
+    assert_eq!(renamed.workload_generation, 1);
+    let rows = catalog_rows(&mut companion, &account, &fence.project_id);
+    let row = rows[0].clone();
+    assert_eq!(row.label.as_deref(), Some("Renamed explicit"));
+
+    let managed_response::Result::ResolvedAgent(kept) = result(companion.handle(request(
+        managed_request::Operation::AgentRetention(workload_retention_request(
+            &fence,
+            &row,
+            Some(true),
+        )),
+    ))) else {
+        panic!("Explicit keep required")
+    };
+    assert_eq!(kept.workload_id.as_deref(), Some(launched.session_id.as_str()));
+    assert_eq!(kept.workload_generation, 1);
+    assert_eq!(kept.retained, Some(true));
+    let managed_response::Result::ResolvedAgent(repeated_keep) = result(companion.handle(
+        request(managed_request::Operation::AgentRetention(
+            workload_retention_request(&fence, &row, Some(true)),
+        )),
+    )) else {
+        panic!("Explicit repeated keep required")
+    };
+    assert_eq!(repeated_keep.workload_id, kept.workload_id);
+    assert_eq!(repeated_keep.workload_generation, kept.workload_generation);
+
+    let detached = terminal_call(
+        &mut companion,
+        terminal_control(
+            &fence,
+            &launched.session_id,
+            &launched.run_id,
+            TerminalAction::TerminalDetach,
+            &launched.attachment_id,
+            launched.attachment_generation,
+        ),
+    )
+    .expect("Detach must succeed");
+    assert_eq!(detached.processes_active, Some(true));
+    let rows = catalog_rows(&mut companion, &account, &fence.project_id);
+    assert_eq!(rows.len(), 1);
+    let detached_row = rows[0].clone();
+    assert_eq!(detached_row.writer_attached, Some(false));
+    assert_eq!(detached_row.retained, Some(true));
+    assert_eq!(detached_row.workload_id, kept.workload_id);
+    assert_eq!(detached_row.workload_generation, 1);
+    assert_eq!(detached_row.label.as_deref(), Some("Renamed explicit"));
+    assert_eq!(detached_row.logs_available, Some(true));
+
+    assert_eq!(
+        error_code(companion.handle(request(
+            managed_request::Operation::AgentRetention(workload_retention_request(
+                &fence,
+                &detached_row,
+                Some(false),
+            ))
+        ))),
+        ManagedErrorCode::ManagedConflict as i32,
+        "Detached retained work must be resumed before unkeep"
+    );
+    let rows = catalog_rows(&mut companion, &account, &fence.project_id);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].retained, Some(true));
+    assert_eq!(rows[0].writer_attached, Some(false));
+
+    let mut resume = terminal_control(
+        &fence,
+        &launched.session_id,
+        &launched.run_id,
+        TerminalAction::TerminalAttach,
+        "",
+        0,
+    );
+    resume.workload_id = detached_row.workload_id.clone();
+    resume.workload_generation = detached_row.workload_generation;
+    let attached = terminal_call(&mut companion, resume).expect("Resume attach must succeed");
+    assert_eq!(
+        attached.workload_id.as_deref(),
+        Some(launched.session_id.as_str())
+    );
+    assert_eq!(attached.workload_generation, 1);
+    assert_eq!(attached.retained, Some(true));
+    assert_eq!(attached.processes_active, Some(true));
+    assert!(attached.attachment_generation > launched.attachment_generation);
+    assert_ne!(attached.attachment_id, launched.attachment_id);
+    let rows = catalog_rows(&mut companion, &account, &fence.project_id);
+    assert_eq!(rows.len(), 1);
+    let resumed = rows[0].clone();
+    assert_eq!(resumed.writer_attached, Some(true));
+    assert_eq!(resumed.retained, Some(true));
+    assert_eq!(resumed.workload_id.as_deref(), Some(launched.session_id.as_str()));
+    assert_eq!(resumed.workload_generation, 1);
+    assert_eq!(resumed.attachment_generation, attached.attachment_generation);
+    let mut read = terminal_control(
+        &fence,
+        &launched.session_id,
+        &launched.run_id,
+        TerminalAction::TerminalRead,
+        &attached.attachment_id,
+        attached.attachment_generation,
+    );
+    read.output_offset = 0;
+    let state = terminal_call(&mut companion, read).expect("Resumed read must succeed");
+    assert!(String::from_utf8_lossy(&state.output).contains("EXPLICIT_MARKER"));
+
+    let managed_response::Result::ResolvedAgent(unkept) = result(companion.handle(request(
+        managed_request::Operation::AgentRetention(workload_retention_request(
+            &fence,
+            &resumed,
+            Some(false),
+        )),
+    ))) else {
+        panic!("Attached explicit unkeep required")
+    };
+    assert_eq!(unkept.workload_id.as_deref(), Some(launched.session_id.as_str()));
+    assert_eq!(unkept.workload_generation, 1);
+    assert_eq!(unkept.retained, Some(false));
+    assert_eq!(unkept.writer_attached, Some(true));
+
+    companion.terminals.disconnect(&fence.connection_id);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if catalog_rows(&mut companion, &account, &fence.project_id).is_empty() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Unretained explicit workload must stop and disappear on disconnect"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn explicit_stop_targets_only_the_requested_workload() {
+    let root = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let (mut companion, fence, account) = guarded_workload_companion(root.path(), state.path());
+    let mut launch = |companion: &mut Companion| -> TerminalState {
+        let reply = companion.handle(request(managed_request::Operation::TerminalLaunch(
+            TerminalLaunch {
+                fence: Some(fence.clone()),
+                session_id: Uuid::new_v4().to_string(),
+                executable: "/bin/sleep".into(),
+                arguments: vec!["30".into()],
+                columns: 80,
+                rows: 24,
+                guarded: true,
+                session_kind: Some(TerminalSessionKind::Command as i32),
+                ..Default::default()
+            },
+        )));
+        let managed_response::Result::TerminalState(state) = result(reply) else {
+            panic!("Explicit guarded launch required")
+        };
+        state
+    };
+    let first_run = launch(&mut companion);
+    let second_run = launch(&mut companion);
+    let rows = catalog_rows(&mut companion, &account, &fence.project_id);
+    assert_eq!(rows.len(), 2);
+    let first = rows
+        .iter()
+        .find(|row| row.session_id == first_run.session_id)
+        .unwrap()
+        .clone();
+    let second = rows
+        .iter()
+        .find(|row| row.session_id == second_run.session_id)
+        .unwrap()
+        .clone();
+    assert_eq!(first.workload_id.as_deref(), Some(first_run.session_id.as_str()));
+    assert_eq!(second.workload_id.as_deref(), Some(second_run.session_id.as_str()));
+    assert_eq!(first.retained, Some(true));
+    assert_eq!(second.retained, Some(true));
+
+    let managed_response::Result::AccountStopReceipts(receipts) = result(companion.handle(
+        request(managed_request::Operation::AccountStop(workload_stop_request(
+            &account,
+            &fence.project_id,
+            &first,
+        ))),
+    )) else {
+        panic!("Targeted stop required")
+    };
+    assert_eq!(receipts.receipts.len(), 1);
+    assert_eq!(receipts.receipts[0].session_id, first_run.session_id);
+    assert_eq!(
+        receipts.receipts[0].workload_id.as_deref(),
+        Some(first_run.session_id.as_str())
+    );
+    assert_eq!(receipts.receipts[0].outcome, AccountStopOutcome::Requested as i32);
+    assert_eq!(receipts.status, AccountStopStatus::Partial as i32);
+
+    let rows = wait_rows(&mut companion, &account, &fence.project_id, |rows| {
+        rows.len() == 1 && rows[0].session_id == second_run.session_id
+    });
+    let remaining = rows[0].clone();
+    assert_eq!(remaining.workload_id.as_deref(), Some(second_run.session_id.as_str()));
+    assert_eq!(remaining.workload_generation, 1);
+    assert_eq!(remaining.retained, Some(true));
+    assert_eq!(remaining.writer_attached, Some(true));
+    assert_eq!(remaining.logs_available, Some(true));
+
+    assert_eq!(
+        error_code(companion.handle(request(managed_request::Operation::AccountStop(
+            workload_stop_request(&account, &fence.project_id, &first)
+        )))),
+        ManagedErrorCode::ManagedStaleAttachment as i32
+    );
+    let mut read = terminal_control(
+        &fence,
+        &second_run.session_id,
+        &second_run.run_id,
+        TerminalAction::TerminalRead,
+        &second_run.attachment_id,
+        second_run.attachment_generation,
+    );
+    read.output_offset = 0;
+    let state = terminal_call(&mut companion, read).expect("Untargeted run read required");
+    assert_eq!(state.processes_active, Some(true));
+    assert_eq!(state.workload_id.as_deref(), Some(second_run.session_id.as_str()));
+
+    let managed_response::Result::AccountStopReceipts(receipts) = result(companion.handle(
+        request(managed_request::Operation::AccountStop(workload_stop_request(
+            &account,
+            &fence.project_id,
+            &remaining,
+        ))),
+    )) else {
+        panic!("Second targeted stop required")
+    };
+    assert_eq!(receipts.receipts.len(), 1);
+    assert_eq!(receipts.receipts[0].session_id, second_run.session_id);
+    wait_rows(&mut companion, &account, &fence.project_id, |rows| rows.is_empty());
 }

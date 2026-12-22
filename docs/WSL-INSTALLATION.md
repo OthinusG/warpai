@@ -279,9 +279,16 @@ With WSL configured as above, Warpai provides the same core experience as a loca
 From a participating Bash or Zsh shell in Warpai, use
 `warpai run program arguments --name task1`. Detach with Ctrl+B followed by q,
 or edit **Detach guarded task** in **Settings > Keys**. You can also close the
-desktop. Reopen the same distribution and user to use `warpai list`,
-`warpai resume task1` and `warpai stop task1`. WSL shutdown or distribution
-termination ends the original process.
+desktop. Reopen the same distribution and user to manage tasks from
+**Warpai Processes** with Keep, Unkeep, Resume, Rename and Stop, or use
+`warpai list`, `warpai resume task1` and `warpai stop task1`. Unkeep requires
+an attached writer; resume a detached retained task first. An exited task is
+removed from the live view. WSL shutdown or distribution termination ends the
+original process.
 
-Use `--background` at launch, `warpai logs task1` to inspect retained output,
-or `warpai rename task1 task2` to change its label.
+Direct foreground commands in supported WSL shells also appear as managed
+workloads in **Warpai Processes**. **Agents** handles collaboration, Send to
+Agent and History; retention controls do not require an Agent registration.
+Use `--background` at launch, `warpai list --json` for machine-readable current
+workloads, `warpai logs task1` to inspect isolated retained output when
+available, or `warpai rename task1 task2` to change its display label.

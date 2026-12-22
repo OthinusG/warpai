@@ -70,23 +70,129 @@ pub enum SshConnection {
         session: String,
     },
 }
-/// Apply the same time and output limits to local and remote control calls.
-pub async fn guarded_output(mut command: Command, epoch: Option<u64>) -> Result<(i32, Vec<u8>), ConnectionError> {
-    use tokio::io::AsyncReadExt;
-    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
-        .spawn().map_err(|_| ConnectionError::SshUnavailable)?;
-    let stdout = child.stdout.take().ok_or(ConnectionError::ConnectionLost)?;
-    tokio::time::timeout(std::time::Duration::from_secs(15), async {
-        let mut bytes = Vec::new();
-        stdout.take(1024 * 1024 + 1).read_to_end(&mut bytes).await
-            .map_err(|_| ConnectionError::ConnectionLost)?;
-        if bytes.len() > 1024 * 1024 {
-            return Err(ConnectionError::InvalidInput);
+/// Stable control-channel result codes. Raw stderr is never surfaced or retained.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlFailure {
+    MissingGuardian,
+    NoManagedOwner,
+    NameCollision,
+    StaleTarget,
+    UnsupportedPeer,
+    LostReply,
+    InvalidTarget,
+    PermissionDenied,
+    CapacityExceeded,
+    Conflict,
+    Unavailable,
+}
+impl ControlFailure {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::MissingGuardian => "missing_guardian",
+            Self::NoManagedOwner => "no_managed_owner",
+            Self::NameCollision => "name_collision",
+            Self::StaleTarget => "stale_target",
+            Self::UnsupportedPeer => "unsupported_peer",
+            Self::LostReply => "lost_reply",
+            Self::InvalidTarget => "invalid_target",
+            Self::PermissionDenied => "permission_denied",
+            Self::CapacityExceeded => "capacity_exceeded",
+            Self::Conflict => "conflict",
+            Self::Unavailable => "unavailable",
         }
+    }
+    fn parse(value: &str) -> Option<Self> {
+        Some(match value.trim() {
+            "missing_guardian" => Self::MissingGuardian,
+            "no_managed_owner" => Self::NoManagedOwner,
+            "name_collision" => Self::NameCollision,
+            "stale_target" => Self::StaleTarget,
+            "unsupported_peer" => Self::UnsupportedPeer,
+            "lost_reply" => Self::LostReply,
+            "invalid_target" => Self::InvalidTarget,
+            "permission_denied" => Self::PermissionDenied,
+            "capacity_exceeded" => Self::CapacityExceeded,
+            "conflict" => Self::Conflict,
+            "unavailable" => Self::Unavailable,
+            _ => return None,
+        })
+    }
+}
+const CONTROL_MARKER: &[u8] = b"warpai-control-result:";
+const CONTROL_MARKER_LIMIT: usize = 128;
+const CONTROL_STDERR_LIMIT: usize = 8192;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControlOutput {
+    pub status: i32,
+    pub stdout: Vec<u8>,
+    pub failure: Option<ControlFailure>,
+}
+
+/// Apply the same time and output limits to local and remote control calls.
+/// Both pipes are bounded and drained concurrently; only structured result codes leave stderr.
+pub async fn guarded_control(mut command: Command, epoch: Option<u64>) -> Result<ControlOutput, ConnectionError> {
+    use tokio::io::AsyncReadExt;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| ConnectionError::SshUnavailable)?;
+    let stdout = child.stdout.take().ok_or(ConnectionError::ConnectionLost)?;
+    let stderr = child.stderr.take().ok_or(ConnectionError::ConnectionLost)?;
+    let result = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        let read_out = async {
+            let mut bytes = Vec::new();
+            stdout.take(1024 * 1024 + 1).read_to_end(&mut bytes).await
+                .map_err(|_| ConnectionError::ConnectionLost)?;
+            if bytes.len() > 1024 * 1024 {
+                return Err(ConnectionError::InvalidInput);
+            }
+            Ok::<_, ConnectionError>(bytes)
+        };
+        let read_err = async {
+            let mut bytes = Vec::new();
+            stderr.take(CONTROL_STDERR_LIMIT as u64 + 1).read_to_end(&mut bytes).await
+                .map_err(|_| ConnectionError::ConnectionLost)?;
+            if bytes.len() > CONTROL_STDERR_LIMIT {
+                bytes.truncate(CONTROL_STDERR_LIMIT);
+            }
+            Ok::<_, ConnectionError>(bytes)
+        };
+        let (stdout, stderr) = tokio::try_join!(read_out, read_err)?;
         let status = child.wait().await.map_err(|_| ConnectionError::ConnectionLost)?;
         check_ssh_access(epoch)?;
-        Ok((status.code().unwrap_or(-1), bytes))
-    }).await.map_err(|_| ConnectionError::ConnectionLost)?
+        let code = status.code().unwrap_or(-1);
+        let failure = (code != 0).then(|| {
+            stderr
+                .split(|byte| *byte == b'\n' || *byte == b'\r')
+                .filter_map(|line| {
+                    line.strip_prefix(CONTROL_MARKER)
+                })
+                .take(1)
+                .filter(|value| value.len() <= CONTROL_MARKER_LIMIT)
+                .and_then(|value| std::str::from_utf8(value).ok())
+                .and_then(ControlFailure::parse)
+        }).flatten();
+        Ok(ControlOutput { status: code, stdout, failure })
+    })
+    .await;
+    match result {
+        Ok(Ok(output)) => Ok(output),
+        Ok(Err(error)) => Err(error),
+        Err(_) => {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            Err(ConnectionError::ConnectionLost)
+        }
+    }
+}
+
+/// Compatibility tuple view for callers that only inspect status and bounded stdout.
+pub async fn guarded_output(command: Command, epoch: Option<u64>) -> Result<(i32, Vec<u8>), ConnectionError> {
+    guarded_control(command, epoch).await.map(|output| (output.status, output.stdout))
 }
 impl SshConnection {
     pub async fn guardian_cli(
@@ -96,6 +202,15 @@ impl SshConnection {
     ) -> Result<(i32, Vec<u8>), ConnectionError> {
         let epoch = connection_epoch(self)?;
         guarded_output(profile.guardian_cli_command(self, arguments, false)?, epoch).await
+    }
+
+    pub async fn guardian_control(
+        &self,
+        profile: &SshProfile,
+        arguments: &[&str],
+    ) -> Result<ControlOutput, ConnectionError> {
+        let epoch = connection_epoch(self)?;
+        guarded_control(profile.guardian_cli_command(self, arguments, false)?, epoch).await
     }
 
     pub fn guardian_resume_argv(

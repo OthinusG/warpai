@@ -444,6 +444,7 @@ pub async fn verify_detached_agent_delivery(
             fence: Some(account.clone()),
             session_id: receiver_run.session_id.clone(),
             run_id: receiver_run.run_id.clone(),
+            ..Default::default()
         })).await;
         let managed_response::Result::AccountCatalogRow(row) = result else {
             panic!("Guarded Agent catalog inspect failed: {result:?}");

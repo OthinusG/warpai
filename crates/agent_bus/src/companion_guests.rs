@@ -11,9 +11,29 @@ use std::os::unix::fs::MetadataExt;
 struct Process {
     parent: u32,
     group: u32,
+    session: u32,
     tty: i64,
     foreground: i64,
     started: u64,
+    program: String,
+}
+
+/// Bounded, shell-safe program basename; never includes arguments or paths.
+fn sanitize_program(value: &str) -> String {
+    let value = value.rsplit(['/', '\\']).next().unwrap_or(value);
+    let value: String = value
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(128)
+        .collect();
+    if value.is_empty() { "process".into() } else { value }
+}
+
+fn path_program(path: &Path) -> Option<String> {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .map(sanitize_program)
+        .filter(|name| name != "process")
 }
 
 pub(super) fn distribution_namespace(distribution: &str) -> std::io::Result<String> {
@@ -42,7 +62,14 @@ fn process(pid: u32) -> std::io::Result<Process> {
         return Err(std::io::ErrorKind::PermissionDenied.into());
     }
     let stat = std::fs::read_to_string(directory.join("stat"))?;
-    parse_stat(&stat)
+    let mut process = parse_stat(&stat)?;
+    if let Some(program) = std::fs::read_link(directory.join("exe"))
+        .ok()
+        .and_then(|path| path_program(&path))
+    {
+        process.program = program;
+    }
+    Ok(process)
 }
 
 #[cfg(target_os = "linux")]
@@ -51,21 +78,20 @@ fn parse_stat(stat: &str) -> std::io::Result<Process> {
     if stat.len() > 16384 {
         return Err(invalid());
     }
-    let fields: Vec<_> = stat
-        .rsplit_once(')')
-        .ok_or_else(invalid)?
-        .1
-        .split_whitespace()
-        .collect();
+    let (_, rest) = stat.split_once('(').ok_or_else(invalid)?;
+    let (comm, rest) = rest.rsplit_once(')').ok_or_else(invalid)?;
+    let fields: Vec<_> = rest.split_whitespace().collect();
     if fields.len() < 20 || matches!(fields[0], "Z" | "X" | "x") {
         return Err(invalid());
     }
     Ok(Process {
         parent: fields[1].parse().map_err(|_| invalid())?,
         group: fields[2].parse().map_err(|_| invalid())?,
+        session: fields[3].parse().map_err(|_| invalid())?,
         tty: fields[4].parse().map_err(|_| invalid())?,
         foreground: fields[5].parse().map_err(|_| invalid())?,
         started: fields[19].parse().map_err(|_| invalid())?,
+        program: sanitize_program(comm),
     })
 }
 
@@ -107,12 +133,28 @@ fn process(pid: u32) -> std::io::Result<Process> {
         || info.pbi_status == 5 /* SZOMB */ {
         return Err(std::io::ErrorKind::PermissionDenied.into());
     }
-    Ok(Process { parent: info.pbi_ppid, group: info.pbi_pgid,
+    let session = unsafe { libc::getsid(pid as i32) };
+    if session < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut path = [0u8; 4096];
+    let length = unsafe { libc::proc_pidpath(pid as i32, path.as_mut_ptr().cast(), path.len() as u32) };
+    let program = (length > 0)
+        .then(|| std::str::from_utf8(&path[..length as usize]).ok())
+        .flatten()
+        .and_then(|path| path_program(Path::new(path)))
+        .unwrap_or_else(|| {
+            let bytes: Vec<u8> = info.pbi_name.iter().map(|&byte| byte as u8).collect();
+            let end = bytes.iter().position(|&byte| byte == 0).unwrap_or(bytes.len());
+            sanitize_program(&String::from_utf8_lossy(&bytes[..end]))
+        });
+    Ok(Process { parent: info.pbi_ppid, group: info.pbi_pgid, session: session as u32,
         tty: if info.e_tdev == u32::MAX { 0 } else { i64::from(info.e_tdev) },
         foreground: i64::from(info.e_tpgid),
         started: info.pbi_start_tvsec.checked_mul(1_000_000)
             .and_then(|value| value.checked_add(info.pbi_start_tvusec))
             .ok_or(std::io::ErrorKind::InvalidData)?,
+        program,
     })
 }
 
@@ -148,13 +190,17 @@ fn process(pid: u32) -> std::io::Result<Process> {
     unsafe { GetProcessTimes(*handle, &mut created, &mut exited, &mut kernel, &mut user) }
         .map_err(std::io::Error::other)?;
     let snapshot = process_snapshot(pid)?;
-    let parent = snapshot.process(sysinfo::Pid::from_u32(pid)).and_then(|value| value.parent())
+    let entry = snapshot.process(sysinfo::Pid::from_u32(pid));
+    let parent = entry.and_then(|value| value.parent())
         .ok_or(std::io::ErrorKind::PermissionDenied)?.as_u32();
+    let program = entry.and_then(|value| value.exe()).and_then(path_program)
+        .unwrap_or_else(|| "process".into());
     let mut status = 0;
     unsafe { GetExitCodeProcess(*handle, &mut status) }.map_err(std::io::Error::other)?;
     if status != 259 /* STILL_ACTIVE */ { return Err(std::io::ErrorKind::NotFound.into()); }
-    Ok(Process { parent, group: 0, tty: 0, foreground: 0,
-        started: (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime) })
+    Ok(Process { parent, group: 0, session: 0, tty: 0, foreground: 0,
+        started: (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime),
+        program })
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -215,6 +261,232 @@ pub(super) fn owns_foreground(owner: &GuestOwner, leader: u32) -> bool {
         && process(owner.pid).is_ok_and(|p| p.started == owner.started
             && p.tty != 0 && p.group == owner.pid && p.foreground == i64::from(owner.pid))
         && unsafe { libc::getsid(owner.pid as i32) } == leader as i32
+}
+
+/// One verified native foreground process group in a Guardian-owned shell PTY.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct NativeForeground {
+    pub(super) group: u32,
+    pub(super) started: u64,
+    pub(super) session: u32,
+    pub(super) tty: i64,
+    pub(super) program: String,
+    pub(super) members: Vec<(u32, u64)>,
+}
+
+/// Confirmed shell prompt, a verified foreground job, or an unavailable observation.
+#[derive(Clone, Debug)]
+pub(super) enum ForegroundObservation {
+    Idle,
+    Job(NativeForeground),
+    Unavailable,
+    Unsupported,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NativePresence {
+    Present,
+    Gone,
+    Unknown,
+}
+
+/// Reconfirm a captured job generation without trusting a reused PID alone.
+#[cfg(unix)]
+pub(super) fn native_presence(native: &NativeForeground) -> NativePresence {
+    let mut unknown = false;
+    for (pid, started) in &native.members {
+        match process(*pid) {
+            Ok(current)
+                if current.started == *started
+                    && current.group == native.group
+                    && current.session == native.session
+                    && current.tty == native.tty =>
+            {
+                return NativePresence::Present;
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => unknown = true,
+        }
+    }
+    if unknown {
+        NativePresence::Unknown
+    } else {
+        NativePresence::Gone
+    }
+}
+
+#[cfg(not(unix))]
+pub(super) fn native_presence(_native: &NativeForeground) -> NativePresence {
+    NativePresence::Unknown
+}
+
+#[cfg(target_os = "linux")]
+fn group_members(group: u32) -> std::io::Result<Vec<u32>> {
+    let mut members = Vec::new();
+    for (count, entry) in std::fs::read_dir("/proc")?.enumerate() {
+        if count >= 16384 {
+            return Err(std::io::Error::other("Process scan exceeds its bound"));
+        }
+        let entry = entry?;
+        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()) else {
+            continue;
+        };
+        match process(pid) {
+            Ok(process) if process.group == group => {
+                members.push(pid);
+                if members.len() >= 4096 {
+                    return Err(std::io::Error::other("Process group exceeds its bound"));
+                }
+            }
+            Ok(_) => {}
+            Err(error) if matches!(error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(members)
+}
+
+#[cfg(target_os = "macos")]
+fn group_members(group: u32) -> std::io::Result<Vec<u32>> {
+    let mut pids = [0i32; 4096];
+    let bytes = unsafe {
+        libc::proc_listpids(
+            2, /* PROC_PGRP_ONLY */
+            group,
+            pids.as_mut_ptr().cast(),
+            std::mem::size_of_val(&pids) as _,
+        )
+    };
+    if bytes <= 0 || bytes as usize >= std::mem::size_of_val(&pids) || bytes as usize % 4 != 0 {
+        return Err(std::io::Error::other("Owned foreground group is unavailable"));
+    }
+    Ok(pids[..bytes as usize / 4]
+        .iter()
+        .filter(|pid| **pid > 1)
+        .map(|pid| *pid as u32)
+        .collect())
+}
+
+/// True only when every member of the foreground group is a verified control/transport
+/// peer or an ancestor of one. A real job that merely spawns a helper stays visible.
+#[cfg(unix)]
+fn suppressed_foreground(
+    members: &[(u32, u64, String)],
+    suppressed: &HashSet<u32>,
+) -> bool {
+    if members.is_empty() || suppressed.is_empty() {
+        return false;
+    }
+    let pids: HashSet<u32> = members.iter().map(|(pid, _, _)| *pid).collect();
+    let mut allowed = HashSet::new();
+    for peer in suppressed.iter().copied().filter(|pid| pids.contains(pid)) {
+        allowed.insert(peer);
+        let mut current = peer;
+        for _ in 0..32 {
+            let Ok(process) = process(current) else { break };
+            if process.parent <= 1 || !pids.contains(&process.parent) {
+                break;
+            }
+            if !allowed.insert(process.parent) {
+                break;
+            }
+            current = process.parent;
+        }
+    }
+    members.iter().all(|(pid, _, _)| allowed.contains(pid))
+}
+
+/// Observe foreground ownership of a Guardian-owned shell without scanning argv.
+#[cfg(unix)]
+pub(super) fn observe_foreground(
+    pty: &crate::native_pty::NativePty,
+    suppressed: &HashSet<u32>,
+) -> ForegroundObservation {
+    let leader = pty.session_leader();
+    let tty = pty.tty_device() as i64;
+    let foreground = match pty.foreground_group() {
+        Ok(foreground) => foreground,
+        Err(_) => return ForegroundObservation::Unavailable,
+    };
+    if foreground <= 1 || foreground == leader {
+        return ForegroundObservation::Idle;
+    }
+    for attempt in 0..2 {
+        let pids = match group_members(foreground) {
+            Ok(pids) => pids,
+            Err(_) => return ForegroundObservation::Unavailable,
+        };
+        let mut members = Vec::new();
+        let mut unavailable = false;
+        for pid in pids {
+            match process(pid) {
+                Ok(process)
+                    if process.group == foreground
+                        && process.session == leader
+                        && process.tty == tty
+                        && process.tty != 0
+                        && process.foreground == i64::from(foreground)
+                        && process.started > 0 =>
+                {
+                    members.push((pid, process.started, process.program));
+                }
+                Ok(_) => unavailable = true,
+                Err(error) if matches!(error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied) => {
+                    unavailable = true;
+                }
+                Err(_) => return ForegroundObservation::Unavailable,
+            }
+        }
+        members.sort_by_key(|(pid, _, _)| *pid);
+        if members.is_empty() {
+            // A group can disappear between tcgetpgrp and the bounded scan.
+            let now = pty.foreground_group().ok();
+            if now.is_none_or(|now| now <= 1 || now == leader) {
+                return ForegroundObservation::Idle;
+            }
+            if attempt == 1 {
+                return ForegroundObservation::Unavailable;
+            }
+            continue;
+        }
+        if unavailable {
+            if attempt == 1 {
+                return ForegroundObservation::Unavailable;
+            }
+            continue;
+        }
+        if suppressed_foreground(&members, suppressed) {
+            return ForegroundObservation::Idle;
+        }
+        let leader_entry = members.iter().find(|(pid, _, _)| *pid == foreground);
+        let started = leader_entry
+            .map(|(_, started, _)| *started)
+            .unwrap_or_else(|| members.iter().map(|(_, started, _)| *started).min().unwrap_or(0));
+        let program = leader_entry
+            .map(|(_, _, program)| program.clone())
+            .or_else(|| members.first().map(|(_, _, program)| program.clone()))
+            .unwrap_or_else(|| "process".into());
+        return ForegroundObservation::Job(NativeForeground {
+            group: foreground,
+            started,
+            session: leader,
+            tty,
+            program: sanitize_program(&program),
+            members: members.into_iter().map(|(pid, started, _)| (pid, started)).collect(),
+        });
+    }
+    ForegroundObservation::Unavailable
+}
+
+#[cfg(not(unix))]
+pub(super) fn observe_foreground(
+    _pty: &crate::native_pty::NativePty,
+    _suppressed: &HashSet<u32>,
+) -> ForegroundObservation {
+    ForegroundObservation::Unsupported
 }
 
 struct Guest {

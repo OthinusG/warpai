@@ -1122,6 +1122,7 @@ mod tests {
                 target: Some(AccountStopTarget {
                     session_id: second.session_id.clone(),
                     run_id: second.run_id.clone(),
+                    ..Default::default()
                 }),
                 project_id: String::new(),
             }))
@@ -1180,6 +1181,7 @@ mod tests {
                     fence: Some(fence.clone()),
                     session_id: run.session_id.clone(),
                     run_id: run.run_id.clone(),
+                    ..Default::default()
                 },
             ))
             .await
@@ -1566,6 +1568,7 @@ mod tests {
                         fence: Some(second_account.clone()),
                         session_id: launched.session_id.clone(),
                         run_id: launched.run_id.clone(),
+                        ..Default::default()
                     },
                 ))
                 .await

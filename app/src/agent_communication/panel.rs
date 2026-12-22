@@ -2266,15 +2266,10 @@ impl View for CollaborationPanel {
                         .unwrap_or(crate::ui_components::icons::Icon::Terminal);
                     let record = agent.map(|agent| self.copyable_agent_name(&agent.agent, row.clone(), app))
                         .unwrap_or(record);
-                    let line = Container::new(
+                    Container::new(
                         Flex::row().with_spacing(GAP_ROW).with_child(warpui::elements::ConstrainedBox::new(icon.to_warpui_icon(theme.foreground()).finish()).with_width(SECTION_ICON_WIDTH).with_height(SECTION_ICON_WIDTH).finish())
                             .with_child(Shrinkable::new(1., record).finish()).finish(),
-                    ).with_padding_left(SECTION_ICON_WIDTH + GAP_ROW).finish();
-                    if let Some(controls) = agent.filter(|_| project_overview && self.connected)
-                        .and_then(|a| self.processes.retention_controls(appearance, &a.agent.name))
-                    {
-                        Flex::column().with_spacing(GAP_TIGHT).with_child(line).with_child(controls).finish()
-                    } else { line }
+                    ).with_padding_left(SECTION_ICON_WIDTH + GAP_ROW).finish()
                 } else { record });
             }
             if project_overview && section.title == "Agents" {

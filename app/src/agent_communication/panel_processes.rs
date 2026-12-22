@@ -8,7 +8,8 @@ use warpui::WeakViewHandle;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ProcessAction {
     Open,
-    Retention(String, bool),
+    Keep(String),
+    Unkeep(String),
     New,
     Cancel,
     Create,
@@ -21,8 +22,113 @@ pub(crate) enum ProcessAction {
     Logs(String),
 }
 
+use warp_agent_bus::ssh_files::{ControlFailure, ControlOutput};
+use warp_agent_bus::ssh_remote::ConnectionError;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowProof {
+    AttachedUnkept,
+    AttachedKept,
+    DetachedKept,
+    Legacy,
+    Unknown,
+}
+
+fn row_proof(row: &GuardedProcess) -> RowProof {
+    if row.state != "live" {
+        return RowProof::Unknown;
+    }
+    match (row.attached, row.retained) {
+        (Some(true), Some(false)) => RowProof::AttachedUnkept,
+        (Some(true), Some(true)) => RowProof::AttachedKept,
+        (Some(false), Some(true)) => RowProof::DetachedKept,
+        (Some(_), None) if row.logs_available.is_none() => RowProof::Legacy,
+        _ => RowProof::Unknown,
+    }
+}
+
 fn process_can_resume(row: &GuardedProcess) -> bool {
-    row.state == "live" && row.attached != Some(true)
+    matches!(row_proof(row), RowProof::DetachedKept)
+}
+
+fn process_logs_available(row: &GuardedProcess, proof: RowProof) -> bool {
+    match proof {
+        RowProof::AttachedUnkept | RowProof::AttachedKept | RowProof::DetachedKept => {
+            row.logs_available == Some(true)
+        }
+        RowProof::Legacy => row.logs_available.is_none() && row.program.is_some(),
+        RowProof::Unknown => false,
+    }
+}
+
+fn connection_failure(error: ConnectionError) -> ControlFailure {
+    match error {
+        ConnectionError::ConnectionLost | ConnectionError::DeliveryUnknown => {
+            ControlFailure::LostReply
+        }
+        ConnectionError::CompanionUnavailable
+        | ConnectionError::SshUnavailable
+        | ConnectionError::SshAuthenticationUnavailable => ControlFailure::MissingGuardian,
+        ConnectionError::IncompatibleVersion | ConnectionError::FeatureUnavailable => {
+            ControlFailure::UnsupportedPeer
+        }
+        ConnectionError::NotFound => ControlFailure::NoManagedOwner,
+        ConnectionError::Conflict => ControlFailure::Conflict,
+        ConnectionError::StaleAttachment => ControlFailure::StaleTarget,
+        ConnectionError::InvalidInput | ConnectionError::InvalidProfile => {
+            ControlFailure::InvalidTarget
+        }
+        ConnectionError::PermissionDenied => ControlFailure::PermissionDenied,
+        ConnectionError::CapacityExceeded => ControlFailure::CapacityExceeded,
+    }
+}
+
+fn failure_message(failure: ControlFailure) -> &'static str {
+    match failure {
+        ControlFailure::MissingGuardian => "Guardian is unavailable on this host.",
+        ControlFailure::NoManagedOwner => "This process is outside a managed terminal.",
+        ControlFailure::NameCollision => "More than one process matches.",
+        ControlFailure::StaleTarget => "The process or connection changed.",
+        ControlFailure::UnsupportedPeer => "Update Companion to manage this process.",
+        ControlFailure::LostReply => "Retention status is unknown. Keep the pane open.",
+        ControlFailure::InvalidTarget => "The selected process is no longer valid.",
+        ControlFailure::PermissionDenied => "Permission denied.",
+        ControlFailure::CapacityExceeded => "The host has reached its managed process limit.",
+        ControlFailure::Conflict => "The process changed before the request completed.",
+        ControlFailure::Unavailable => "The process request could not be completed.",
+    }
+}
+
+fn row_title(row: &GuardedProcess) -> String {
+    row.name
+        .as_deref()
+        .or(row.program.as_deref())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| row.id.chars().take(8).collect())
+}
+
+fn row_subtitle(row: &GuardedProcess, title: &str) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(program) = row
+        .program
+        .as_deref()
+        .filter(|program| !program.is_empty() && *program != title)
+    {
+        parts.push(program.to_owned());
+    }
+    if let Some(alias) = row.agent_alias.as_deref().filter(|alias| {
+        !alias.is_empty()
+            && *alias != title
+            && Some(*alias) != row.program.as_deref()
+    }) {
+        parts.push(warpui::localization::format_text(
+            "Agent alias: {}",
+            &[("0", alias)],
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 #[derive(Clone, PartialEq)]
@@ -43,12 +149,19 @@ impl Target {
         }
     }
 
-    async fn cli(&self, args: &[&str]) -> Option<(i32, Vec<u8>)> {
+    /// Send every panel command with the structured result marker first.
+    /// Only bounded status and stdout cross this boundary; raw stderr never does.
+    async fn control(&self, arguments: &[&str]) -> Result<ControlOutput, ConnectionError> {
+        let mut args = Vec::with_capacity(arguments.len() + 1);
+        args.push("--control-result");
+        args.extend_from_slice(arguments);
         match self {
-            Self::Remote(profile, connection) => connection.guardian_cli(profile, args).await.ok(),
+            Self::Remote(profile, connection) => {
+                connection.guardian_control(profile, &args).await
+            }
             Self::Local(directory, path) => {
-                let mut command = local_control(args)?;
-                if args.first() == Some(&"run") {
+                let mut command = local_control(&args).ok_or(ConnectionError::SshUnavailable)?;
+                if args.get(1) == Some(&"run") {
                     if let Some(path) = path {
                         command.env("PATH", path);
                     }
@@ -58,17 +171,15 @@ impl Target {
                     .kill_on_drop(true)
                     .env_remove("VIBE_MCP_SERVERS");
                 warp_agent_bus::session::without_terminal_binding(&mut command);
-                warp_agent_bus::ssh_files::guarded_output(command, None)
-                    .await
-                    .ok()
+                warp_agent_bus::ssh_files::guarded_control(command, None).await
             }
         }
     }
 
-    fn resume(&self, id: uuid::Uuid) -> Option<Vec<String>> {
+    fn resume(&self, id: uuid::Uuid) -> Result<Vec<String>, ConnectionError> {
         match self {
-            Self::Remote(profile, connection) => connection.guardian_resume_argv(profile, id).ok(),
-            Self::Local(..) => Some(vec![
+            Self::Remote(profile, connection) => connection.guardian_resume_argv(profile, id),
+            Self::Local(..) => Ok(vec![
                 "warpai".into(),
                 "resume".into(),
                 "--id".into(),
@@ -125,7 +236,10 @@ warpai "$@""#
 
 fn active_processes(bytes: &[u8]) -> Option<Vec<GuardedProcess>> {
     let mut rows = serde_json::from_slice::<Vec<GuardedProcess>>(bytes).ok()?;
-    rows.retain(|row| row.state == "live" && uuid::Uuid::parse_str(&row.id).is_ok());
+    rows.retain(|row| {
+        matches!(row.state.as_str(), "live" | "unknown")
+            && uuid::Uuid::parse_str(&row.id).is_ok()
+    });
     (rows.len() <= 64).then_some(rows)
 }
 
@@ -149,6 +263,29 @@ fn launch_arguments(command: &str, name: &str) -> Option<Vec<String>> {
     Some(args)
 }
 
+const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProcessOperation {
+    Run,
+    Keep,
+    Unkeep,
+    Stop,
+    Rename,
+    Logs,
+}
+
+struct ProcessReply {
+    operation: ProcessOperation,
+    id: String,
+    result: Result<ControlOutput, ControlFailure>,
+}
+
+enum RefreshResult {
+    Rows(Vec<GuardedProcess>),
+    Failed(&'static str),
+}
+
 #[derive(Default)]
 pub(super) struct Processes {
     target: Option<Target>,
@@ -159,14 +296,36 @@ pub(super) struct Processes {
     resuming: HashMap<String, WeakViewHandle<TerminalView>>,
     open: bool,
     pending: bool,
+    pending_id: Option<String>,
     last_poll: Option<Instant>,
     rename: Option<(String, ViewHandle<EditorView>)>,
     stop: Option<String>,
     logs: Option<(String, String)>,
-    retention: Option<(String, &'static str)>,
+    feedback: Option<(String, &'static str)>,
+    reconcile: Option<(String, Option<bool>)>,
+    stopping: Option<(String, Instant)>,
+    load_error: Option<&'static str>,
     message: Option<&'static str>,
     scroll: ClippedScrollStateHandle,
     buttons: std::cell::RefCell<HashMap<ProcessAction, MouseStateHandle>>,
+}
+
+fn stop_receipt(stdout: &[u8], id: &str) -> Option<bool> {
+    let text = String::from_utf8_lossy(stdout);
+    for line in text.lines() {
+        let mut words = line.split_whitespace();
+        if words.next() != Some(id) {
+            continue;
+        }
+        let words: Vec<_> = words.collect();
+        if words.contains(&"observed") {
+            return Some(false);
+        }
+        if words.contains(&"requested") {
+            return Some(true);
+        }
+    }
+    None
 }
 
 impl Processes {
@@ -219,26 +378,8 @@ impl Processes {
             .finish()
     }
 
-    pub(super) fn retention_controls(&self, appearance: &Appearance, name: &str) -> Option<Box<dyn Element>> {
-        if self.target.is_none() || (matches!(self.target, Some(Target::Local(..)))
-            && !self.local_agents.iter().any(|a| a.agent.name == name))
-        {
-            return None;
-        }
-        let mut row = Flex::row().with_spacing(GAP_ROW);
-        for (label, keep) in [("Keep", true), ("Unkeep", false)] {
-            let action = ProcessAction::Retention(name.to_owned(), keep);
-            row.add_child(Expanded::new(1., self.button(appearance, label, action, !self.pending)).finish());
-        }
-        let mut controls = Flex::column().with_spacing(GAP_TIGHT).with_child(row.finish());
-        if let Some((_, message)) = self.retention.as_ref().filter(|(agent, _)| agent == name) {
-            controls.add_child(note(appearance, warpui::localization::text(message)));
-        }
-        Some(controls.finish())
-    }
-
     pub(super) fn entry(&self, appearance: &Appearance) -> Option<Box<dyn Element>> {
-        self.rows.as_ref()?;
+        (self.rows.is_some() || self.load_error.is_some())?;
         Some(
             Flex::column()
                 .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -263,13 +404,13 @@ impl Processes {
             };
             body.add_child(note(appearance, account));
         }
+        if let Some(message) = self.load_error {
+            body.add_child(note(appearance, warpui::localization::text(message)));
+        }
         if let Some(message) = self.message {
             body.add_child(note(appearance, warpui::localization::text(message)));
         }
         body.add_child(self.button(appearance, "New process", ProcessAction::New, !self.pending));
-        if let Some((_, logs)) = &self.logs {
-            body.add_child(detail(appearance, logs.clone()));
-        }
         if let Some((_, editor)) = &self.rename {
             body.add_child(ChildView::new(editor).finish());
             body.add_child(self.button(appearance, "Save", ProcessAction::SaveName, !self.pending));
@@ -282,50 +423,156 @@ impl Processes {
                 !self.pending,
             ));
         }
+        if self.rows.is_none() && self.load_error.is_none() {
+            body.add_child(note(
+                appearance,
+                warpui::localization::text("Loading processes…"),
+            ));
+        }
         if let Some(rows) = &self.rows {
-            if rows.is_empty() {
+            if rows.is_empty() && self.load_error.is_none() {
                 body.add_child(note(
                     appearance,
                     warpui::localization::text("No guarded processes"),
                 ));
             }
             for (index, row) in rows.iter().enumerate() {
+                let proof = row_proof(row);
+                let title = row_title(row);
                 let mut item = Flex::column().with_spacing(GAP_TIGHT);
-                item.add_child(heading(
-                    appearance,
-                    row.name.clone().unwrap_or_else(|| row.id.clone()),
-                ));
-                item.add_child(note(
-                    appearance,
-                    row.program
-                        .clone()
-                        .unwrap_or_else(|| warpui::localization::text("Unknown process").into()),
-                ));
-                let mut status = format!("{} · {}", warpui::localization::text(&row.state),
-                    row.id.chars().take(8).collect::<String>());
+                item.add_child(heading(appearance, title.clone()));
+                if let Some(subtitle) = row_subtitle(row, &title) {
+                    item.add_child(note(appearance, subtitle));
+                }
+                let state = match proof {
+                    RowProof::AttachedUnkept => format!(
+                        "{} · {}",
+                        warpui::localization::text("Attached"),
+                        warpui::localization::text("Not kept")
+                    ),
+                    RowProof::AttachedKept => format!(
+                        "{} · {}",
+                        warpui::localization::text("Attached"),
+                        warpui::localization::text("Kept")
+                    ),
+                    RowProof::DetachedKept => format!(
+                        "{} · {}",
+                        warpui::localization::text("Detached"),
+                        warpui::localization::text("Kept")
+                    ),
+                    RowProof::Legacy => {
+                        warpui::localization::text("Update Companion to manage this process.")
+                            .to_owned()
+                    }
+                    RowProof::Unknown if row.state == "unknown" => {
+                        warpui::localization::text("Process state is unavailable.").to_owned()
+                    }
+                    RowProof::Unknown => {
+                        warpui::localization::text("Refreshing process state…").to_owned()
+                    }
+                };
+                let mut status = format!(
+                    "{} · {}",
+                    state,
+                    row.id.chars().take(8).collect::<String>()
+                );
                 if let Some(project) = row.project_id.as_deref().and_then(|id| uuid::Uuid::parse_str(id).ok()) {
                     status.push_str(&format!(" · {} {}", warpui::localization::text("Project"),
                         &project.to_string()[..8]));
                 }
                 item.add_child(note(appearance, status));
-                let resume = process_can_resume(row) && !self.resuming.contains_key(&row.id);
-                for pair in [
-                    [
-                        ("Resume", ProcessAction::Resume(row.id.clone()), resume),
-                        ("Rename", ProcessAction::Rename(row.id.clone()), true),
-                    ],
-                    [
-                        ("Logs", ProcessAction::Logs(row.id.clone()), true),
-                        ("Stop", ProcessAction::Stop(row.id.clone()), true),
-                    ],
-                ] {
+                if self.pending && self.pending_id.as_deref() == Some(row.id.as_str()) {
+                    item.add_child(note(
+                        appearance,
+                        warpui::localization::text("Updating process…"),
+                    ));
+                }
+                if self.resuming.contains_key(&row.id) {
+                    item.add_child(note(
+                        appearance,
+                        warpui::localization::text("Resuming process…"),
+                    ));
+                }
+                let stopping = self
+                    .stopping
+                    .as_ref()
+                    .filter(|(id, _)| id == &row.id)
+                    .map(|(_, started)| *started);
+                let stop_timed_out = stopping
+                    .is_some_and(|started| started.elapsed() >= STOP_TIMEOUT);
+                if let Some(started) = stopping {
+                    let key = if started.elapsed() >= STOP_TIMEOUT {
+                        "Stop was requested, but the process is still running."
+                    } else {
+                        "Stopping…"
+                    };
+                    item.add_child(note(appearance, warpui::localization::text(key)));
+                }
+                if let Some((_, key)) = self.feedback.as_ref().filter(|(id, _)| id == &row.id) {
+                    item.add_child(note(appearance, warpui::localization::text(key)));
+                }
+                let unavailable = self.load_error.is_some();
+                let blocked = self.pending || stopping.is_some_and(|_| !stop_timed_out);
+                let other_enabled = !blocked && !unavailable;
+                let mut actions: Vec<(&'static str, ProcessAction, bool)> = Vec::new();
+                match proof {
+                    RowProof::AttachedUnkept => actions.push((
+                        "Keep",
+                        ProcessAction::Keep(row.id.clone()),
+                        !blocked && !unavailable,
+                    )),
+                    RowProof::AttachedKept => actions.push((
+                        "Unkeep",
+                        ProcessAction::Unkeep(row.id.clone()),
+                        !blocked && !unavailable,
+                    )),
+                    RowProof::DetachedKept => actions.push((
+                        "Resume",
+                        ProcessAction::Resume(row.id.clone()),
+                        !blocked && !unavailable && !self.resuming.contains_key(&row.id),
+                    )),
+                    RowProof::Legacy | RowProof::Unknown => {}
+                }
+                match proof {
+                    RowProof::AttachedUnkept | RowProof::AttachedKept | RowProof::DetachedKept => {
+                        actions.push(("Rename", ProcessAction::Rename(row.id.clone()), other_enabled));
+                        if process_logs_available(row, proof) {
+                            actions.push(("Logs", ProcessAction::Logs(row.id.clone()), other_enabled));
+                        }
+                        actions.push(("Stop", ProcessAction::Stop(row.id.clone()), other_enabled));
+                    }
+                    RowProof::Legacy => {
+                        if row.program.is_some() {
+                            actions.push(("Rename", ProcessAction::Rename(row.id.clone()), other_enabled));
+                            if process_logs_available(row, proof) {
+                                actions.push(("Logs", ProcessAction::Logs(row.id.clone()), other_enabled));
+                            }
+                            actions.push(("Stop", ProcessAction::Stop(row.id.clone()), other_enabled));
+                        }
+                    }
+                    RowProof::Unknown => {
+                        actions.push(("Rename", ProcessAction::Rename(row.id.clone()), false));
+                        if row.logs_available != Some(false) {
+                            actions.push(("Logs", ProcessAction::Logs(row.id.clone()), false));
+                        }
+                        actions.push(("Stop", ProcessAction::Stop(row.id.clone()), false));
+                    }
+                }
+                for pair in actions.chunks(2) {
                     let mut buttons = Flex::row().with_spacing(GAP_ROW);
                     for (caption, action, enabled) in pair {
-                        let button =
-                            self.button(appearance, caption, action, enabled && !self.pending);
+                        let button = self.button(
+                            appearance,
+                            caption,
+                            action.clone(),
+                            *enabled && !self.pending,
+                        );
                         buttons.add_child(Expanded::new(1., button).finish());
                     }
                     item.add_child(buttons.finish());
+                }
+                if let Some((_, logs)) = self.logs.as_ref().filter(|(id, _)| id == &row.id) {
+                    item.add_child(detail(appearance, logs.clone()));
                 }
                 body.add_child(if index + 1 < rows.len() {
                     section(appearance, item.finish())
@@ -500,61 +747,120 @@ impl CollaborationPanel {
             }
         }
         self.processes.pending = true;
+        self.processes.pending_id = None;
         ctx.spawn(
             async move {
-                let (code, bytes) = target.cli(&["list", "--json"]).await?;
-                if code != 0 {
-                    // The first run starts Guardian. Probe installation without starting it.
-                    let (status, version) = target.cli(&["version"]).await?;
-                    return (status == 0 && version.starts_with(b"warpai-companion "))
-                        .then(Vec::new);
+                match target.control(&["list", "--json"]).await {
+                    Ok(ControlOutput { status: 0, stdout, .. }) => active_processes(&stdout)
+                        .map(RefreshResult::Rows)
+                        .unwrap_or(RefreshResult::Failed(failure_message(
+                            ControlFailure::Unavailable,
+                        ))),
+                    Ok(ControlOutput { status, failure, .. }) => {
+                        let failure = failure.unwrap_or(if status == 2 {
+                            ControlFailure::UnsupportedPeer
+                        } else {
+                            ControlFailure::Unavailable
+                        });
+                        RefreshResult::Failed(failure_message(failure))
+                    }
+                    Err(error) => RefreshResult::Failed(failure_message(connection_failure(error))),
                 }
-                active_processes(&bytes)
             },
-            move |panel, rows, ctx| {
+            move |panel, outcome, ctx| {
                 if !panel.process_target_current(generation, ctx) {
                     return;
                 }
                 panel.processes.pending = false;
-                if let Some(rows) = &rows {
-                    let missing = |id: &String| !rows.iter().any(|row| &row.id == id);
-                    if panel.processes.stop.as_ref().is_some_and(missing) {
-                        panel.processes.stop = None;
+                panel.processes.pending_id = None;
+                match outcome {
+                    RefreshResult::Rows(rows) => {
+                        let missing = |id: &String| !rows.iter().any(|row| &row.id == id);
+                        if panel.processes.stop.as_ref().is_some_and(missing) {
+                            panel.processes.stop = None;
+                        }
+                        if panel
+                            .processes
+                            .rename
+                            .as_ref()
+                            .is_some_and(|(id, _)| missing(id))
+                        {
+                            panel.processes.rename = None;
+                        }
+                        if panel
+                            .processes
+                            .logs
+                            .as_ref()
+                            .is_some_and(|(id, _)| missing(id))
+                        {
+                            panel.processes.logs = None;
+                        }
+                        if panel
+                            .processes
+                            .feedback
+                            .as_ref()
+                            .is_some_and(|(id, _)| missing(id))
+                        {
+                            panel.processes.feedback = None;
+                        }
+                        if panel
+                            .processes
+                            .stopping
+                            .as_ref()
+                            .is_some_and(|(id, _)| missing(id))
+                        {
+                            panel.processes.stopping = None;
+                            panel.processes.stop = None;
+                        }
+                        if let Some((id, desired)) = panel.processes.reconcile.clone() {
+                            if let Some(row) = rows.iter().find(|row| row.id == id) {
+                                if desired.is_some_and(|want| {
+                                    row.state == "live" && row.retained == Some(want)
+                                }) {
+                                    panel.processes.reconcile = None;
+                                    panel.processes.feedback = Some((
+                                        id,
+                                        if desired == Some(true) {
+                                            "Kept alive"
+                                        } else {
+                                            "Stops on disconnect"
+                                        },
+                                    ));
+                                }
+                            } else {
+                                panel.processes.reconcile = None;
+                                if panel
+                                    .processes
+                                    .feedback
+                                    .as_ref()
+                                    .is_some_and(|(feedback_id, _)| feedback_id == &id)
+                                {
+                                    panel.processes.feedback = None;
+                                }
+                            }
+                        }
+                        panel
+                            .processes
+                            .buttons
+                            .borrow_mut()
+                            .retain(|action, _| match action {
+                                ProcessAction::Resume(id)
+                                | ProcessAction::Rename(id)
+                                | ProcessAction::Stop(id)
+                                | ProcessAction::Logs(id)
+                                | ProcessAction::Keep(id)
+                                | ProcessAction::Unkeep(id) => rows.iter().any(|row| &row.id == id),
+                                _ => true,
+                            });
+                        panel.processes.load_error = None;
+                        panel.processes.rows = Some(rows);
                     }
-                    if panel
-                        .processes
-                        .rename
-                        .as_ref()
-                        .is_some_and(|(id, _)| missing(id))
-                    {
-                        panel.processes.rename = None;
+                    RefreshResult::Failed(message) => {
+                        // Keep the last known rows visibly stale; never turn a failed
+                        // discovery into an empty successful list.
+                        panel.processes.load_error = Some(message);
                     }
-                    if panel
-                        .processes
-                        .logs
-                        .as_ref()
-                        .is_some_and(|(id, _)| missing(id))
-                    {
-                        panel.processes.logs = None;
-                    }
-                    if panel.processes.message == Some("Guarded processes unavailable") {
-                        panel.processes.message = None;
-                    }
-                    panel
-                        .processes
-                        .buttons
-                        .borrow_mut()
-                        .retain(|action, _| match action {
-                            ProcessAction::Resume(id)
-                            | ProcessAction::Rename(id)
-                            | ProcessAction::Stop(id)
-                            | ProcessAction::Logs(id) => rows.iter().any(|row| &row.id == id),
-                            _ => true,
-                        });
-                } else if panel.processes.open {
-                    panel.processes.message = Some("Guarded processes unavailable");
                 }
-                panel.processes.rows = rows;
                 ctx.notify();
             },
         );
@@ -578,6 +884,164 @@ impl CollaborationPanel {
         self.processes.resuming.len() != count
     }
 
+    fn apply_control_failure(
+        &mut self,
+        id: Option<String>,
+        failure: ControlFailure,
+        reconcile_retention: Option<bool>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if let Some(id) = id {
+            if let Some(desired) = reconcile_retention.filter(|_| failure == ControlFailure::LostReply) {
+                self.processes.reconcile = Some((id.clone(), Some(desired)));
+            }
+            self.processes.feedback = Some((id, failure_message(failure)));
+        }
+        self.processes.last_poll = None;
+        self.refresh_processes(ctx);
+    }
+
+    fn apply_process_reply(
+        &mut self,
+        operation: ProcessOperation,
+        id: String,
+        result: Result<ControlOutput, ControlFailure>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        match operation {
+            ProcessOperation::Run => match result {
+                Ok(output) if output.status == 0 => {
+                    self.processes.create = None;
+                    self.processes.last_poll = None;
+                    self.refresh_processes(ctx);
+                }
+                Ok(output) => {
+                    let failure = output.failure.unwrap_or(if output.status == 2 {
+                        ControlFailure::UnsupportedPeer
+                    } else {
+                        ControlFailure::Unavailable
+                    });
+                    self.processes.message = Some(failure_message(failure));
+                }
+                Err(failure) => self.processes.message = Some(failure_message(failure)),
+            },
+            ProcessOperation::Keep | ProcessOperation::Unkeep => {
+                let desired = operation == ProcessOperation::Keep;
+                match result {
+                    Ok(output) if output.status == 0 => {
+                        self.processes.feedback = Some((
+                            id,
+                            if desired { "Kept alive" } else { "Stops on disconnect" },
+                        ));
+                        self.processes.last_poll = None;
+                        self.refresh_processes(ctx);
+                    }
+                    Ok(output) => {
+                        let failure = output.failure.unwrap_or(if output.status == 2 {
+                            ControlFailure::UnsupportedPeer
+                        } else {
+                            ControlFailure::Unavailable
+                        });
+                        self.apply_control_failure(Some(id), failure, Some(desired), ctx);
+                    }
+                    Err(failure) => {
+                        self.apply_control_failure(Some(id), failure, Some(desired), ctx);
+                    }
+                }
+            }
+            ProcessOperation::Stop => match result {
+                Ok(output) => {
+                    if let Some(requested) = stop_receipt(&output.stdout, &id) {
+                        if requested {
+                            self.processes.stopping = Some((id.clone(), Instant::now()));
+                        } else if self
+                            .processes
+                            .stopping
+                            .as_ref()
+                            .is_some_and(|(stopping_id, _)| stopping_id == &id)
+                        {
+                            self.processes.stopping = None;
+                        }
+                        self.processes.feedback = None;
+                        self.processes.last_poll = None;
+                        self.refresh_processes(ctx);
+                    } else if output.status == 0 {
+                        self.processes.feedback = None;
+                        self.processes.last_poll = None;
+                        self.refresh_processes(ctx);
+                    } else {
+                        let failure = output.failure.unwrap_or(if output.status == 2 {
+                            ControlFailure::UnsupportedPeer
+                        } else {
+                            ControlFailure::Unavailable
+                        });
+                        let message = if failure == ControlFailure::LostReply {
+                            "Stop status is unknown. Check the process list before retrying."
+                        } else {
+                            failure_message(failure)
+                        };
+                        self.processes.feedback = Some((id, message));
+                        self.processes.last_poll = None;
+                        self.refresh_processes(ctx);
+                    }
+                }
+                Err(failure) => {
+                    let message = if failure == ControlFailure::LostReply {
+                        "Stop status is unknown. Check the process list before retrying."
+                    } else {
+                        failure_message(failure)
+                    };
+                    self.processes.feedback = Some((id, message));
+                    self.processes.last_poll = None;
+                    self.refresh_processes(ctx);
+                }
+            },
+            ProcessOperation::Rename => match result {
+                Ok(output) if output.status == 0 => {
+                    if self
+                        .processes
+                        .rename
+                        .as_ref()
+                        .is_some_and(|(rename_id, _)| rename_id == &id)
+                    {
+                        self.processes.rename = None;
+                    }
+                    self.processes.feedback = None;
+                    self.processes.last_poll = None;
+                    self.refresh_processes(ctx);
+                }
+                Ok(output) => {
+                    let failure = output.failure.unwrap_or(if output.status == 2 {
+                        ControlFailure::UnsupportedPeer
+                    } else {
+                        ControlFailure::Unavailable
+                    });
+                    self.apply_control_failure(Some(id), failure, None, ctx);
+                }
+                Err(failure) => self.apply_control_failure(Some(id), failure, None, ctx),
+            },
+            ProcessOperation::Logs => match result {
+                Ok(output) if output.status == 0 => {
+                    self.processes.logs = Some((
+                        id,
+                        String::from_utf8_lossy(&output.stdout).into_owned(),
+                    ));
+                    self.processes.feedback = None;
+                }
+                Ok(output) => {
+                    let failure = output.failure.unwrap_or(if output.status == 2 {
+                        ControlFailure::UnsupportedPeer
+                    } else {
+                        ControlFailure::Unavailable
+                    });
+                    self.apply_control_failure(Some(id), failure, None, ctx);
+                }
+                Err(failure) => self.apply_control_failure(Some(id), failure, None, ctx),
+            },
+        }
+        ctx.notify();
+    }
+
     pub(super) fn process_action(&mut self, action: &ProcessAction, ctx: &mut ViewContext<Self>) {
         let generation = self.processes.generation;
         if !self.process_target_current(generation, ctx) {
@@ -592,49 +1056,10 @@ impl CollaborationPanel {
             return;
         }
         match action {
-            ProcessAction::Retention(name, keep) => {
-                let visible = match &target {
-                    Target::Remote(..) => self.snapshot.as_ref().is_some_and(|s| s.agents.iter()
-                        .any(|a| a.online && a.agent.name == *name)),
-                    Target::Local(..) => self.processes.local_agents.iter().any(|a| a.agent.name == *name),
-                };
-                if self.processes.pending || !visible
-                {
-                    return;
-                }
-                let name = name.clone();
-                let keep = *keep;
-                self.processes.pending = true;
-                self.processes.retention = None;
-                let agent = name.clone();
-                ctx.spawn(
-                    async move {
-                        let verb = if keep { "keep" } else { "unkeep" };
-                        matches!(target.cli(&[verb, &agent]).await, Some((0, _)))
-                    },
-                    move |panel, confirmed, ctx| {
-                        if !panel.process_target_current(generation, ctx) { return; }
-                        panel.processes.pending = false;
-                        let message = match (confirmed, keep) {
-                            (true, true) => "Kept alive",
-                            (true, false) => "Stops on disconnect",
-                            (false, _) => "Retention not confirmed. Keep the original pane open.",
-                        };
-                        panel.processes.retention = Some((name, message));
-                        panel.processes.last_poll = None;
-                        panel.refresh_processes(ctx);
-                        ctx.notify();
-                    },
-                );
-                ctx.notify();
-                return;
-            }
             ProcessAction::Open => {
-                self.processes.open = self.processes.rows.is_some();
-                if self.processes.open {
-                    self.processes.last_poll = None;
-                    self.refresh_processes(ctx);
-                }
+                self.processes.open = true;
+                self.processes.last_poll = None;
+                self.refresh_processes(ctx);
                 ctx.notify();
                 return;
             }
@@ -650,7 +1075,17 @@ impl CollaborationPanel {
             _ if !self.processes.open || self.processes.pending => return,
             _ => (),
         }
-        let (operation, id, extra) = match action {
+        let row_for = |processes: &Processes, id: &str| {
+            processes
+                .rows
+                .as_ref()
+                .and_then(|rows| rows.iter().find(|row| row.id == id))
+                .cloned()
+        };
+        let mut operation = ProcessOperation::Run;
+        let mut id = String::new();
+        let mut arguments: Vec<String> = Vec::new();
+        match action {
             ProcessAction::New => {
                 let field = |label: &'static str, ctx: &mut ViewContext<Self>| {
                     ctx.add_typed_action_view(|ctx| {
@@ -667,6 +1102,7 @@ impl CollaborationPanel {
                 self.processes.logs = None;
                 self.processes.create = Some((command, name));
                 self.processes.message = None;
+                self.processes.feedback = None;
                 ctx.notify();
                 return;
             }
@@ -688,38 +1124,114 @@ impl CollaborationPanel {
                     ctx.notify();
                     return;
                 };
-                ("run", String::new(), Some(args))
+                operation = ProcessOperation::Run;
+                arguments = args;
             }
-            ProcessAction::Resume(id) => {
-                self.prune_resuming_processes(ctx);
-                let can_resume = self.processes.rows.as_ref().is_some_and(|rows| {
-                    rows.iter()
-                        .any(|row| row.id == *id && process_can_resume(row))
-                });
-                if !can_resume || self.processes.resuming.contains_key(id) {
+            ProcessAction::Keep(selected) | ProcessAction::Unkeep(selected) => {
+                let keep = matches!(action, ProcessAction::Keep(_));
+                let Some(row) = row_for(&self.processes, selected) else {
+                    self.processes.last_poll = None;
+                    self.refresh_processes(ctx);
+                    ctx.notify();
+                    return;
+                };
+                let valid = uuid::Uuid::parse_str(&row.id).is_ok()
+                    && matches!(
+                        (row_proof(&row), keep),
+                        (RowProof::AttachedUnkept, true) | (RowProof::AttachedKept, false)
+                    );
+                if !valid || self.processes.load_error.is_some() {
+                    self.processes.feedback = Some((
+                        row.id.clone(),
+                        failure_message(ControlFailure::StaleTarget),
+                    ));
+                    self.processes.last_poll = None;
+                    self.refresh_processes(ctx);
+                    ctx.notify();
                     return;
                 }
-                let terminal = uuid::Uuid::parse_str(id)
-                    .ok()
-                    .and_then(|task| target.resume(task))
-                    .and_then(|arguments| self.resume_in_new_pane(arguments, ctx));
-                if let Some(terminal) = terminal {
-                    self.processes.resuming.insert(id.clone(), terminal);
+                operation = if keep {
+                    ProcessOperation::Keep
                 } else {
-                    self.processes.message = Some("Could not open guarded process");
+                    ProcessOperation::Unkeep
+                };
+                id = row.id.clone();
+                arguments = vec![
+                    if keep { "keep" } else { "unkeep" }.to_owned(),
+                    "--id".to_owned(),
+                    row.id,
+                ];
+            }
+            ProcessAction::Resume(selected) => {
+                self.prune_resuming_processes(ctx);
+                let Some(row) = row_for(&self.processes, selected) else {
+                    self.processes.last_poll = None;
+                    self.refresh_processes(ctx);
+                    ctx.notify();
+                    return;
+                };
+                if !process_can_resume(&row)
+                    || self.processes.load_error.is_some()
+                    || self.processes.resuming.contains_key(&row.id)
+                {
+                    if !process_can_resume(&row) {
+                        self.processes.feedback = Some((
+                            row.id.clone(),
+                            failure_message(ControlFailure::StaleTarget),
+                        ));
+                        self.processes.last_poll = None;
+                        self.refresh_processes(ctx);
+                        ctx.notify();
+                    }
+                    return;
+                }
+                let Some(task) = uuid::Uuid::parse_str(&row.id).ok() else {
+                    self.processes.feedback = Some((
+                        row.id.clone(),
+                        failure_message(ControlFailure::StaleTarget),
+                    ));
+                    ctx.notify();
+                    return;
+                };
+                self.processes.feedback = None;
+                match target.resume(task) {
+                    Ok(arguments) => match self.resume_in_new_pane(arguments, ctx) {
+                        Some(terminal) => {
+                            self.processes.resuming.insert(row.id, terminal);
+                        }
+                        None => {
+                            self.processes.feedback = Some((
+                                row.id,
+                                failure_message(ControlFailure::Unavailable),
+                            ));
+                        }
+                    },
+                    Err(error) => {
+                        self.processes.feedback = Some((
+                            row.id,
+                            failure_message(connection_failure(error)),
+                        ));
+                    }
                 }
                 ctx.notify();
                 return;
             }
-            ProcessAction::Rename(id) => {
-                let Some(row) = self
-                    .processes
-                    .rows
-                    .as_ref()
-                    .and_then(|rows| rows.iter().find(|row| &row.id == id))
-                else {
+            ProcessAction::Rename(selected) => {
+                let Some(row) = row_for(&self.processes, selected) else {
                     return;
                 };
+                let allowed = matches!(
+                    row_proof(&row),
+                    RowProof::AttachedUnkept | RowProof::AttachedKept | RowProof::DetachedKept
+                ) || (row_proof(&row) == RowProof::Legacy && row.program.is_some());
+                if !allowed || self.processes.load_error.is_some() {
+                    self.processes.feedback = Some((
+                        row.id.clone(),
+                        failure_message(ControlFailure::StaleTarget),
+                    ));
+                    ctx.notify();
+                    return;
+                }
                 let name = row.name.clone().unwrap_or_default();
                 let editor = ctx.add_typed_action_view(|ctx| {
                     let mut editor = EditorView::single_line(Default::default(), ctx);
@@ -728,26 +1240,88 @@ impl CollaborationPanel {
                     editor
                 });
                 ctx.focus(&editor);
-                self.processes.rename = Some((id.clone(), editor));
+                self.processes.rename = Some((row.id, editor));
                 self.processes.stop = None;
+                self.processes.feedback = None;
                 ctx.notify();
                 return;
             }
-            ProcessAction::Stop(id) => {
-                self.processes.stop = Some(id.clone());
+            ProcessAction::Stop(selected) => {
+                let Some(row) = row_for(&self.processes, selected) else {
+                    return;
+                };
+                let allowed = matches!(
+                    row_proof(&row),
+                    RowProof::AttachedUnkept | RowProof::AttachedKept | RowProof::DetachedKept
+                ) || (row_proof(&row) == RowProof::Legacy && row.program.is_some());
+                if !allowed || self.processes.load_error.is_some() {
+                    self.processes.feedback = Some((
+                        row.id.clone(),
+                        failure_message(ControlFailure::StaleTarget),
+                    ));
+                    ctx.notify();
+                    return;
+                }
+                self.processes.stop = Some(row.id);
                 self.processes.rename = None;
+                self.processes.feedback = None;
                 ctx.notify();
                 return;
             }
             ProcessAction::ConfirmStop => {
-                let Some(id) = self.processes.stop.take() else {
+                let Some(selected) = self.processes.stop.take() else {
                     return;
                 };
-                ("stop", id, None)
+                let Some(row) = row_for(&self.processes, &selected) else {
+                    self.processes.last_poll = None;
+                    self.refresh_processes(ctx);
+                    ctx.notify();
+                    return;
+                };
+                let allowed = uuid::Uuid::parse_str(&row.id).is_ok()
+                    && (matches!(
+                        row_proof(&row),
+                        RowProof::AttachedUnkept | RowProof::AttachedKept | RowProof::DetachedKept
+                    ) || (row_proof(&row) == RowProof::Legacy && row.program.is_some()));
+                if !allowed || self.processes.load_error.is_some() {
+                    self.processes.feedback = Some((
+                        row.id.clone(),
+                        failure_message(ControlFailure::StaleTarget),
+                    ));
+                    self.processes.last_poll = None;
+                    self.refresh_processes(ctx);
+                    ctx.notify();
+                    return;
+                }
+                operation = ProcessOperation::Stop;
+                id = row.id.clone();
+                arguments = vec!["stop".to_owned(), "--id".to_owned(), row.id];
             }
-            ProcessAction::Logs(id) => ("logs", id.clone(), None),
+            ProcessAction::Logs(selected) => {
+                let Some(row) = row_for(&self.processes, selected) else {
+                    self.processes.last_poll = None;
+                    self.refresh_processes(ctx);
+                    ctx.notify();
+                    return;
+                };
+                let proof = row_proof(&row);
+                let available = uuid::Uuid::parse_str(&row.id).is_ok()
+                    && process_logs_available(&row, proof)
+                    && self.processes.load_error.is_none();
+                if !available {
+                    self.processes.feedback = Some((
+                        row.id,
+                        "Logs are unavailable for this process.",
+                    ));
+                    ctx.notify();
+                    return;
+                }
+                operation = ProcessOperation::Logs;
+                id = row.id.clone();
+                arguments = vec!["logs".to_owned(), "--id".to_owned(), row.id];
+            }
             ProcessAction::SaveName => {
-                let Some((id, editor)) = self.processes.rename.as_ref() else {
+                let Some((selected, editor)) = self.processes.rename.as_ref() else {
                     return;
                 };
                 let name = editor.as_ref(ctx).buffer_text(ctx);
@@ -757,54 +1331,79 @@ impl CollaborationPanel {
                     ctx.notify();
                     return;
                 }
-                ("rename", id.clone(), Some(vec![name]))
+                let selected = selected.clone();
+                let Some(row) = row_for(&self.processes, &selected) else {
+                    self.processes.rename = None;
+                    self.processes.last_poll = None;
+                    self.refresh_processes(ctx);
+                    ctx.notify();
+                    return;
+                };
+                let allowed = uuid::Uuid::parse_str(&row.id).is_ok()
+                    && (matches!(
+                        row_proof(&row),
+                        RowProof::AttachedUnkept | RowProof::AttachedKept | RowProof::DetachedKept
+                    ) || (row_proof(&row) == RowProof::Legacy && row.program.is_some()));
+                if !allowed || self.processes.load_error.is_some() {
+                    self.processes.feedback = Some((
+                        row.id,
+                        failure_message(ControlFailure::StaleTarget),
+                    ));
+                    ctx.notify();
+                    return;
+                }
+                operation = ProcessOperation::Rename;
+                id = row.id.clone();
+                arguments = vec!["rename".to_owned(), "--id".to_owned(), row.id, name];
             }
             _ => return,
-        };
-        if operation != "run" && uuid::Uuid::parse_str(&id).is_err() {
+        }
+        if operation != ProcessOperation::Run && uuid::Uuid::parse_str(&id).is_err() {
             return;
         }
         self.processes.pending = true;
+        self.processes.pending_id = (operation != ProcessOperation::Run).then(|| id.clone());
+        self.processes.reconcile = None;
+        self.processes.feedback = None;
         self.processes.message = None;
-        self.processes.logs = None;
+        if operation == ProcessOperation::Stop {
+            self.processes.stopping = None;
+        }
+        if operation != ProcessOperation::Logs
+            && self
+                .processes
+                .logs
+                .as_ref()
+                .is_some_and(|(logs_id, _)| logs_id == &id)
+        {
+            self.processes.logs = None;
+        }
+        let reply_id = id;
         ctx.spawn(
             async move {
-                let mut arguments = if operation == "run" {
-                    vec![]
-                } else {
-                    vec![operation, "--id", id.as_str()]
-                };
-                arguments.extend(extra.iter().flatten().map(String::as_str));
-                let (code, bytes) = target.cli(&arguments).await?;
-                let output = String::from_utf8_lossy(&bytes).into_owned();
-                (code == 0
-                    || (operation == "stop"
-                        && output
-                            .lines()
-                            .any(|line| line.starts_with(&id) && line.ends_with(" requested"))))
-                .then_some((id, output))
+                let refs: Vec<&str> = arguments.iter().map(String::as_str).collect();
+                let result = target.control(&refs).await.map_err(connection_failure);
+                ProcessReply {
+                    operation,
+                    id: reply_id,
+                    result,
+                }
             },
-            move |panel, output, ctx| {
+            move |panel, reply, ctx| {
                 if !panel.process_target_current(generation, ctx) {
                     return;
                 }
                 panel.processes.pending = false;
+                let pending_id = panel.processes.pending_id.take();
+                if reply.operation != ProcessOperation::Run
+                    && pending_id.as_deref() != Some(reply.id.as_str())
+                {
+                    return;
+                }
                 if !panel.processes.open {
                     return;
                 }
-                if let Some((id, output)) = output {
-                    if operation == "logs" {
-                        panel.processes.logs = Some((id, output));
-                    } else {
-                        panel.processes.create = None;
-                        panel.processes.rename = None;
-                        panel.processes.last_poll = None;
-                        panel.refresh_processes(ctx);
-                    }
-                } else {
-                    panel.processes.message = Some("Guarded process command failed");
-                }
-                ctx.notify();
+                panel.apply_process_reply(reply.operation, reply.id, reply.result, ctx);
             },
         );
         ctx.notify();
@@ -952,6 +1551,7 @@ pub(super) fn guarded_resume_steps(wsl: bool) -> Vec<warpui::integration::TestSt
                                             && row.program.is_some()
                                             && row.state == "live"
                                             && row.attached == Some(false)
+                                            && row.retained == Some(true)
                                     })
                                 })
                         }
@@ -1246,18 +1846,149 @@ mod process_tests {
         assert!(local_control(&["list", "--json"]).is_some());
     }
 
+    fn guarded(
+        id: &str,
+        attached: Option<bool>,
+        retained: Option<bool>,
+    ) -> GuardedProcess {
+        GuardedProcess {
+            id: id.into(),
+            name: Some("sleep".into()),
+            program: Some("sleep".into()),
+            state: "live".into(),
+            attached,
+            retained,
+            project_id: None,
+            agent_alias: None,
+            logs_available: None,
+        }
+    }
+
     #[test]
     fn history_and_invalid_ids_do_not_appear_in_active_processes() {
         let rows = active_processes(
             br#"[
             {"id":"12345678-0000-4000-8000-000000000001","state":"ended"},
             {"id":"bad","state":"live"},
-            {"id":"12345678-0000-4000-8000-000000000002","state":"live"}
+            {"id":"12345678-0000-4000-8000-000000000002","state":"live"},
+            {"id":"12345678-0000-4000-8000-000000000003","state":"unknown"}
         ]"#,
         )
         .unwrap();
-        assert_eq!(rows.len(), 1);
+        assert_eq!(rows.len(), 2);
         assert!(rows[0].id.ends_with('2'));
+        assert!(rows[1].id.ends_with('3'));
         assert!(active_processes(b"invalid").is_none());
+    }
+
+    #[test]
+    fn row_actions_require_confirmed_attachment_and_retention_proof() {
+        let id = "12345678-0000-4000-8000-000000000001";
+        assert_eq!(row_proof(&guarded(id, Some(true), Some(false))), RowProof::AttachedUnkept);
+        assert_eq!(row_proof(&guarded(id, Some(true), Some(true))), RowProof::AttachedKept);
+        assert_eq!(row_proof(&guarded(id, Some(false), Some(true))), RowProof::DetachedKept);
+        assert!(process_can_resume(&guarded(id, Some(false), Some(true))));
+        for invalid in [
+            guarded(id, None, Some(true)),
+            guarded(id, Some(false), None),
+            guarded(id, Some(false), Some(false)),
+            guarded(id, Some(true), Some(false)),
+            guarded(id, Some(true), Some(true)),
+        ] {
+            assert!(!process_can_resume(&invalid));
+        }
+        let legacy = guarded(id, Some(false), None);
+        assert_eq!(row_proof(&legacy), RowProof::Legacy);
+        assert!(!process_can_resume(&legacy));
+        let mut unknown_state = guarded(id, Some(false), Some(true));
+        unknown_state.state = "unknown".into();
+        assert_eq!(row_proof(&unknown_state), RowProof::Unknown);
+        let mut degraded = guarded(id, Some(true), None);
+        degraded.logs_available = Some(false);
+        assert_eq!(row_proof(&degraded), RowProof::Unknown);
+        assert_eq!(row_proof(&guarded(id, None, None)), RowProof::Unknown);
+        let mut legacy_logs = guarded(id, Some(false), None);
+        legacy_logs.logs_available = Some(false);
+        assert_eq!(row_proof(&legacy_logs), RowProof::Unknown);
+        for (attached, retained) in [(true, false), (true, true), (false, true)] {
+            let mut row = guarded(id, Some(attached), Some(retained));
+            let proof = row_proof(&row);
+            assert!(!process_logs_available(&row, proof));
+            row.logs_available = Some(false);
+            assert!(!process_logs_available(&row, proof));
+            row.logs_available = Some(true);
+            assert!(process_logs_available(&row, proof));
+        }
+        assert!(process_logs_available(&legacy, RowProof::Legacy));
+        assert!(!process_logs_available(&degraded, RowProof::Unknown));
+    }
+
+    #[test]
+    fn row_title_prefers_label_and_hides_equal_secondary_values() {
+        let mut row = guarded("12345678-0000-4000-8000-000000000001", Some(true), Some(true));
+        assert_eq!(row_title(&row), "sleep");
+        assert_eq!(row_subtitle(&row, "sleep"), None);
+        row.name = Some("renamed".into());
+        assert_eq!(row_title(&row), "renamed");
+        assert_eq!(row_subtitle(&row, "renamed"), Some("sleep".into()));
+        row.agent_alias = Some("renamed".into());
+        assert_eq!(row_subtitle(&row, "renamed"), Some("sleep".into()));
+        row.agent_alias = Some("qoder-cn-5d530360".into());
+        assert!(row_subtitle(&row, "renamed")
+            .unwrap()
+            .contains("qoder-cn-5d530360"));
+        row.program = Some("renamed".into());
+        row.agent_alias = None;
+        assert_eq!(row_subtitle(&row, "renamed"), None);
+    }
+
+    #[test]
+    fn distinct_control_failures_map_to_distinct_safe_messages() {
+        let failures = [
+            ControlFailure::MissingGuardian,
+            ControlFailure::NoManagedOwner,
+            ControlFailure::NameCollision,
+            ControlFailure::StaleTarget,
+            ControlFailure::UnsupportedPeer,
+            ControlFailure::LostReply,
+            ControlFailure::InvalidTarget,
+            ControlFailure::PermissionDenied,
+            ControlFailure::CapacityExceeded,
+            ControlFailure::Conflict,
+            ControlFailure::Unavailable,
+        ];
+        let mut messages = std::collections::HashSet::new();
+        for failure in failures {
+            let message = failure_message(failure);
+            assert!(messages.insert(message), "duplicate message for {failure:?}");
+            assert_eq!(warpui::localization::text_in(
+                warpui::localization::Language::SimplifiedChinese,
+                message,
+            ).is_empty(), false);
+        }
+        assert_eq!(
+            connection_failure(ConnectionError::ConnectionLost),
+            ControlFailure::LostReply
+        );
+        assert_eq!(
+            connection_failure(ConnectionError::CompanionUnavailable),
+            ControlFailure::MissingGuardian
+        );
+        assert_eq!(
+            connection_failure(ConnectionError::IncompatibleVersion),
+            ControlFailure::UnsupportedPeer
+        );
+    }
+
+    #[test]
+    fn stop_receipts_require_the_exact_target_and_never_widen() {
+        let id = "12345678-0000-4000-8000-000000000001";
+        let other = "12345678-0000-4000-8000-000000000002";
+        assert_eq!(stop_receipt(format!("{id} run=r requested").as_bytes(), id), Some(true));
+        assert_eq!(stop_receipt(format!("{id} run=r requested exit=1").as_bytes(), id), Some(true));
+        assert_eq!(stop_receipt(format!("{id} run=r observed exit=0").as_bytes(), id), Some(false));
+        assert_eq!(stop_receipt(format!("{other} run=r requested").as_bytes(), id), None);
+        assert_eq!(stop_receipt(b"", id), None);
+        assert_eq!(stop_receipt(format!("{id} run=r unknown").as_bytes(), id), None);
     }
 }
