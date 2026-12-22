@@ -993,8 +993,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(rows.len(), 17);
-        assert_eq!(rows[0].created_seq, 17);
+        assert!(
+            rows.windows(2).all(|pair| {
+                pair[0].mru_seq > pair[1].mru_seq && pair[0].created_seq > pair[1].created_seq
+            }),
+            "catalog pages should preserve descending live-workload order"
+        );
         assert_eq!(rows[16].created_seq, 1);
+        assert!(rows.iter().all(|row| row.workload_id.is_some()));
         server.abort();
     }
 
