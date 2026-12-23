@@ -1,7 +1,10 @@
 # Project Memory
 
-Updated 2026-12-21. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
+Updated 2026-12-23. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
 
+- Warpai 2.2.0 targets opt-in Agent Journal across CLI Agents, with per-turn
+  recording, daily reconciliation and a Markdown folder instead of a panel.
+  Planning only. See specs/2.2.0/PLAN.md.
 - Maximized Code Review occupies the terminal center slot. Appending it
   after the vertical columns leaves an empty center and clips the review.
 - SSH retention fixtures nested under a checkout need an independent Git repository
