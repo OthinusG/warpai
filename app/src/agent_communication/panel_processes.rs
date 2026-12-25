@@ -516,6 +516,16 @@ impl Processes {
                     warpui::localization::text("No guarded processes"),
                 ));
             }
+            let attached_rows = rows
+                .iter()
+                .filter(|row| {
+                    row.state == "live"
+                        && matches!(
+                            row_proof(row),
+                            RowProof::AttachedUnkept | RowProof::AttachedKept
+                        )
+                })
+                .count();
             for (index, row) in rows.iter().enumerate() {
                 let proof = row_proof(row);
                 let title = row_title(row);
@@ -618,7 +628,7 @@ impl Processes {
                         actions.push((
                             "Detach",
                             ProcessAction::Detach(row.id.clone()),
-                            !blocked && !unavailable,
+                            !blocked && !unavailable && attached_rows == 1,
                         ));
                     }
                     _ => {}
@@ -1380,6 +1390,17 @@ impl CollaborationPanel {
                 let attached = row.state == "live"
                     && row.attached == Some(true)
                     && uuid::Uuid::parse_str(&row.id).is_ok();
+                let attached_rows = self.processes.rows.as_ref().map_or(0, |rows| {
+                    rows.iter()
+                        .filter(|row| {
+                            row.state == "live"
+                                && matches!(
+                                    row_proof(row),
+                                    RowProof::AttachedUnkept | RowProof::AttachedKept
+                                )
+                        })
+                        .count()
+                });
                 if !attached || self.processes.load_error.is_some() {
                     self.processes.feedback = Some((
                         row.id.clone(),
@@ -1387,6 +1408,14 @@ impl CollaborationPanel {
                     ));
                     self.processes.last_poll = None;
                     self.refresh_processes(ctx);
+                    ctx.notify();
+                    return;
+                }
+                if attached_rows != 1 {
+                    self.processes.feedback = Some((
+                        row.id,
+                        "Multiple processes are attached. Focus the terminal to detach.",
+                    ));
                     ctx.notify();
                     return;
                 }

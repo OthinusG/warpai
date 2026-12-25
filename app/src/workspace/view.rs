@@ -3543,7 +3543,8 @@ impl Workspace {
         ctx.send_desktop_notification(
             UserNotification::new_with_sound(content.title, content.body, data, play_sound),
             |workspace, error, ctx| match error {
-                NotificationSendError::PermissionsDenied => {
+                NotificationSendError::PermissionsDenied
+                | NotificationSendError::PermissionsNotYetGranted => {
                     workspace.toast_stack.update(ctx, |toast_stack, ctx| {
                         toast_stack.add_persistent_toast(
                             DismissibleToast::error(
