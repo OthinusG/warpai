@@ -24,7 +24,20 @@ const ENDED_RETENTION: Duration = Duration::from_secs(5);
 const STOP_GRACE: Duration = Duration::from_secs(1);
 const WAKE_PACING: Duration = Duration::from_millis(300);
 const WAKE_RECONCILE: Duration = Duration::from_secs(5);
-const HOSTED_JOB_SETTLE: Duration = Duration::from_millis(250);
+const HOSTED_WRAPPER_SETTLE: Duration = Duration::from_secs(2);
+
+fn hosted_settle_duration(program: &str) -> Option<Duration> {
+    let name = program.rsplit('/').next().unwrap_or(program).to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    if name.starts_with("warpai-companion") || name.starts_with("warpai-wsl-companion") {
+        return Some(HOSTED_WRAPPER_SETTLE);
+    }
+    match name {
+        "sh" | "dash" | "bash" | "zsh" | "fish" | "ksh" | "mksh" | "ash" | "busybox" | "pwsh"
+        | "powershell" | "cmd" => Some(HOSTED_WRAPPER_SETTLE),
+        _ => None,
+    }
+}
 
 async fn drive_guarded_wakes(
     mut changes: tokio::sync::watch::Receiver<()>,
@@ -915,14 +928,21 @@ fn refresh_session_workload(
                             guests::native_presence(old) == guests::NativePresence::Gone
                         });
                     if previous_live {
-                        let settled = match session.pending_foreground.as_ref() {
-                            Some((pending, since)) if same_native(pending, &job) => {
-                                since.elapsed() >= HOSTED_JOB_SETTLE
+                        let settled = match hosted_settle_duration(&job.program) {
+                            None => {
+                                session.pending_foreground = None;
+                                true
                             }
-                            _ => {
-                                session.pending_foreground = Some((job.clone(), Instant::now()));
-                                false
-                            }
+                            Some(duration) => match session.pending_foreground.as_ref() {
+                                Some((pending, since)) if same_native(pending, &job) => {
+                                    since.elapsed() >= duration
+                                }
+                                _ => {
+                                    session.pending_foreground =
+                                        Some((job.clone(), Instant::now()));
+                                    false
+                                }
+                            },
                         };
                         if settled {
                             session.pending_foreground = None;
