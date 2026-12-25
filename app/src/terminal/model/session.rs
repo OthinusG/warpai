@@ -678,6 +678,26 @@ impl SessionInfo {
     }
 
     #[cfg(not(feature = "remote_tty"))]
+    fn local_hostname_matches(local: &str, remote: &str) -> bool {
+        if local == remote {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            let local = local.trim_end_matches('.');
+            let remote = remote.trim_end_matches('.');
+            if local.eq_ignore_ascii_case(remote) {
+                return true;
+            }
+            let short = |host: &str| host.split('.').next().unwrap_or(host);
+            return short(local).eq_ignore_ascii_case(short(remote));
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
     fn determine_session_type(
         init_shell_value: &InitShellValue,
         is_warpified_ssh_session: bool,
@@ -685,7 +705,7 @@ impl SessionInfo {
         match get_local_hostname() {
             Ok(local_hostname) => {
                 // Ensures subshells are treated as local
-                if local_hostname == init_shell_value.hostname &&
+                if Self::local_hostname_matches(&local_hostname, &init_shell_value.hostname) &&
                 // Ensures `ssh localhost` is treated as remote
                 !is_warpified_ssh_session
                 {
