@@ -14618,13 +14618,28 @@ impl TerminalView {
                 if !session.is_ssh() || session.is_local() {
                     return;
                 }
-                let matches = session.hostname() == hostname.as_str()
-                    && session.user() == user.as_str()
-                    && session
-                        .ssh_arguments()
-                        .is_some_and(|actual| actual == ssh_arguments.as_slice());
-                if !matches {
-                    self.guarded_resume_remote_observation = Some("SshIdentityMismatch");
+                let host = session.hostname() == hostname.as_str();
+                let user_ok = session.user() == user.as_str();
+                let args = session.ssh_arguments();
+                let args_ok = args.is_some_and(|actual| actual == ssh_arguments.as_slice());
+                if !host || !user_ok || !args_ok {
+                    self.guarded_resume_remote_observation = Some(if args.is_none()
+                        && host
+                        && user_ok
+                    {
+                        "SshArgsMissing"
+                    } else {
+                        match (host, user_ok, args_ok) {
+                            (false, true, true) => "SshHostMismatch",
+                            (true, false, true) => "SshUserMismatch",
+                            (true, true, false) => "SshArgsMismatch",
+                            (false, false, true) => "SshHostUserMismatch",
+                            (false, true, false) => "SshHostArgsMismatch",
+                            (true, false, false) => "SshUserArgsMismatch",
+                            (false, false, false) => "SshAllMismatch",
+                            (true, true, true) => "SshReady",
+                        }
+                    });
                     self.fail_guarded_resume(
                         "The restored SSH session did not match the original route.",
                         ctx,

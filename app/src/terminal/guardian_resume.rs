@@ -121,6 +121,26 @@ mod tests {
     }
 
     #[test]
+    fn ssh_config_route_round_trips_quoted_source_command() {
+        let source = crate::terminal::ssh::util::companion_ssh_arguments(
+            "ssh -F \"/tmp/warpai fixture/client.conf\" warpai-test",
+            ShellType::Zsh.into(),
+        )
+        .unwrap();
+        assert_eq!(
+            source,
+            ["-F", "/tmp/warpai fixture/client.conf", "warpai-test"]
+        );
+        let command = ssh_command(&source, ShellType::Zsh).unwrap();
+        let inherited = crate::terminal::ssh::util::companion_ssh_arguments(
+            &command,
+            ShellType::Zsh.into(),
+        )
+        .unwrap();
+        assert_eq!(inherited, source);
+    }
+
+    #[test]
     fn cd_and_resume_commands_quote_shell_arguments() {
         let id = Uuid::new_v4();
         assert_eq!(
