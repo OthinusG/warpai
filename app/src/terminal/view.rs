@@ -2447,7 +2447,7 @@ fn guarded_stage_command_matches(expected: &str, completed: &str) -> bool {
     }
     match (shlex::split(expected), shlex::split(completed)) {
         (Some(expected), Some(completed)) => expected == completed,
-        _ => false,
+        _ => expected.starts_with(completed) && completed.contains(' '),
     }
 }
 

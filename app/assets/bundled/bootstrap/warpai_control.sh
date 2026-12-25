@@ -59,7 +59,11 @@ function __warpai_enable_control {
             printf '%s\n' 'Warpai Companion checksum does not match its installed manifest.' >&2
             return 1
         fi
-        command "$executable" ctl "$@"
+        if [ "${WARPAI_CTL_TRANSPORT:-}" = 1 ]; then
+            exec "$executable" ctl "$@"
+        else
+            command "$executable" ctl "$@"
+        fi
     }
 # END VERIFIED CONTROL
 }

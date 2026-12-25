@@ -750,7 +750,7 @@ if status is-interactive; and test -t 0; and not type -q warpai; and test -x /bi
   set -l helper "$HOME/.config/warpai/bin/warpai-companion"
   if begin; test "$WARP_IS_SSH" = 1; or not set -q WSL_DISTRO_NAME; end; and test -f "$helper"; and test -x "$helper"; and not test -L "$helper"
     function warpai --inherit-variable helper
-      command env -u BASH_ENV -u ENV /bin/bash --noprofile --norc -c '@@WARPAI_VERIFIED_CONTROL@@' warpai "$helper" $argv
+      command env -u BASH_ENV -u ENV WARPAI_CTL_TRANSPORT=1 /bin/bash --noprofile --norc -c '@@WARPAI_VERIFIED_CONTROL@@' warpai "$helper" $argv
     end
   end
 end
