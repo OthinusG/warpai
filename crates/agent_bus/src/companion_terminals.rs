@@ -3741,6 +3741,16 @@ mod workload_identity_tests {
     use super::*;
 
     #[test]
+    fn hosted_wrappers_settle_while_ordinary_jobs_project_immediately() {
+        for wrapper in ["bash", "zsh", "fish", "powershell.exe", "warpai-companion", "warpai-companion-new", "warpai-wsl-companion"] {
+            assert_eq!(hosted_settle_duration(wrapper), Some(HOSTED_WRAPPER_SETTLE), "{wrapper}");
+        }
+        for job in ["qodercn", "sleep", "codex", "herdr", "python3"] {
+            assert_eq!(hosted_settle_duration(job), None, "{job}");
+        }
+    }
+
+    #[test]
     fn native_identity_rejects_pid_reuse_without_a_shared_member() {
         let native = |group, started, members: Vec<(u32, u64)>| guests::NativeForeground {
             group,
