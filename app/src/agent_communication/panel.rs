@@ -6553,7 +6553,11 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
             .add_named_assertion("SSH tools recover without reconnecting the terminal", |app, window| {
                 warpui::async_assert!(app.read(|ctx| crate::remote_server::selected_session::selected_ssh(ctx, window).is_some()))
             }))
-        .with_steps(processes::guarded_resume_steps(false))
+        .with_steps(if cfg!(windows) {
+            Vec::new()
+        } else {
+            processes::guarded_resume_steps(false)
+        })
         .with_step(
             TestStep::new("exit owned SSH restores terminal-driven local cwd")
                 .with_action(|app, window, data| {

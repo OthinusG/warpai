@@ -2001,7 +2001,12 @@ pub(super) fn guarded_resume_steps(wsl: bool) -> Vec<warpui::integration::TestSt
                     panel.update(app, |panel, ctx| {
                         let action = Action::GuardedProcess(ProcessAction::Resume(id.clone()));
                         panel.handle_action(&action, ctx);
-                        assert!(panel.processes.resuming.contains_key(&id));
+                        assert!(
+                            panel.processes.resuming.contains_key(&id),
+                            "resume was not reserved: feedback={:?} target={}",
+                            panel.processes.feedback,
+                            panel.processes.target.is_some()
+                        );
                         panel.handle_action(&action, ctx);
                     });
                 }
