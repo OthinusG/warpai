@@ -1654,8 +1654,19 @@ impl CollaborationPanel {
         let root = ctx.root_view::<RootView>(self.window)?;
         let workspace = root.as_ref(ctx).workspace_view().cloned()?;
         let group = workspace.as_ref(ctx).active_tab_pane_group().clone();
+        let source_terminal =
+            crate::workspace::ActiveSession::as_ref(ctx).terminal_view_id(self.window);
         let (base_pane, chosen_shell) = group.read(ctx, |group, ctx| {
-            let base_pane = group.focused_pane_id(ctx).as_terminal_pane_id()?;
+            let base_pane = source_terminal
+                .and_then(|terminal| {
+                    group.terminal_pane_ids().find(|&pane| {
+                        group
+                            .terminal_view_from_pane_id(pane, ctx)
+                            .is_some_and(|view| view.id() == terminal)
+                    })
+                })
+                .and_then(|pane| pane.as_terminal_pane_id())
+                .or_else(|| group.focused_pane_id(ctx).as_terminal_pane_id())?;
             let view = group.terminal_view_from_pane_id(base_pane, ctx)?;
             let view = view.as_ref(ctx);
             let source_id = view.active_block_session_id()?;
