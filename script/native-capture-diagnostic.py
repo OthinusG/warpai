@@ -80,6 +80,10 @@ def main() -> None:
             r"^Native guardian resume: scope=(SSH|WSL), attempt=([12]), split=(true|false), focus=(true|false), source=(true|false), pending=(true|false), attached=(true|false), pid=(true|false), writer_busy=(true|false)$",
             log, re.MULTILINE,
         )],
+        "guardian_resume_detail": [dict(stage=stage, failure=failure) for stage, failure in re.findall(
+            r"^Native guardian resume detail: stage=([A-Za-z]+) failure=([^\r\n]*)$",
+            log, re.MULTILINE,
+        )],
         "remote_editors": [dict(zip(["source", "cache", "loaded"], [value == "true" for value in values])) for values in re.findall(r"Remote editor diagnostic: source=(true|false), cache=(true|false), loaded=(true|false)", log)],
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)

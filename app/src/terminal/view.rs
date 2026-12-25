@@ -2437,6 +2437,17 @@ struct PendingGuardedResume {
     timer: Option<SpawnedFutureHandle>,
 }
 
+impl GuardedResumeStage {
+    fn name(self) -> &'static str {
+        match self {
+            Self::WaitHost => "WaitHost",
+            Self::WaitRemote => "WaitRemote",
+            Self::ChangeDirectory => "ChangeDirectory",
+            Self::ResumeSubmitted => "ResumeSubmitted",
+        }
+    }
+}
+
 const GUARDED_RESUME_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn guarded_stage_command_matches(expected: &str, completed: &str) -> bool {
@@ -2565,6 +2576,8 @@ pub struct TerminalView {
     /// is emitted so subscribers know the command has finished.
     awaiting_pending_command_completion: bool,
     pending_guarded_resume: Option<PendingGuardedResume>,
+    guarded_resume_last_stage: Option<&'static str>,
+    guarded_resume_failure: Option<&'static str>,
     /// Commands that should run as separate blocks after the active pending
     /// command finishes successfully.
     pending_command_queue: VecDeque<String>,
@@ -4232,6 +4245,8 @@ impl TerminalView {
             is_login_shell_bootstrapped: false,
             awaiting_pending_command_completion: false,
             pending_guarded_resume: None,
+            guarded_resume_last_stage: None,
+            guarded_resume_failure: None,
             pending_command_queue: Default::default(),
             enter_agent_view_after_pending_commands: false,
             slow_bootstrap_banner,
@@ -14445,6 +14460,8 @@ impl TerminalView {
             epoch: 0,
             timer: None,
         });
+        self.guarded_resume_last_stage = Some(GuardedResumeStage::WaitHost.name());
+        self.guarded_resume_failure = None;
         self.arm_guarded_resume_timeout(ctx);
         self.maybe_advance_guarded_resume(ctx);
         if self.guarded_resume_pending_command_ready(ctx) {
@@ -14491,6 +14508,7 @@ impl TerminalView {
     }
 
     fn fail_guarded_resume(&mut self, message: &'static str, ctx: &mut ViewContext<Self>) {
+        self.guarded_resume_failure = Some(message);
         self.clear_guarded_resume();
         self.awaiting_pending_command_completion = false;
         self.input
@@ -14649,6 +14667,7 @@ impl TerminalView {
             pending.stage = stage;
             pending.command = Some(command.trim().to_owned());
         }
+        self.guarded_resume_last_stage = Some(stage.name());
         self.arm_guarded_resume_timeout(ctx);
         self.input.update(ctx, |input, ctx| {
             input.cancel_pending_command(ctx);
@@ -14849,6 +14868,13 @@ impl TerminalView {
     pub fn is_login_shell_bootstrapped(&self) -> bool {
         self.is_login_shell_bootstrapped
     }
+    pub(crate) fn guarded_resume_diagnostics(&self) -> (Option<&'static str>, Option<&'static str>) {
+        (
+            self.guarded_resume_last_stage,
+            self.guarded_resume_failure,
+        )
+    }
+
     pub fn has_pending_command_or_awaiting_completion(&self, ctx: &AppContext) -> bool {
         self.pending_guarded_resume.is_some()
             || self.awaiting_pending_command_completion
