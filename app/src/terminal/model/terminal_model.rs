@@ -513,6 +513,7 @@ pub struct TerminalModel {
     /// This is used to construct a final, populated `SessionInfo` after the session is
     /// bootstrapped.
     pending_session_info: Option<SessionInfo>,
+    pending_spawning_command: Option<String>,
 
     /// If true, the terminal was bootstrapping but received a ^D from the user. We cannot stop the
     /// shell from sending us bootstrapping messages, but we can ignore them. This value is always
@@ -1145,6 +1146,7 @@ impl TerminalModel {
             pending_shell_launch_data: None,
             active_shell_launch_data: None,
             pending_session_info: None,
+            pending_spawning_command: None,
             ignore_bootstrapping_messages: false,
             session_startup_path,
             is_receiving_in_band_command_output: IsReceivingInBandCommandOutput::No,
@@ -2962,7 +2964,12 @@ impl ansi::Handler for TerminalModel {
             .subshell_info
             .as_ref()
             .map(|subshell_info| subshell_info.spawning_command.clone())
-            .unwrap_or(self.block_list.active_block().command_to_string());
+            .or_else(|| {
+                self.pending_spawning_command
+                    .take()
+                    .filter(|command| !command.trim().is_empty())
+            })
+            .unwrap_or_else(|| self.block_list.active_block().command_to_string());
 
         self.emit_handler_event(HandlerEvent::Bootstrapped(BootstrappedEvent {
             spawning_command,
@@ -3020,6 +3027,7 @@ impl ansi::Handler for TerminalModel {
             let shell_type = ShellType::from_name(&data.shell)
                 .unwrap_or_else(|| panic!("invalid shell name: {}", data.shell));
 
+            let spawning_command = self.block_list().active_block().command_to_string();
             let pending_session_info = SessionInfo::create_pending(
                 shell_type,
                 data,
@@ -3033,6 +3041,7 @@ impl ansi::Handler for TerminalModel {
                 self.block_list().active_block().session_id(),
             );
             self.pending_session_info = Some(pending_session_info.clone());
+            self.pending_spawning_command = Some(spawning_command);
 
             if self.block_list().is_bootstrapped() {
                 self.block_list_mut().reinit_shell();
