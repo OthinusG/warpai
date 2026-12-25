@@ -15998,7 +15998,9 @@ impl TerminalView {
             }
 
             let current_shell = model.shell_launch_state().available_shell();
-            let pane_context_menu_items = self.pane_context_menu_items(current_shell, ctx);
+            let guarded_attached = model.has_guarded_task_attachment();
+            let pane_context_menu_items =
+                self.pane_context_menu_items(current_shell, guarded_attached, ctx);
             // Only add the separator if there's something before and after it.
             if !items.is_empty() && !pane_context_menu_items.is_empty() {
                 items.push(MenuItem::Separator);
@@ -16094,6 +16096,7 @@ impl TerminalView {
     fn pane_context_menu_items(
         &self,
         shell: Option<AvailableShell>,
+        guarded_attached: bool,
         ctx: &mut ViewContext<Self>,
     ) -> Vec<MenuItem<TerminalAction>> {
         let mut items = vec![];
@@ -16131,7 +16134,7 @@ impl TerminalView {
             ]);
         }
 
-        if self.model.lock().has_guarded_task_attachment() {
+        if guarded_attached {
             if !items.is_empty() {
                 items.push(MenuItem::Separator);
             }
@@ -16431,7 +16434,9 @@ impl TerminalView {
         }
         // Section 5: All Pane related
         let current_shell = model.shell_launch_state().available_shell();
-        let pane_context_menu_items = self.pane_context_menu_items(current_shell, ctx);
+        let guarded_attached = model.has_guarded_task_attachment();
+        let pane_context_menu_items =
+            self.pane_context_menu_items(current_shell, guarded_attached, ctx);
         if !pane_context_menu_items.is_empty() {
             items.push(MenuItem::Separator);
             items.extend(pane_context_menu_items);
@@ -16580,7 +16585,9 @@ impl TerminalView {
             menu_items.extend(self.session_sharing_context_menu_items(&model, false));
         }
         let current_shell = model.shell_launch_state().available_shell();
-        let mut pane_context_menu_items = self.pane_context_menu_items(current_shell, ctx);
+        let guarded_attached = model.has_guarded_task_attachment();
+        let mut pane_context_menu_items =
+            self.pane_context_menu_items(current_shell, guarded_attached, ctx);
         if !menu_items.is_empty() && !pane_context_menu_items.is_empty() {
             menu_items.push(MenuItem::Separator);
         }

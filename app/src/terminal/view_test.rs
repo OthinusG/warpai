@@ -1441,6 +1441,31 @@ fn test_clear_buffer() {
 }
 
 #[test]
+fn guarded_context_menus_do_not_reacquire_terminal_model_lock() {
+    use crate::terminal::model::ansi::Handler as _;
+    App::test((), |mut app| async move {
+        initialize_app_for_terminal_view(&mut app);
+        let terminal = add_window_with_terminal(&mut app, None);
+        terminal.update(&mut app, |view, ctx| {
+            view.model.lock().guarded_task_attachment(true);
+            let menu_source = BlockListMenuSource::OutsideBlockRightClick {
+                position_in_terminal_view: Vector2F::zero(),
+            };
+            for items in [
+                view.context_menu_items(&menu_source, ctx),
+                view.input_context_menu_items(ctx),
+                view.prompt_context_menu_items(ctx),
+                view.rebuild_alt_screen_context_menu_items(ctx),
+            ] {
+                assert!(items.iter().any(|item| item.fields().is_some_and(|fields| {
+                    fields.label() == warpui::localization::text("Detach guarded task")
+                })));
+            }
+        });
+    })
+}
+
+#[test]
 fn test_context_menu_includes_clear_when_block_list_non_empty() {
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
