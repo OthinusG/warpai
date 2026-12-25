@@ -689,8 +689,9 @@ impl SessionInfo {
             if local.eq_ignore_ascii_case(remote) {
                 return true;
             }
-            let short = |host: &str| host.split('.').next().unwrap_or(host);
-            return short(local).eq_ignore_ascii_case(short(remote));
+            let local_short = local.split('.').next().unwrap_or(local);
+            let remote_short = remote.split('.').next().unwrap_or(remote);
+            return local_short.eq_ignore_ascii_case(remote_short);
         }
         #[cfg(not(windows))]
         {
