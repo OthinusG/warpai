@@ -60,6 +60,7 @@ function __warpai_enable_control {
             return 1
         fi
         if [ "${WARPAI_CTL_TRANSPORT:-}" = 1 ]; then
+            unset WARPAI_CTL_TRANSPORT
             exec "$executable" ctl "$@"
         else
             command "$executable" ctl "$@"
