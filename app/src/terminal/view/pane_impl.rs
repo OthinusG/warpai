@@ -632,6 +632,21 @@ impl BackingView for TerminalView {
             );
         }
 
+        if model.has_guarded_task_attachment() {
+            if !items.is_empty() {
+                items.push(MenuItem::Separator);
+            }
+            items.push(
+                MenuItemFields::new(warpui::localization::text("Detach guarded task"))
+                    .with_on_select_action(TerminalAction::DetachGuardedTask)
+                    .with_key_shortcut_label(keybinding_name_to_display_string(
+                        "terminal:detach_guarded_task",
+                        ctx,
+                    ))
+                    .into_item(),
+            );
+        }
+
         // Split-pane related items.
         if self.split_pane_state(ctx).is_in_split_pane() {
             if !items.is_empty() {

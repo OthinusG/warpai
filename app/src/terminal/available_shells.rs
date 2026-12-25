@@ -302,7 +302,7 @@ impl AvailableShell {
     }
 
     #[cfg_attr(not(windows), allow(dead_code))]
-    fn new_wsl(distro: String) -> Self {
+    pub(crate) fn new_wsl(distro: String) -> Self {
         Self {
             id: Some(format!("wsl:{distro}")),
             state: Arc::new(Config::Wsl { distro }),

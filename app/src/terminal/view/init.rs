@@ -983,7 +983,9 @@ pub fn init(app: &mut AppContext) {
         TerminalAction::DetachGuardedTask,
     )
     .with_key_binding("ctrl-b q")
-    .with_context_predicate(id!("Terminal") & id!("GuardedTaskAttached") & !id!("IMEOpen"))]);
+    .with_context_predicate(
+        (id!("Terminal") | id!("EditorView")) & id!("GuardedTaskAttached") & !id!("IMEOpen"),
+    )]);
 
     app.register_editable_bindings([EditableBinding::new(
         TOGGLE_BLOCK_FILTER_KEYBINDING,

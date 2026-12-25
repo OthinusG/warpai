@@ -2459,11 +2459,15 @@ pub enum HandlerEvent {
     },
     EndTmuxControlMode,
     RunTmuxCommand(TmuxCommand),
+    GuardedTaskAttachment(bool),
 }
 
 impl ansi::Handler for TerminalModel {
     fn guarded_task_attachment(&mut self, attached: bool) {
-        self.guarded_task_attached = attached;
+        if self.guarded_task_attached != attached {
+            self.guarded_task_attached = attached;
+            self.emit_handler_event(HandlerEvent::GuardedTaskAttachment(attached));
+        }
     }
 
     fn set_title(&mut self, title: Option<String>) {

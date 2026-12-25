@@ -16,6 +16,8 @@ const EXIT_SYNTAX: i32 = 2;
 const PAGE_LIMIT: u32 = 16;
 /// UTF-8 survives the Windows console and direct Unix PTY paths.
 pub const DETACH_INPUT: &[u8] = "\u{effe}warpai:detach".as_bytes();
+const GUARD_ATTACHED_MARKER: &[u8] = b"\x1b]9278;g;1\x07";
+const GUARD_DETACHED_MARKER: &[u8] = b"\x1b]9278;g;0\x07";
 const HELP: &str = "\
 warpai run <program> [args...] [--name <name>] [--background]
     Start a guarded task. --background returns to the shell with its ID.
@@ -96,6 +98,9 @@ pub enum Command {
         selection: Selection,
         rename_to: Option<String>,
     },
+    ResolveProject {
+        id: String,
+    },
 }
 
 fn agent_identity(name: &str) -> bool {
@@ -141,6 +146,15 @@ pub fn parse(arguments: &[String]) -> Result<Command, String> {
         "stop" => parse_stop(rest),
         "logs" => parse_task_management(rest, false),
         "rename" => parse_task_management(rest, true),
+        "__resolve-project" => match rest {
+            [flag, id]
+                if flag == "--id"
+                    && uuid::Uuid::parse_str(id).is_ok_and(|id| !id.is_nil()) =>
+            {
+                Ok(Command::ResolveProject { id: id.clone() })
+            }
+            _ => Err("Usage: __resolve-project --id <workload-id>".into()),
+        },
         other => Err(format!("Unknown command: {other}")),
     }
 }
@@ -581,6 +595,7 @@ async fn run_command(arguments: &[String]) -> i32 {
         Command::InspectTask { project, selection, rename_to } => {
             manage_task(project, selection, rename_to).await
         }
+        Command::ResolveProject { id } => resolve_project(id).await,
     }
 }
 
@@ -1230,6 +1245,67 @@ async fn manage_task(project: Option<String>, selection: Selection, rename_to: O
     }
 }
 
+/// Resolve a live workload to its canonical original project root without changing the panel scope.
+async fn resolve_project(id: String) -> i32 {
+    let (mut client, filter) = match connect(&None, false).await {
+        Ok(value) => value,
+        Err(code) => return code,
+    };
+    let rows = match rows(&mut client, route_name(route()), &filter).await {
+        Ok(rows) => rows,
+        Err(code) => return code,
+    };
+    let matching: Vec<_> = rows
+        .iter()
+        .filter(|row| is_live(row) && matches_id(workload_identity(row), &id))
+        .collect();
+    let row = match matching.as_slice() {
+        [] => {
+            return fail_code(
+                CODE_NO_OWNER,
+                "No managed workload matches this selector.",
+            )
+        }
+        [only] => (*only).clone(),
+        _ => {
+            return fail_code(
+                CODE_NAME_COLLISION,
+                "More than one process matches. Use a full workload ID.",
+            )
+        }
+    };
+    match log_error(client.open_guarded_project(&row).await) {
+        Ok(()) => {
+            let root = client.canonical_root.clone();
+            if validate_path(&root).is_err() {
+                return fail_code(CODE_UNAVAILABLE, "The original project root is unavailable.");
+            }
+            let value = serde_json::json!({
+                "root": root,
+                "project_id": row.project_id,
+            });
+            match serde_json::to_string(&value) {
+                Ok(serialized) => {
+                    println!("{serialized}");
+                    EXIT_OK
+                }
+                Err(_) => fail_code(CODE_UNAVAILABLE, "Could not serialize the project root."),
+            }
+        }
+        Err(ConnectionError::NotFound | ConnectionError::StaleAttachment) => fail_code(
+            CODE_STALE,
+            "The process or connection changed. Refresh and try again.",
+        ),
+        Err(ConnectionError::FeatureUnavailable | ConnectionError::IncompatibleVersion) => {
+            fail_code(CODE_UNSUPPORTED, "Update Companion to restore this process.")
+        }
+        Err(error) => fail_code(
+            classify_error(error),
+            "The original project could not be resolved.",
+        ),
+    }
+}
+
 fn plain_log(output: &[u8]) -> String {
     static ANSI: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|[\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\|$)|[ -/]*[@-Z\\-_])")
@@ -1477,7 +1553,7 @@ async fn attach_loop(client: &mut HostClient, state: &mut TerminalState, resume:
     let result = tokio::select! {
         biased;
         signal = signals.recv() => Err(signal),
-        result = attach_inner(client, state, resume, &mut alternate) => Ok(result),
+        result = attach_inner(client, state, resume, &mut alternate, bootstrap) => Ok(result),
     };
     // Finish releasing the writer before the desktop sees the detach marker.
     let exit = match result {
@@ -1495,10 +1571,10 @@ async fn attach_loop(client: &mut HostClient, state: &mut TerminalState, resume:
     if alternate {
         let _ = stdout.write_all(b"\x1b[?1049l").await;
     }
-    if is_terminal {
+    if is_terminal || bootstrap {
         let _ = stdout.write_all(b"\x1b]9278;g;0\x07").await;
     }
-    if alternate || is_terminal {
+    if alternate || is_terminal || bootstrap {
         let _ = stdout.flush().await;
     }
     drop(raw);
@@ -1568,6 +1644,7 @@ async fn attach_inner(
     state: &mut TerminalState,
     resume: bool,
     alternate: &mut bool,
+    host_bridge: bool,
 ) -> Result<i32, i32> {
     use crate::screen_detection::native::NativeScreen;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1578,6 +1655,9 @@ async fn attach_inner(
     let mut sequence = 0u64;
     let mut dimensions = None;
     let mut detach_prefix = 0;
+    let mut host_attached = false;
+    let mut nested_attached = false;
+    let mut marker_tail = Vec::new();
     let mut truncated_notice = false;
     let mut initial = resume;
     let mut idle_ms = 10u64;
@@ -1631,6 +1711,9 @@ async fn attach_inner(
                 if count == 0 {
                     break;
                 }
+                if host_bridge {
+                    track_guard_markers(&mut marker_tail, &reply.output[..count], &mut nested_attached);
+                }
                 screen.process(&reply.output[..count]);
                 offset = reply.output_offset + count as u64;
             }
@@ -1673,12 +1756,18 @@ async fn attach_inner(
                 .await.map_err(|_| EXIT_DOMAIN)?;
         }
         if reply.output_truncated {
+            if host_bridge {
+                track_guard_markers(&mut marker_tail, &reply.output, &mut nested_attached);
+            }
             let mut screen = NativeScreen::new(resized.1 as u16, resized.0 as u16);
             screen.process(&reply.output);
             stdout.write_all(&screen.cli_view(*alternate)).await.map_err(|_| EXIT_DOMAIN)?;
             *alternate = screen.alternate_screen();
             projection = Some(screen);
         } else if !reply.output.is_empty() {
+            if host_bridge {
+                track_guard_markers(&mut marker_tail, &reply.output, &mut nested_attached);
+            }
             let screen = projection.get_or_insert_with(|| {
                 NativeScreen::new(resized.1 as u16, resized.0 as u16)
             });
@@ -1693,6 +1782,17 @@ async fn attach_inner(
         idle_ms = read_delay_ms(idle_ms, rendered);
         offset = reply.output_offset + reply.output.len() as u64;
         *state = reply;
+        let attached = state.workload_id.is_some();
+        if attached != host_attached {
+            host_attached = attached;
+            let marker = if attached {
+                GUARD_ATTACHED_MARKER
+            } else {
+                GUARD_DETACHED_MARKER
+            };
+            stdout.write_all(marker).await.map_err(|_| EXIT_DOMAIN)?;
+            stdout.flush().await.map_err(|_| EXIT_DOMAIN)?;
+        }
         if state.processes_active == Some(false)
             && state.output_closed
             && offset == state.output_end
@@ -1711,6 +1811,10 @@ async fn attach_inner(
                 let (send, detach_now) = if count == 0 {
                     // EOF detaches; it never stops the guardian-owned process.
                     (DETACH_INPUT[..detach_prefix].to_vec(), true)
+                } else if host_bridge && nested_attached {
+                    // A nested explicit attachment owns its detach signal.
+                    detach_prefix = 0;
+                    (buffer[..count].to_vec(), false)
                 } else {
                     filter_detach_signal(&buffer[..count], &mut detach_prefix)
                 };
@@ -1749,6 +1853,26 @@ async fn attach_inner(
             }
             _ = tokio::time::sleep(wait) => ()
         }
+    }
+}
+
+fn track_guard_markers(tail: &mut Vec<u8>, bytes: &[u8], attached: &mut bool) {
+    tail.extend_from_slice(bytes);
+    let mut index = 0;
+    while index < tail.len() {
+        if tail[index..].starts_with(GUARD_ATTACHED_MARKER) {
+            *attached = true;
+            index += GUARD_ATTACHED_MARKER.len();
+        } else if tail[index..].starts_with(GUARD_DETACHED_MARKER) {
+            *attached = false;
+            index += GUARD_DETACHED_MARKER.len();
+        } else {
+            index += 1;
+        }
+    }
+    let keep = GUARD_ATTACHED_MARKER.len().max(GUARD_DETACHED_MARKER.len()) - 1;
+    if tail.len() > keep {
+        tail.drain(..tail.len() - keep);
     }
 }
 
@@ -2448,5 +2572,30 @@ mod tests {
             ..Default::default()
         };
         assert!(!is_live(&row));
+    }
+
+    #[test]
+    fn resolve_project_requires_a_full_workload_id() {
+        let id = "11111111-2222-4333-9444-555555555555";
+        assert_eq!(
+            parse(&args(&["__resolve-project", "--id", id])).unwrap(),
+            Command::ResolveProject { id: id.into() }
+        );
+        assert!(parse(&args(&["__resolve-project", "--id", "11111111"])).is_err());
+        assert!(parse(&args(&["__resolve-project", id])).is_err());
+    }
+
+    #[test]
+    fn guarded_markers_survive_split_chunks() {
+        let mut tail = Vec::new();
+        let mut attached = false;
+        for byte in [&GUARD_ATTACHED_MARKER[..3], &GUARD_ATTACHED_MARKER[3..]].concat() {
+            track_guard_markers(&mut tail, &[byte], &mut attached);
+        }
+        assert!(attached);
+        for byte in [&GUARD_DETACHED_MARKER[..4], &GUARD_DETACHED_MARKER[4..]].concat() {
+            track_guard_markers(&mut tail, &[byte], &mut attached);
+        }
+        assert!(!attached);
     }
 }

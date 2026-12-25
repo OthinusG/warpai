@@ -1,8 +1,11 @@
 use super::*;
 use crate::editor::EditorView;
+use crate::terminal::available_shells::AvailableShell;
+use crate::terminal::guardian_resume::{self, GuardedResumePlan, ResumeRoute};
 use crate::terminal::TerminalView;
 use warp_agent_bus::companion_ctl::GuardedProcess;
 use warpui::elements::{ChildView, CrossAxisAlignment};
+use warpui::TypedActionView;
 use warpui::WeakViewHandle;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -15,6 +18,7 @@ pub(crate) enum ProcessAction {
     Create,
     Back,
     Resume(String),
+    Detach(String),
     Rename(String),
     SaveName,
     Stop(String),
@@ -132,16 +136,28 @@ fn row_subtitle(row: &GuardedProcess, title: &str) -> Option<String> {
 }
 
 #[derive(Clone, PartialEq)]
+struct RemoteRouteDetails {
+    ssh_arguments: Option<Vec<String>>,
+    hostname: String,
+    user: String,
+}
+
+#[derive(Clone, PartialEq)]
 enum Target {
-    Remote(SshProfile, SshConnection),
+    Remote(SshProfile, SshConnection, RemoteRouteDetails),
     Local(std::path::PathBuf, Option<String>),
+}
+
+#[derive(serde::Deserialize)]
+struct ResolvedProject {
+    root: String,
 }
 
 impl Target {
     fn same_account(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Local(..), Self::Local(..)) => true,
-            (Self::Remote(a, first), Self::Remote(b, second)) => {
+            (Self::Remote(a, first, _), Self::Remote(b, second, _)) => {
                 first == second && a.target == b.target && a.config_file == b.config_file
                     && a.companion_path == b.companion_path && a.remote_shell == b.remote_shell
             }
@@ -156,7 +172,7 @@ impl Target {
         args.push("--control-result");
         args.extend_from_slice(arguments);
         match self {
-            Self::Remote(profile, connection) => {
+            Self::Remote(profile, connection, _) => {
                 connection.guardian_control(profile, &args).await
             }
             Self::Local(directory, path) => {
@@ -176,17 +192,74 @@ impl Target {
         }
     }
 
-    fn resume(&self, id: uuid::Uuid) -> Result<Vec<String>, ConnectionError> {
+    fn resume_route(&self) -> Result<ResumeRoute, &'static str> {
         match self {
-            Self::Remote(profile, connection) => connection.guardian_resume_argv(profile, id),
-            Self::Local(..) => Ok(vec![
-                "warpai".into(),
-                "resume".into(),
-                "--id".into(),
-                id.to_string(),
-            ]),
+            Self::Local(..) => Ok(ResumeRoute::Local),
+            Self::Remote(_, connection, details) => match connection {
+                #[cfg(windows)]
+                SshConnection::Wsl { distribution, user } => Ok(ResumeRoute::Wsl {
+                    distribution: distribution.clone(),
+                    user: user.clone(),
+                }),
+                SshConnection::Native { arguments, .. } => {
+                    let arguments = if arguments.is_empty() {
+                        details.ssh_arguments.clone().unwrap_or_default()
+                    } else {
+                        arguments.clone()
+                    };
+                    ssh_route(arguments, details)
+                }
+                SshConnection::Multiplexed { wsl: None, .. } => {
+                    let Some(arguments) = details.ssh_arguments.clone() else {
+                        return Err("Reconnect the original SSH terminal before restoring this process.");
+                    };
+                    ssh_route(arguments, details)
+                }
+                SshConnection::Multiplexed { wsl: Some(_), .. } => {
+                    Err("Restoring an SSH process started from WSL is unavailable.")
+                }
+            },
         }
     }
+
+    async fn resolve_project(&self, id: uuid::Uuid) -> Result<String, ControlFailure> {
+        let id = id.to_string();
+        let output = self
+            .control(&["__resolve-project", "--id", &id])
+            .await
+            .map_err(connection_failure)?;
+        if output.status != 0 {
+            let failure = output.failure.unwrap_or(if output.status == 2 {
+                ControlFailure::UnsupportedPeer
+            } else {
+                ControlFailure::Unavailable
+            });
+            return Err(match failure {
+                ControlFailure::InvalidTarget => ControlFailure::UnsupportedPeer,
+                failure => failure,
+            });
+        }
+        let resolved: ResolvedProject =
+            serde_json::from_slice(&output.stdout).map_err(|_| ControlFailure::Unavailable)?;
+        if !guardian_resume::valid_root(&resolved.root) {
+            return Err(ControlFailure::Unavailable);
+        }
+        Ok(resolved.root)
+    }
+}
+
+fn ssh_route(
+    arguments: Vec<String>,
+    details: &RemoteRouteDetails,
+) -> Result<ResumeRoute, &'static str> {
+    if arguments.is_empty() || details.hostname.is_empty() || details.user.is_empty() {
+        return Err("Reconnect the original SSH terminal before restoring this process.");
+    }
+    Ok(ResumeRoute::Ssh {
+        ssh_arguments: arguments,
+        hostname: details.hostname.clone(),
+        user: details.user.clone(),
+    })
 }
 
 // Share the bootstrap's ownership, permissions and manifest checks without loading profiles.
@@ -286,6 +359,11 @@ enum RefreshResult {
     Failed(&'static str),
 }
 
+enum ResumingProcess {
+    Resolving { generation: u64, started: Instant },
+    Pane(WeakViewHandle<TerminalView>),
+}
+
 #[derive(Default)]
 pub(super) struct Processes {
     target: Option<Target>,
@@ -293,7 +371,7 @@ pub(super) struct Processes {
     generation: u64,
     rows: Option<Vec<GuardedProcess>>,
     pub(super) local_agents: Vec<PanelAgent>,
-    resuming: HashMap<String, WeakViewHandle<TerminalView>>,
+    resuming: HashMap<String, ResumingProcess>,
     open: bool,
     pending: bool,
     pending_id: Option<String>,
@@ -401,7 +479,7 @@ impl Processes {
             .with_spacing(GAP_ROW);
         if let Some(target) = &self.target {
             let account = match target {
-                Target::Remote(profile, _) => profile.target.clone(),
+                Target::Remote(profile, _, _) => profile.target.clone(),
                 Target::Local(..) => warpui::localization::text("Local account").to_owned(),
             };
             body.add_child(note(appearance, account));
@@ -536,6 +614,16 @@ impl Processes {
                     RowProof::Legacy | RowProof::Unknown => {}
                 }
                 match proof {
+                    RowProof::AttachedUnkept | RowProof::AttachedKept => {
+                        actions.push((
+                            "Detach",
+                            ProcessAction::Detach(row.id.clone()),
+                            !blocked && !unavailable,
+                        ));
+                    }
+                    _ => {}
+                }
+                match proof {
                     RowProof::AttachedUnkept | RowProof::AttachedKept | RowProof::DetachedKept => {
                         actions.push(("Rename", ProcessAction::Rename(row.id.clone()), other_enabled));
                         if process_logs_available(row, proof) {
@@ -663,10 +751,16 @@ impl Processes {
 
 impl CollaborationPanel {
     fn process_target(&self, ctx: &ViewContext<Self>) -> Option<Target> {
-        if let Some((profile, connection)) = self.selected_ssh(ctx) {
-            return Some(Target::Remote(profile, connection));
-        }
         let active = crate::workspace::ActiveSession::as_ref(ctx);
+        if let Some((profile, connection)) = self.selected_ssh(ctx) {
+            let session = active.session(self.window)?;
+            let details = RemoteRouteDetails {
+                ssh_arguments: session.ssh_arguments().map(|arguments| arguments.to_vec()),
+                hostname: session.hostname().to_owned(),
+                user: session.user().to_owned(),
+            };
+            return Some(Target::Remote(profile, connection, details));
+        }
         let session = active.session(self.window)?;
         if !session.is_local()
             || active.remote_pending(self.window)
@@ -847,6 +941,7 @@ impl CollaborationPanel {
                             .borrow_mut()
                             .retain(|action, _| match action {
                                 ProcessAction::Resume(id)
+                                | ProcessAction::Detach(id)
                                 | ProcessAction::Rename(id)
                                 | ProcessAction::Stop(id)
                                 | ProcessAction::Logs(id)
@@ -876,12 +971,17 @@ impl CollaborationPanel {
 
     fn prune_resuming_processes(&mut self, app: &AppContext) -> bool {
         let count = self.processes.resuming.len();
-        self.processes.resuming.retain(|_, terminal| {
-            terminal.upgrade(app).is_some_and(|terminal| {
+        let generation = self.processes.generation;
+        self.processes.resuming.retain(|_, entry| match entry {
+            ResumingProcess::Resolving {
+                generation: expected,
+                started,
+            } => *expected == generation && started.elapsed() < Duration::from_secs(60),
+            ResumingProcess::Pane(terminal) => terminal.upgrade(app).is_some_and(|terminal| {
                 let view = terminal.as_ref(app);
                 view.has_pending_command_or_awaiting_completion(app)
                     || view.model.lock().has_guarded_task_attachment()
-            })
+            }),
         });
         self.processes.resuming.len() != count
     }
@@ -1196,25 +1296,115 @@ impl CollaborationPanel {
                     return;
                 };
                 self.processes.feedback = None;
-                match target.resume(task) {
-                    Ok(arguments) => match self.resume_in_new_pane(arguments, ctx) {
-                        Some(terminal) => {
-                            self.processes.resuming.insert(row.id, terminal);
-                        }
-                        None => {
-                            self.processes.feedback = Some((
-                                row.id,
-                                failure_message(ControlFailure::Unavailable),
-                            ));
-                        }
-                    },
-                    Err(error) => {
-                        self.processes.feedback = Some((
-                            row.id,
-                            failure_message(connection_failure(error)),
-                        ));
+                let route = match target.resume_route() {
+                    Ok(route) => route,
+                    Err(message) => {
+                        self.processes.feedback = Some((row.id.clone(), message));
+                        ctx.notify();
+                        return;
                     }
+                };
+                let Some(host) = self.capture_resume_host(&route, ctx) else {
+                    self.processes.feedback = Some((
+                        row.id.clone(),
+                        failure_message(ControlFailure::Unavailable),
+                    ));
+                    ctx.notify();
+                    return;
+                };
+                let row_id = row.id.clone();
+                self.processes.resuming.insert(
+                    row_id.clone(),
+                    ResumingProcess::Resolving {
+                        generation,
+                        started: Instant::now(),
+                    },
+                );
+                ctx.spawn(
+                    async move {
+                        let result = target.resolve_project(task).await;
+                        (row_id, route, host, task, result)
+                    },
+                    move |panel, (row_id, route, host, task, result), ctx| {
+                        if !panel.process_target_current(generation, ctx) {
+                            panel.remove_resolving_process(&row_id, generation);
+                            ctx.notify();
+                            return;
+                        }
+                        match result {
+                            Ok(root) => {
+                                let plan = GuardedResumePlan {
+                                    workload_id: task,
+                                    root,
+                                    route,
+                                };
+                                match panel.create_guarded_resume_pane(plan, host, ctx) {
+                                    Some(terminal) => {
+                                        panel.processes.resuming.insert(
+                                            row_id,
+                                            ResumingProcess::Pane(terminal),
+                                        );
+                                    }
+                                    None => {
+                                        panel.remove_resolving_process(&row_id, generation);
+                                        panel.processes.feedback = Some((
+                                            row_id,
+                                            failure_message(ControlFailure::Unavailable),
+                                        ));
+                                        panel.processes.last_poll = None;
+                                        panel.refresh_processes(ctx);
+                                    }
+                                }
+                            }
+                            Err(failure) => {
+                                panel.remove_resolving_process(&row_id, generation);
+                                panel.processes.feedback =
+                                    Some((row_id, failure_message(failure)));
+                                panel.processes.last_poll = None;
+                                panel.refresh_processes(ctx);
+                            }
+                        }
+                        ctx.notify();
+                    },
+                );
+                ctx.notify();
+                return;
+            }
+            ProcessAction::Detach(selected) => {
+                let Some(row) = row_for(&self.processes, selected) else {
+                    self.processes.last_poll = None;
+                    self.refresh_processes(ctx);
+                    ctx.notify();
+                    return;
+                };
+                let attached = row.state == "live"
+                    && row.attached == Some(true)
+                    && uuid::Uuid::parse_str(&row.id).is_ok();
+                if !attached || self.processes.load_error.is_some() {
+                    self.processes.feedback = Some((
+                        row.id.clone(),
+                        failure_message(ControlFailure::StaleTarget),
+                    ));
+                    self.processes.last_poll = None;
+                    self.refresh_processes(ctx);
+                    ctx.notify();
+                    return;
                 }
+                let Some(terminal) = self.active_guarded_terminal(ctx) else {
+                    self.processes.feedback = Some((
+                        row.id,
+                        "Focus the attached terminal to detach this process.",
+                    ));
+                    ctx.notify();
+                    return;
+                };
+                terminal.update(ctx, |terminal, ctx| {
+                    terminal.handle_action(
+                        &crate::terminal::view::TerminalAction::DetachGuardedTask,
+                        ctx,
+                    );
+                });
+                self.processes.feedback = None;
                 ctx.notify();
                 return;
             }
@@ -1411,27 +1601,137 @@ impl CollaborationPanel {
         ctx.notify();
     }
 
-    fn resume_in_new_pane(
-        &self,
-        arguments: Vec<String>,
-        ctx: &mut ViewContext<Self>,
-    ) -> Option<WeakViewHandle<TerminalView>> {
-        use crate::{
-            pane_group::Direction, root_view::RootView, terminal::available_shells::AvailableShell,
-        };
+    fn remove_resolving_process(&mut self, id: &str, generation: u64) {
+        if matches!(
+            self.processes.resuming.get(id),
+            Some(ResumingProcess::Resolving {
+                generation: expected,
+                ..
+            }) if *expected == generation
+        ) {
+            self.processes.resuming.remove(id);
+        }
+    }
+
+    fn capture_resume_host(&self, route: &ResumeRoute, ctx: &ViewContext<Self>) -> Option<ResumeHost> {
+        use crate::root_view::RootView;
         let root = ctx.root_view::<RootView>(self.window)?;
         let workspace = root.as_ref(ctx).workspace_view().cloned()?;
         let group = workspace.as_ref(ctx).active_tab_pane_group().clone();
-        group.update(ctx, |group, ctx| {
-            let pane = group.add_terminal_pane_ignoring_default_session_mode(
-                Direction::Right,
-                Some(AvailableShell::default()),
-                ctx,
+        let (base_pane, chosen_shell) = group.read(ctx, |group, ctx| {
+            let base_pane = group.focused_pane_id(ctx).as_terminal_pane_id()?;
+            let view = group.terminal_view_from_pane_id(base_pane, ctx)?;
+            let view = view.as_ref(ctx);
+            let source_id = view.active_block_session_id()?;
+            let sessions = view.sessions_model().as_ref(ctx);
+            let source = sessions.get(source_id)?;
+            let shell_session = match route {
+                ResumeRoute::Local => Some(source),
+                _ => source.spawning_session_id().and_then(|id| sessions.get(id)),
+            };
+            Some((base_pane, resume_shell(shell_session.as_deref())))
+        })?;
+        let mut env_vars = HashMap::new();
+        if matches!(route, ResumeRoute::Ssh { .. }) {
+            env_vars.insert(
+                std::ffi::OsString::from("WARP_USE_SSH_WRAPPER"),
+                std::ffi::OsString::from("1"),
             );
-            let terminal = group.terminal_view_from_pane_id(pane, ctx)?;
-            terminal.update(ctx, |view, ctx| view.queue_guardian_resume(arguments, ctx));
-            Some(terminal.downgrade())
+        }
+        Some(ResumeHost {
+            base_pane,
+            chosen_shell,
+            env_vars,
         })
+    }
+
+    fn active_guarded_terminal(&self, ctx: &ViewContext<Self>) -> Option<ViewHandle<TerminalView>> {
+        use crate::root_view::RootView;
+        let root = ctx.root_view::<RootView>(self.window)?;
+        let workspace = root.as_ref(ctx).workspace_view().cloned()?;
+        let group = workspace.as_ref(ctx).active_tab_pane_group().clone();
+        group.read(ctx, |group, ctx| {
+            group.focused_session_view(ctx).filter(|view| {
+                view.as_ref(ctx)
+                    .model
+                    .lock()
+                    .has_guarded_task_attachment()
+            })
+        })
+    }
+
+    fn create_guarded_resume_pane(
+        &self,
+        plan: GuardedResumePlan,
+        host: ResumeHost,
+        ctx: &mut ViewContext<Self>,
+    ) -> Option<WeakViewHandle<TerminalView>> {
+        use crate::{pane_group::Direction, root_view::RootView};
+        let root = ctx.root_view::<RootView>(self.window)?;
+        let workspace = root.as_ref(ctx).workspace_view().cloned()?;
+        let group = workspace.as_ref(ctx).active_tab_pane_group().clone();
+        let startup_directory = matches!(plan.route, ResumeRoute::Local)
+            .then(|| std::path::PathBuf::from(&plan.root));
+        group.update(ctx, |group, ctx| {
+            if group
+                .terminal_view_from_pane_id(host.base_pane, ctx)
+                .is_none()
+            {
+                return None;
+            }
+            let view = group.add_guarded_resume_pane(
+                Direction::Right,
+                Some(host.base_pane.into()),
+                host.chosen_shell,
+                startup_directory,
+                host.env_vars,
+                ctx,
+            )?;
+            view.update(ctx, |terminal, ctx| {
+                terminal.queue_guarded_resume(plan, ctx);
+            });
+            Some(view.downgrade())
+        })
+    }
+}
+
+struct ResumeHost {
+    base_pane: crate::pane_group::TerminalPaneId,
+    chosen_shell: Option<AvailableShell>,
+    env_vars: HashMap<std::ffi::OsString, std::ffi::OsString>,
+}
+
+fn resume_shell(session: Option<&crate::terminal::model::session::Session>) -> Option<AvailableShell> {
+    #[cfg(feature = "local_tty")]
+    {
+        let session = session?;
+        if let Some(launch) = session.launch_data() {
+            match launch {
+                crate::terminal::ShellLaunchData::Executable {
+                    executable_path, ..
+                } => {
+                    if let Ok(shell) =
+                        AvailableShell::try_from(executable_path.to_string_lossy().as_ref())
+                    {
+                        return Some(shell);
+                    }
+                }
+                crate::terminal::ShellLaunchData::WSL { distro } => {
+                    return Some(AvailableShell::new_wsl(distro.clone()));
+                }
+                _ => {}
+            }
+        }
+        session
+            .shell()
+            .shell_path()
+            .as_deref()
+            .and_then(|path| AvailableShell::try_from(path).ok())
+    }
+    #[cfg(not(feature = "local_tty"))]
+    {
+        let _ = session;
+        None
     }
 }
 
@@ -1828,6 +2128,37 @@ mod process_tests {
     fn changing_directories_keeps_the_process_account() {
         let local = Target::Local("/one".into(), None);
         assert!(local.same_account(&Target::Local("/two".into(), Some("/bin".into()))));
+    }
+
+    #[test]
+    fn resume_route_requires_original_ssh_details() {
+        let profile = SshProfile {
+            target: "fixture".into(),
+            config_file: None,
+            remote_root: "/project".into(),
+            companion_path: "/home/user/.config/warpai/bin/warpai-companion".into(),
+            remote_shell: warp_agent_bus::ssh_remote::RemoteShell::Posix,
+        };
+        let connection = SshConnection::Multiplexed {
+            socket: "/tmp/ssh-fixture".into(),
+            wsl: None,
+        };
+        let details = RemoteRouteDetails {
+            ssh_arguments: None,
+            hostname: "fixture".into(),
+            user: "user".into(),
+        };
+        assert!(Target::Remote(profile.clone(), connection.clone(), details).resume_route().is_err());
+        let details = RemoteRouteDetails {
+            ssh_arguments: Some(vec!["user@fixture".into()]),
+            hostname: "fixture".into(),
+            user: "user".into(),
+        };
+        assert!(matches!(
+            Target::Remote(profile, connection, details).resume_route(),
+            Ok(ResumeRoute::Ssh { ssh_arguments, hostname, user })
+                if ssh_arguments == vec!["user@fixture"] && hostname == "fixture" && user == "user"
+        ));
     }
 
     #[test]

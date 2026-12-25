@@ -431,13 +431,15 @@ impl AgentNotificationsModel {
 
         let is_visible = is_terminal_view_visible(terminal_view_id, ctx);
         let branch = resolve_git_branch_for_terminal_view(terminal_view_id, ctx);
+        // Requests that need a reply remain unread and toast on the current page too.
+        let is_read = is_visible && category != NotificationCategory::Request;
         let item = NotificationItem::new(
             title,
             message,
             category,
             agent,
             origin,
-            is_visible,
+            is_read,
             terminal_view_id,
             artifacts,
             branch,

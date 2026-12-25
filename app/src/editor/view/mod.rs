@@ -626,7 +626,9 @@ pub fn init(ctx: &mut AppContext) {
             .with_context_predicate(id!("EditorView") & !id!("IMEOpen"))
             .with_key_binding("ctrl-n"),
         EditableBinding::new("editor_view:left", "Move cursor left", EditorAction::Left)
-            .with_context_predicate(id!("EditorView") & !id!("IMEOpen"))
+            .with_context_predicate(
+                id!("EditorView") & !id!("IMEOpen") & !id!("GuardedTaskAttached"),
+            )
             .with_key_binding("ctrl-b"),
         EditableBinding::new(
             "editor_view:right",

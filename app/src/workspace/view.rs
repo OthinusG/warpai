@@ -3441,6 +3441,9 @@ impl Workspace {
         event: &AgentManagementEvent,
         ctx: &mut ViewContext<Self>,
     ) {
+        if let AgentManagementEvent::NotificationAdded { id } = event {
+            self.maybe_send_system_notification_for_agent_item(*id, ctx);
+        }
         // Only process events for the active window.
         if ctx
             .windows()
@@ -3494,6 +3497,73 @@ impl Workspace {
                 ctx.notify();
             }
         }
+    }
+
+    fn maybe_send_system_notification_for_agent_item(
+        &mut self,
+        id: crate::ai::agent_management::notifications::NotificationId,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let (category, title, message, terminal_view_id) = {
+            let notifications = AgentNotificationsModel::as_ref(ctx).notifications();
+            let Some(item) = notifications.get_by_id(id) else {
+                return;
+            };
+            (
+                item.category,
+                item.title.clone(),
+                item.message.clone(),
+                item.terminal_view_id,
+            )
+        };
+        if category != crate::ai::agent_management::notifications::NotificationCategory::Request {
+            return;
+        }
+        let settings = SessionSettings::as_ref(ctx).notifications.value().clone();
+        if settings.mode != NotificationsMode::Enabled || !settings.is_needs_attention_enabled {
+            return;
+        }
+        let Some((pane_group_id, pane_id)) = self.tabs.iter().find_map(|tab| {
+            let pane_group = tab.pane_group.as_ref(ctx);
+            pane_group
+                .find_pane_id_for_terminal_view(terminal_view_id, ctx)
+                .map(|pane_id| (tab.pane_group.id(), pane_id))
+        }) else {
+            return;
+        };
+        let content = crate::terminal::view::NotificationsTrigger::NeedsAttention
+            .create_notification_content(title, message);
+        let data = serde_json::to_string(&NotificationContext::BlockOrigin {
+            window_id: ctx.window_id(),
+            pane_group_id,
+            pane_id,
+        })
+        .ok();
+        let play_sound = settings.play_notification_sound;
+        ctx.send_desktop_notification(
+            UserNotification::new_with_sound(content.title, content.body, data, play_sound),
+            |workspace, error, ctx| match error {
+                NotificationSendError::PermissionsDenied => {
+                    workspace.toast_stack.update(ctx, |toast_stack, ctx| {
+                        toast_stack.add_persistent_toast(
+                            DismissibleToast::error(
+                                warpui::localization::text(
+                                    "Warpai doesn't have permission to send desktop notifications.",
+                                )
+                                .to_string(),
+                            ),
+                            ctx,
+                        );
+                    });
+                }
+                NotificationSendError::Other { error_message } => {
+                    log::error!(
+                        "Unknown error when sending agent desktop notification: {error_message}"
+                    );
+                }
+                _ => {}
+            },
+        );
     }
 
     /// Handles updating the tab status when an agent task status changes.

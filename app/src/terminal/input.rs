@@ -2594,6 +2594,13 @@ impl Input {
                         if CLIAgentSessionsModel::as_ref(app).is_input_open(terminal_view_id) {
                             context.set.insert(flags::CLI_AGENT_RICH_INPUT_OPEN);
                         }
+
+                        if terminal_model_for_keymap_context
+                            .lock()
+                            .has_guarded_task_attachment()
+                        {
+                            context.set.insert("GuardedTaskAttached");
+                        }
                     })),
                     ..Default::default()
                 };
@@ -11333,6 +11340,14 @@ impl Input {
     pub fn set_pending_command(&mut self, exec: &str, ctx: &mut ViewContext<Self>) {
         self.has_pending_command = true;
         self.system_insert(exec, ctx);
+    }
+
+    pub fn cancel_pending_command(&mut self, ctx: &mut ViewContext<Self>) {
+        if !self.has_pending_command {
+            return;
+        }
+        self.has_pending_command = false;
+        self.clear_buffer_and_reset_undo_stack(ctx);
     }
 
     fn should_enter_accept_completion_suggestion(&self, app: &AppContext) -> bool {

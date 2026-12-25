@@ -1149,6 +1149,10 @@ impl Session {
         &self.info.subshell_info
     }
 
+    pub fn spawning_session_id(&self) -> Option<SessionId> {
+        self.info.spawning_session_id
+    }
+
     /// Replaces the command executor for this session. Used after a remote
     /// server reconnect to swap in a new `RemoteServerCommandExecutor`
     /// backed by the reconnected client.

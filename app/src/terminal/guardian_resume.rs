@@ -1,0 +1,137 @@
+//! Route-aware staged restoration of guarded workloads.
+use uuid::Uuid;
+
+use crate::terminal::model::session::command_executor::shell_quote_arg;
+use crate::terminal::shell::ShellType;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ResumeRoute {
+    Local,
+    Ssh {
+        ssh_arguments: Vec<String>,
+        hostname: String,
+        user: String,
+    },
+    #[cfg(windows)]
+    Wsl {
+        distribution: String,
+        user: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct GuardedResumePlan {
+    pub workload_id: Uuid,
+    pub root: String,
+    pub route: ResumeRoute,
+}
+
+pub(crate) fn valid_root(root: &str) -> bool {
+    !root.is_empty() && root.len() <= 4096 && !root.chars().any(char::is_control)
+}
+
+fn quote_arg(value: &str, shell: ShellType) -> String {
+    if shell == ShellType::Fish {
+        shell_quote_arg(&value.replace('\\', "\\\\"), shell)
+    } else {
+        shell_quote_arg(value, shell)
+    }
+}
+
+pub(crate) fn ssh_command(arguments: &[String], shell: ShellType) -> Option<String> {
+    if arguments.is_empty()
+        || arguments.len() > 128
+        || arguments
+            .iter()
+            .any(|argument| argument.is_empty() || argument.len() > 4096 || argument.chars().any(char::is_control))
+    {
+        return None;
+    }
+    let command = format!(
+        "ssh {}",
+        arguments
+            .iter()
+            .map(|argument| quote_arg(argument, shell))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let parsed = crate::terminal::ssh::util::companion_ssh_arguments(&command, shell.into())?;
+    (parsed == arguments).then_some(command)
+}
+
+#[cfg(windows)]
+pub(crate) fn wsl_command(distribution: &str, user: &str, shell: ShellType) -> Option<String> {
+    let safe = |value: &str| {
+        !value.is_empty()
+            && value.len() <= 256
+            && !value.chars().any(char::is_control)
+            && !value.contains('\'')
+    };
+    if !safe(distribution) || !safe(user) {
+        return None;
+    }
+    let command = format!(
+        "wsl --distribution {} --user {}",
+        quote_arg(distribution, shell),
+        quote_arg(user, shell)
+    );
+    let words = shlex::split(&command)?;
+    if words.len() != 5
+        || !words[0].eq_ignore_ascii_case("wsl")
+        || words[1] != "--distribution"
+        || words[2] != distribution
+        || words[3] != "--user"
+        || words[4] != user
+    {
+        return None;
+    }
+    Some(command)
+}
+
+pub(crate) fn cd_command(root: &str, shell: ShellType) -> Option<String> {
+    if !valid_root(root) {
+        return None;
+    }
+    let quoted = quote_arg(root, shell);
+    Some(match shell {
+        ShellType::PowerShell => format!("Set-Location -LiteralPath {quoted}"),
+        _ => format!("cd {quoted}"),
+    })
+}
+
+pub(crate) fn resume_command(workload_id: Uuid, shell: ShellType) -> String {
+    format!("warpai resume --id {}", quote_arg(&workload_id.to_string(), shell))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ssh_command_round_trips_original_arguments() {
+        let arguments = vec![
+            "-p".into(),
+            "2222".into(),
+            "user@fixture".into(),
+        ];
+        let command = ssh_command(&arguments, ShellType::Zsh).unwrap();
+        assert_eq!(command, "ssh '-p' '2222' 'user@fixture'");
+        assert!(ssh_command(&["user@host".into(), "bash".into()], ShellType::Bash).is_none());
+        assert!(ssh_command(&["-T".into(), "user@host".into()], ShellType::Bash).is_none());
+    }
+
+    #[test]
+    fn cd_and_resume_commands_quote_shell_arguments() {
+        let id = Uuid::new_v4();
+        assert_eq!(
+            cd_command("/home/user/a b's", ShellType::Zsh).unwrap(),
+            "cd '/home/user/a b'\"'\"'s'"
+        );
+        assert_eq!(
+            cd_command("C:\\Users\\a b", ShellType::PowerShell).unwrap(),
+            "Set-Location -LiteralPath 'C:\\Users\\a b'"
+        );
+        assert_eq!(resume_command(id, ShellType::Bash), format!("warpai resume --id '{id}'"));
+        assert!(cd_command("bad\npath", ShellType::Bash).is_none());
+    }
+}
