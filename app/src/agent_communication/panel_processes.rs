@@ -2038,11 +2038,12 @@ pub(super) fn guarded_resume_steps(wsl: bool) -> Vec<warpui::integration::TestSt
                                             .has_guarded_task_attachment()
                             });
                         let mut outcome = String::new();
-                        let (pending, attached, pid, writer_busy, stage, failure) = group
+                        let (pending, attached, pid, writer_busy, stage, failure, submitted, observation) = group
                             .terminal_view_from_pane_id(focused, ctx)
-                            .map_or((false, false, false, false, "none", "none"), |view| {
+                            .map_or((false, false, false, false, "none", "none", false, "none"), |view| {
                                 let view = view.as_ref(ctx);
-                                let (stage, failure) = view.guarded_resume_diagnostics();
+                                let (stage, failure, submitted, observation) =
+                                    view.guarded_resume_diagnostics();
                                 let pending = view.has_pending_command_or_awaiting_completion(ctx);
                                 let model = view.model.lock();
                                 let blocks = model.block_list();
@@ -2061,10 +2062,10 @@ pub(super) fn guarded_resume_steps(wsl: bool) -> Vec<warpui::integration::TestSt
                                     || blocks.blocks().last().is_some_and(|block| {
                                         block.output_to_string().contains("Session is owned by another writer")
                                     });
-                                (pending, model.has_guarded_task_attachment(), output.contains(marker), writer_busy, stage.unwrap_or("none"), failure.unwrap_or("none"))
+                                (pending, model.has_guarded_task_attachment(), output.contains(marker), writer_busy, stage.unwrap_or("none"), failure.unwrap_or("none"), submitted, observation.unwrap_or("none"))
                             });
                         *diagnostic.lock().unwrap() = format!(
-                            "Native guardian resume: scope={scope}, attempt={attempt}, split={split}, focus={new_focus}, source={source}, pending={pending}, attached={attached}, pid={pid}, writer_busy={writer_busy}{outcome}\nNative guardian resume detail: stage={stage} failure={failure}"
+                            "Native guardian resume: scope={scope}, attempt={attempt}, split={split}, focus={new_focus}, source={source}, pending={pending}, attached={attached}, pid={pid}, writer_busy={writer_busy}{outcome}\nNative guardian resume detail: stage={stage} failure={failure} submitted={submitted} observation={observation}"
                         );
                         split && new_focus && source && attached && pid
                     });

@@ -2578,6 +2578,8 @@ pub struct TerminalView {
     pending_guarded_resume: Option<PendingGuardedResume>,
     guarded_resume_last_stage: Option<&'static str>,
     guarded_resume_failure: Option<&'static str>,
+    guarded_resume_submitted: bool,
+    guarded_resume_remote_observation: Option<&'static str>,
     /// Commands that should run as separate blocks after the active pending
     /// command finishes successfully.
     pending_command_queue: VecDeque<String>,
@@ -4247,6 +4249,8 @@ impl TerminalView {
             pending_guarded_resume: None,
             guarded_resume_last_stage: None,
             guarded_resume_failure: None,
+            guarded_resume_submitted: false,
+            guarded_resume_remote_observation: None,
             pending_command_queue: Default::default(),
             enter_agent_view_after_pending_commands: false,
             slow_bootstrap_banner,
@@ -14442,6 +14446,9 @@ impl TerminalView {
         // for the resulting block to complete.
         if had_pending && !self.input.read(ctx, |input, _| input.has_pending_command()) {
             self.awaiting_pending_command_completion = true;
+            if self.pending_guarded_resume.is_some() {
+                self.guarded_resume_submitted = true;
+            }
         }
     }
 
@@ -14462,6 +14469,8 @@ impl TerminalView {
         });
         self.guarded_resume_last_stage = Some(GuardedResumeStage::WaitHost.name());
         self.guarded_resume_failure = None;
+        self.guarded_resume_submitted = false;
+        self.guarded_resume_remote_observation = None;
         self.arm_guarded_resume_timeout(ctx);
         self.maybe_advance_guarded_resume(ctx);
         if self.guarded_resume_pending_command_ready(ctx) {
@@ -14582,7 +14591,7 @@ impl TerminalView {
             }
             #[cfg(windows)]
             (GuardedResumeStage::WaitHost, ResumeRoute::Wsl { distribution, user }) => {
-                if !(session.is_local() || session.is_msys2()) {
+                if session.is_ssh() || session.is_wsl() {
                     return;
                 }
                 let shell = session.shell().shell_type();
@@ -14615,6 +14624,7 @@ impl TerminalView {
                         .ssh_arguments()
                         .is_some_and(|actual| actual == ssh_arguments.as_slice());
                 if !matches {
+                    self.guarded_resume_remote_observation = Some("SshIdentityMismatch");
                     self.fail_guarded_resume(
                         "The restored SSH session did not match the original route.",
                         ctx,
@@ -14622,6 +14632,7 @@ impl TerminalView {
                     return;
                 }
                 if !session.functions().contains("warpai") {
+                    self.guarded_resume_remote_observation = Some("SshMissingFunction");
                     self.fail_guarded_resume(
                         "Warpai control is unavailable on the remote shell.",
                         ctx,
@@ -14633,18 +14644,28 @@ impl TerminalView {
             #[cfg(windows)]
             (GuardedResumeStage::WaitRemote, ResumeRoute::Wsl { distribution, user }) => {
                 if !session.is_wsl() {
+                    if !(session.is_local() || session.is_msys2()) {
+                        self.guarded_resume_remote_observation = Some("WslUnexpectedSession");
+                    }
                     return;
                 }
-                if session.wsl_distro_name() != Some(distribution.as_str())
-                    || session.user() != user.as_str()
-                {
+                let distro = session.wsl_distro_name() == Some(distribution.as_str());
+                let user = session.user() == user.as_str();
+                let function = session.functions().contains("warpai");
+                if !distro || !user {
+                    self.guarded_resume_remote_observation = Some(if !distro {
+                        "WslDistroMismatch"
+                    } else {
+                        "WslUserMismatch"
+                    });
                     self.fail_guarded_resume(
                         "The restored WSL session did not match the original route.",
                         ctx,
                     );
                     return;
                 }
-                if !session.functions().contains("warpai") {
+                if !function {
+                    self.guarded_resume_remote_observation = Some("WslMissingFunction");
                     self.fail_guarded_resume(
                         "Warpai control is unavailable in the WSL shell.",
                         ctx,
@@ -14720,7 +14741,7 @@ impl TerminalView {
             }
             #[cfg(windows)]
             (GuardedResumeStage::WaitRemote, ResumeRoute::Wsl { .. }) => {
-                (session.is_local() || session.is_msys2())
+                !session.is_ssh() && !session.is_wsl()
             }
             (
                 GuardedResumeStage::ChangeDirectory | GuardedResumeStage::ResumeSubmitted,
@@ -14868,10 +14889,12 @@ impl TerminalView {
     pub fn is_login_shell_bootstrapped(&self) -> bool {
         self.is_login_shell_bootstrapped
     }
-    pub(crate) fn guarded_resume_diagnostics(&self) -> (Option<&'static str>, Option<&'static str>) {
+    pub(crate) fn guarded_resume_diagnostics(&self) -> (Option<&'static str>, Option<&'static str>, bool, Option<&'static str>) {
         (
             self.guarded_resume_last_stage,
             self.guarded_resume_failure,
+            self.guarded_resume_submitted,
+            self.guarded_resume_remote_observation,
         )
     }
 
