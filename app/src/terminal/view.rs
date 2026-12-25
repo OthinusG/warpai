@@ -14534,7 +14534,9 @@ impl TerminalView {
                 self.begin_guarded_change_directory(session.shell().shell_type(), ctx);
             }
             (GuardedResumeStage::WaitHost, ResumeRoute::Ssh { ssh_arguments, .. }) => {
-                if !(session.is_local() || session.is_wsl()) || session.is_ssh() {
+                if !(session.is_local() || session.is_wsl() || session.is_msys2())
+                    || session.is_ssh()
+                {
                     return;
                 }
                 if !session.functions().contains("ssh") {
@@ -14562,7 +14564,7 @@ impl TerminalView {
             }
             #[cfg(windows)]
             (GuardedResumeStage::WaitHost, ResumeRoute::Wsl { distribution, user }) => {
-                if !session.is_local() {
+                if !(session.is_local() || session.is_msys2()) {
                     return;
                 }
                 let shell = session.shell().shell_type();
@@ -14693,12 +14695,14 @@ impl TerminalView {
                 ResumeRoute::Local,
             ) => session.is_local() && session.functions().contains("warpai"),
             (GuardedResumeStage::WaitRemote, ResumeRoute::Ssh { .. }) => {
-                (session.is_local() || session.is_wsl())
+                (session.is_local() || session.is_wsl() || session.is_msys2())
                     && !session.is_ssh()
                     && session.functions().contains("ssh")
             }
             #[cfg(windows)]
-            (GuardedResumeStage::WaitRemote, ResumeRoute::Wsl { .. }) => session.is_local(),
+            (GuardedResumeStage::WaitRemote, ResumeRoute::Wsl { .. }) => {
+                (session.is_local() || session.is_msys2())
+            }
             (
                 GuardedResumeStage::ChangeDirectory | GuardedResumeStage::ResumeSubmitted,
                 ResumeRoute::Ssh {
