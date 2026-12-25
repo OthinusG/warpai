@@ -463,6 +463,7 @@ pub struct TerminalModel {
 
     alt_screen_active: bool,
     guarded_task_attached: bool,
+    guarded_task_id: Option<String>,
 
     /// Stack of saved window titles. When a title is popped from this stack, the `title` for the
     /// term is set.
@@ -1132,6 +1133,7 @@ impl TerminalModel {
             blocklist_has_been_cleared: false,
             alt_screen_active: false,
             guarded_task_attached: false,
+            guarded_task_id: None,
             title_stack: Vec::new(),
             title: None,
             agent_progress: None,
@@ -1941,6 +1943,10 @@ impl TerminalModel {
         self.guarded_task_attached
     }
 
+    pub(crate) fn guarded_workload_id(&self) -> Option<&str> {
+        self.guarded_task_id.as_deref()
+    }
+
     pub fn set_pending_shell_launch_data(&mut self, shell_launch_data: ShellLaunchData) {
         self.active_shell_launch_data = Some(shell_launch_data.clone());
         self.pending_shell_launch_data = Some(shell_launch_data);
@@ -2464,10 +2470,17 @@ pub enum HandlerEvent {
 
 impl ansi::Handler for TerminalModel {
     fn guarded_task_attachment(&mut self, attached: bool) {
+        if !attached {
+            self.guarded_task_id = None;
+        }
         if self.guarded_task_attached != attached {
             self.guarded_task_attached = attached;
             self.emit_handler_event(HandlerEvent::GuardedTaskAttachment(attached));
         }
+    }
+
+    fn guarded_task_id(&mut self, id: &str) {
+        self.guarded_task_id = Some(id.to_owned());
     }
 
     fn set_title(&mut self, title: Option<String>) {
@@ -2836,6 +2849,7 @@ impl ansi::Handler for TerminalModel {
 
     fn command_finished(&mut self, data: CommandFinishedValue) {
         self.guarded_task_attached = false;
+        self.guarded_task_id = None;
         // If we ssh from a doesn't-understand-bracketed-paste shell into one
         // that enables it, then get disconnected, we'll be stuck in a state
         // of bracketed paste being enabled, but the local shell doesn't know
@@ -2894,6 +2908,7 @@ impl ansi::Handler for TerminalModel {
 
     fn precmd(&mut self, data: PrecmdValue) {
         self.guarded_task_attached = false;
+        self.guarded_task_id = None;
         self.ignore_bootstrapping_messages = false;
         let session_id = data.session_id;
         let mut env_vars = HashMap::new();
@@ -2912,6 +2927,7 @@ impl ansi::Handler for TerminalModel {
 
     fn preexec(&mut self, data: PreexecValue) {
         self.guarded_task_attached = false;
+        self.guarded_task_id = None;
         delegate!(self.preexec(data));
         self.emit_handler_event(HandlerEvent::Preexec);
     }

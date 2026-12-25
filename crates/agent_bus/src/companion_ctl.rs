@@ -18,6 +18,7 @@ const PAGE_LIMIT: u32 = 16;
 pub const DETACH_INPUT: &[u8] = "\u{effe}warpai:detach".as_bytes();
 const GUARD_ATTACHED_MARKER: &[u8] = b"\x1b]9278;g;1\x07";
 const GUARD_DETACHED_MARKER: &[u8] = b"\x1b]9278;g;0\x07";
+const GUARD_ID_PREFIX: &[u8] = b"\x1b]9278;w;";
 const HELP: &str = "\
 warpai run <program> [args...] [--name <name>] [--background]
     Start a guarded task. --background returns to the shell with its ID.
@@ -1656,6 +1657,7 @@ async fn attach_inner(
     let mut dimensions = None;
     let mut detach_prefix = 0;
     let mut host_attached = false;
+    let mut last_workload_id: Option<String> = None;
     let mut nested_attached = false;
     let mut marker_tail = Vec::new();
     let mut truncated_notice = false;
@@ -1782,7 +1784,8 @@ async fn attach_inner(
         idle_ms = read_delay_ms(idle_ms, rendered);
         offset = reply.output_offset + reply.output.len() as u64;
         *state = reply;
-        let attached = state.workload_id.is_some();
+        let current_workload_id = state.workload_id.clone();
+        let attached = current_workload_id.is_some();
         if attached != host_attached {
             host_attached = attached;
             let marker = if attached {
@@ -1792,6 +1795,21 @@ async fn attach_inner(
             };
             stdout.write_all(marker).await.map_err(|_| EXIT_DOMAIN)?;
             stdout.flush().await.map_err(|_| EXIT_DOMAIN)?;
+        }
+        if current_workload_id != last_workload_id {
+            if let Some(id) = current_workload_id.as_deref().filter(|id| {
+                !id.is_empty()
+                    && id.len() <= 64
+                    && id
+                        .bytes()
+                        .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+            }) {
+                stdout.write_all(GUARD_ID_PREFIX).await.map_err(|_| EXIT_DOMAIN)?;
+                stdout.write_all(id.as_bytes()).await.map_err(|_| EXIT_DOMAIN)?;
+                stdout.write_all(b"\x07").await.map_err(|_| EXIT_DOMAIN)?;
+                stdout.flush().await.map_err(|_| EXIT_DOMAIN)?;
+            }
+            last_workload_id = current_workload_id;
         }
         if state.processes_active == Some(false)
             && state.output_closed

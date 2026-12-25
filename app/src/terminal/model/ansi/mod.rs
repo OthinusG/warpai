@@ -1202,6 +1202,19 @@ where
                         self.handler.guarded_task_attachment(false);
                         return;
                     }
+                    [_, b"w", id] => {
+                        if let Ok(id) = std::str::from_utf8(id) {
+                            if !id.is_empty()
+                                && id.len() <= 64
+                                && id
+                                    .bytes()
+                                    .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+                            {
+                                self.handler.guarded_task_id(id);
+                            }
+                        }
+                        return;
+                    }
                     _ => (),
                 }
                 let Some(json_marker_char) = params

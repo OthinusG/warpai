@@ -243,6 +243,8 @@ pub trait Handler {
 
     fn guarded_task_attachment(&mut self, _attached: bool) {}
 
+    fn guarded_task_id(&mut self, _id: &str) {}
+
     /// Process a prompt marker control sequence.
     fn prompt_marker(&mut self, _marker: PromptMarker) {}
 
