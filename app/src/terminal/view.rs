@@ -8185,6 +8185,16 @@ impl TerminalView {
         }
 
         self.write_init_subshell_bytes_to_pty(shell_type, ctx);
+        #[cfg(windows)]
+        if self.pending_guarded_resume.as_ref().is_some_and(|pending| {
+            pending.stage == GuardedResumeStage::WaitRemote
+        }) {
+            self.guarded_resume_remote_observation = Some(if shell_type.is_none() {
+                "WslUnknownSent"
+            } else {
+                "WslKnownSent"
+            });
+        }
 
         if !self.env_vars.is_empty() {
             self.start_bootstrap_timer(ENV_VAR_BOOTSTRAP_FAILED_DURATION, ctx);
@@ -10614,6 +10624,26 @@ impl TerminalView {
                 #[cfg(all(windows, feature = "local_tty", not(feature = "remote_tty")))]
                 let automatic_wsl = is_compatible_subshell_command && !command_is_denylisted && !has_ai_metadata
                     && self.schedule_wsl_integration(warpify_command, ctx);
+                #[cfg(all(windows, feature = "local_tty", not(feature = "remote_tty")))]
+                if self.pending_guarded_resume.as_ref().is_some_and(|pending| {
+                    pending.stage == GuardedResumeStage::WaitRemote
+                }) && warpify_command
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|word| word.eq_ignore_ascii_case("wsl") || word.eq_ignore_ascii_case("wsl.exe"))
+                {
+                    self.guarded_resume_remote_observation = Some(if !is_compatible_subshell_command {
+                        "WslNotCompatible"
+                    } else if command_is_denylisted {
+                        "WslDenied"
+                    } else if has_ai_metadata {
+                        "WslAiMetadata"
+                    } else if automatic_wsl {
+                        "WslScheduled"
+                    } else {
+                        "WslScheduleRejected"
+                    });
+                }
                 #[cfg(not(all(windows, feature = "local_tty", not(feature = "remote_tty"))))]
                 let automatic_wsl = false;
                 if is_compatible_subshell_command {
@@ -11275,6 +11305,12 @@ impl TerminalView {
             }
             ModelEvent::InitSubshell(event) => {
                 let shell_type = event.shell_type;
+                #[cfg(windows)]
+                if self.pending_guarded_resume.as_ref().is_some_and(|pending| {
+                    pending.stage == GuardedResumeStage::WaitRemote
+                }) {
+                    self.guarded_resume_remote_observation = Some("WslSawInitSubshell");
+                }
                 self.trigger_subshell_bootstrap(Some(shell_type), false, ctx);
             }
             ModelEvent::InitSsh(event) => {
@@ -11345,6 +11381,12 @@ impl TerminalView {
                     if !show_debug_block {
                         self.update_long_running_ssh_block_with_lock(|block| block.hide());
                     }
+                }
+                #[cfg(windows)]
+                if self.pending_guarded_resume.as_ref().is_some_and(|pending| {
+                    pending.stage == GuardedResumeStage::WaitRemote
+                }) {
+                    self.guarded_resume_remote_observation = Some("WslSawInitShell");
                 }
             }
             ModelEvent::Handler(AnsiHandlerEvent::Precmd) => {
