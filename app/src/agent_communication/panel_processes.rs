@@ -209,14 +209,13 @@ impl Target {
                     };
                     ssh_route(arguments, details)
                 }
-                SshConnection::Multiplexed { wsl: None, .. } => {
+                SshConnection::Multiplexed { .. } => {
                     let Some(arguments) = details.ssh_arguments.clone() else {
-                        return Err("Reconnect the original SSH terminal before restoring this process.");
+                        return Err(
+                            "Reconnect the original SSH terminal before restoring this process.",
+                        );
                     };
                     ssh_route(arguments, details)
-                }
-                SshConnection::Multiplexed { wsl: Some(_), .. } => {
-                    Err("Restoring an SSH process started from WSL is unavailable.")
                 }
             },
         }
@@ -372,6 +371,7 @@ pub(super) struct Processes {
     rows: Option<Vec<GuardedProcess>>,
     pub(super) local_agents: Vec<PanelAgent>,
     resuming: HashMap<String, ResumingProcess>,
+    resume_prune_scheduled: bool,
     open: bool,
     pending: bool,
     pending_id: Option<String>,
@@ -411,6 +411,7 @@ impl Processes {
         *self = Self {
             generation: self.generation.wrapping_add(1),
             resuming: std::mem::take(&mut self.resuming),
+            resume_prune_scheduled: self.resume_prune_scheduled,
             ..Self::default()
         };
     }
@@ -1320,6 +1321,7 @@ impl CollaborationPanel {
                         started: Instant::now(),
                     },
                 );
+                self.schedule_resuming_prune(ctx);
                 ctx.spawn(
                     async move {
                         let result = target.resolve_project(task).await;
@@ -1344,6 +1346,7 @@ impl CollaborationPanel {
                                             row_id,
                                             ResumingProcess::Pane(terminal),
                                         );
+                                        panel.schedule_resuming_prune(ctx);
                                     }
                                     None => {
                                         panel.remove_resolving_process(&row_id, generation);
@@ -1627,6 +1630,25 @@ impl CollaborationPanel {
         }
     }
 
+    fn schedule_resuming_prune(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.processes.resuming.is_empty() || self.processes.resume_prune_scheduled {
+            return;
+        }
+        self.processes.resume_prune_scheduled = true;
+        ctx.spawn(
+            async move {
+                warpui::r#async::Timer::after(Duration::from_secs(2)).await;
+            },
+            |panel, _, ctx| {
+                panel.processes.resume_prune_scheduled = false;
+                if panel.prune_resuming_processes(ctx) {
+                    ctx.notify();
+                }
+                panel.schedule_resuming_prune(ctx);
+            },
+        );
+    }
+
     fn capture_resume_host(&self, route: &ResumeRoute, ctx: &ViewContext<Self>) -> Option<ResumeHost> {
         use crate::root_view::RootView;
         let root = ctx.root_view::<RootView>(self.window)?;
@@ -1715,25 +1737,65 @@ struct ResumeHost {
     env_vars: HashMap<std::ffi::OsString, std::ffi::OsString>,
 }
 
-fn resume_shell(session: Option<&crate::terminal::model::session::Session>) -> Option<AvailableShell> {
+fn resume_shell(
+    session: Option<&crate::terminal::model::session::Session>,
+) -> Option<AvailableShell> {
     #[cfg(feature = "local_tty")]
     {
         let session = session?;
+        #[cfg(windows)]
+        if session.is_wsl() {
+            if let Some(distro) = session.wsl_distro_name() {
+                return Some(AvailableShell::new_wsl(distro.to_owned()));
+            }
+        }
         if let Some(launch) = session.launch_data() {
             match launch {
                 crate::terminal::ShellLaunchData::Executable {
-                    executable_path, ..
+                    executable_path,
+                    shell_type,
                 } => {
                     if let Ok(shell) =
                         AvailableShell::try_from(executable_path.to_string_lossy().as_ref())
                     {
                         return Some(shell);
                     }
+                    if let Some(command) =
+                        executable_path.file_name().and_then(|name| name.to_str())
+                    {
+                        return Some(AvailableShell::new_custom_shell(
+                            command.to_owned(),
+                            executable_path.clone(),
+                            *shell_type,
+                        ));
+                    }
+                }
+                crate::terminal::ShellLaunchData::MSYS2 {
+                    executable_path,
+                    shell_type,
+                } => {
+                    if let Some(command) =
+                        executable_path.file_name().and_then(|name| name.to_str())
+                    {
+                        return Some(AvailableShell::new_msys2(
+                            command.to_owned(),
+                            executable_path.clone(),
+                            *shell_type,
+                        ));
+                    }
                 }
                 crate::terminal::ShellLaunchData::WSL { distro } => {
                     return Some(AvailableShell::new_wsl(distro.clone()));
                 }
-                _ => {}
+                crate::terminal::ShellLaunchData::DockerSandbox {
+                    sbx_path,
+                    base_image,
+                } => {
+                    return Some(AvailableShell::new_docker_sandbox_shell(
+                        sbx_path.clone(),
+                        base_image.clone(),
+                    ));
+                }
             }
         }
         session
@@ -2142,6 +2204,20 @@ mod process_tests {
     fn changing_directories_keeps_the_process_account() {
         let local = Target::Local("/one".into(), None);
         assert!(local.same_account(&Target::Local("/two".into(), Some("/bin".into()))));
+    }
+
+    #[test]
+    fn resume_shell_preserves_inherited_shell_launch_data() {
+        use crate::terminal::model::session::Session;
+        use crate::terminal::shell::ShellType;
+        use crate::terminal::ShellLaunchData;
+        let launch = ShellLaunchData::Executable {
+            executable_path: "/bin/zsh".into(),
+            shell_type: ShellType::Zsh,
+        };
+        let session = Session::test().with_shell_launch_data(launch.clone());
+        let inherited = resume_shell(Some(&session)).expect("inherited shell");
+        assert_eq!(inherited.get_valid_shell_path_and_type(), Some(launch));
     }
 
     #[test]

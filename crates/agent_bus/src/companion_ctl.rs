@@ -1786,30 +1786,36 @@ async fn attach_inner(
         *state = reply;
         let current_workload_id = state.workload_id.clone();
         let attached = current_workload_id.is_some();
-        if attached != host_attached {
-            host_attached = attached;
-            let marker = if attached {
-                GUARD_ATTACHED_MARKER
-            } else {
-                GUARD_DETACHED_MARKER
-            };
-            stdout.write_all(marker).await.map_err(|_| EXIT_DOMAIN)?;
-            stdout.flush().await.map_err(|_| EXIT_DOMAIN)?;
-        }
-        if current_workload_id != last_workload_id {
-            if let Some(id) = current_workload_id.as_deref().filter(|id| {
-                !id.is_empty()
-                    && id.len() <= 64
-                    && id
-                        .bytes()
-                        .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
-            }) {
-                stdout.write_all(GUARD_ID_PREFIX).await.map_err(|_| EXIT_DOMAIN)?;
-                stdout.write_all(id.as_bytes()).await.map_err(|_| EXIT_DOMAIN)?;
-                stdout.write_all(b"\x07").await.map_err(|_| EXIT_DOMAIN)?;
+        if host_bridge && nested_attached {
+            // A nested explicit attachment owns the terminal lifetime markers.
+            host_attached = false;
+            last_workload_id = None;
+        } else {
+            if attached != host_attached {
+                host_attached = attached;
+                let marker = if attached {
+                    GUARD_ATTACHED_MARKER
+                } else {
+                    GUARD_DETACHED_MARKER
+                };
+                stdout.write_all(marker).await.map_err(|_| EXIT_DOMAIN)?;
                 stdout.flush().await.map_err(|_| EXIT_DOMAIN)?;
             }
-            last_workload_id = current_workload_id;
+            if current_workload_id != last_workload_id {
+                if let Some(id) = current_workload_id.as_deref().filter(|id| {
+                    !id.is_empty()
+                        && id.len() <= 64
+                        && id
+                            .bytes()
+                            .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+                }) {
+                    stdout.write_all(GUARD_ID_PREFIX).await.map_err(|_| EXIT_DOMAIN)?;
+                    stdout.write_all(id.as_bytes()).await.map_err(|_| EXIT_DOMAIN)?;
+                    stdout.write_all(b"\x07").await.map_err(|_| EXIT_DOMAIN)?;
+                    stdout.flush().await.map_err(|_| EXIT_DOMAIN)?;
+                }
+                last_workload_id = current_workload_id;
+            }
         }
         if state.processes_active == Some(false)
             && state.output_closed

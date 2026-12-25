@@ -5036,3 +5036,22 @@ fn peer_wake_submits_to_dormant_agent_and_cancels_stale_enter() {
         }
     });
 }
+
+#[test]
+fn guarded_resume_stage_command_matching_tolerates_shell_quoting() {
+    assert!(guarded_stage_command_matches("cd '/tmp/a b'", "cd '/tmp/a b'"));
+    assert!(guarded_stage_command_matches("cd '/tmp/a'", "cd /tmp/a"));
+    assert!(guarded_stage_command_matches(
+        "ssh '-p' '22' 'user@host'",
+        "ssh -p 22 user@host"
+    ));
+    assert!(guarded_stage_command_matches(
+        "warpai resume --id '11111111-2222-4333-9444-555555555555'",
+        "warpai resume --id 11111111-2222-4333-9444-555555555555"
+    ));
+    assert!(!guarded_stage_command_matches("cd '/tmp/a'", "ssh 'user@host'"));
+    assert!(!guarded_stage_command_matches(
+        "warpai resume --id '11111111-2222-4333-9444-555555555555'",
+        "cd '/tmp/a'"
+    ));
+}

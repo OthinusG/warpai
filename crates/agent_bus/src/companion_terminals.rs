@@ -24,6 +24,7 @@ const ENDED_RETENTION: Duration = Duration::from_secs(5);
 const STOP_GRACE: Duration = Duration::from_secs(1);
 const WAKE_PACING: Duration = Duration::from_millis(300);
 const WAKE_RECONCILE: Duration = Duration::from_secs(5);
+const HOSTED_JOB_SETTLE: Duration = Duration::from_millis(250);
 
 async fn drive_guarded_wakes(
     mut changes: tokio::sync::watch::Receiver<()>,
@@ -525,6 +526,7 @@ struct Session {
     workload: Option<Workload>,
     workload_counter: u64,
     observation_degraded: bool,
+    pending_foreground: Option<(guests::NativeForeground, Instant)>,
     scope_id: String,
     #[cfg(unix)]
     kept_owner: Option<GuestOwner>,
@@ -748,6 +750,7 @@ impl Session {
 }
 
 fn finalize_workload(session: &mut Session) -> bool {
+    session.pending_foreground = None;
     let changed = session.workload.take().is_some();
     if changed {
         session.retain_on_loss = false;
@@ -763,6 +766,29 @@ fn finalize_workload(session: &mut Session) -> bool {
         }
     }
     changed
+}
+
+fn settle_pending_hosted_job(
+    session: &mut Session,
+    workload_seq: &AtomicU64,
+    workload_revision: &AtomicU64,
+) {
+    if !session.hosted_shell() || session.workload.is_some() {
+        return;
+    }
+    let Some((job, _)) = session.pending_foreground.take() else {
+        return;
+    };
+    let seq = workload_seq.fetch_add(1, Ordering::AcqRel).saturating_add(1);
+    if let Some(workload) = new_hosted_workload(session, job, seq) {
+        session.workload = Some(workload);
+        session.retain_on_loss = false;
+        #[cfg(unix)]
+        {
+            session.kept_owner = None;
+        }
+        workload_revision.fetch_add(1, Ordering::AcqRel);
+    }
 }
 
 fn new_hosted_workload(
@@ -815,6 +841,7 @@ fn refresh_session_workload(
             && !session.pty.is_active().unwrap_or(true);
         if exited {
             session.observation_degraded = false;
+            session.pending_foreground = None;
             if finalize_workload(session) {
                 workload_revision.fetch_add(1, Ordering::AcqRel);
                 changed = true;
@@ -827,14 +854,19 @@ fn refresh_session_workload(
         match guests::observe_foreground(&session.pty, suppressed) {
             guests::ForegroundObservation::Idle => {
                 session.observation_degraded = false;
+                session.pending_foreground = None;
                 match session.workload.as_ref() {
                     None => {}
                     Some(workload) => {
+                        let transport_group = workload
+                            .native
+                            .as_ref()
+                            .is_some_and(|native| suppressed.contains(&native.group));
                         let presence = workload
                             .native
                             .as_ref()
                             .map_or(guests::NativePresence::Unknown, guests::native_presence);
-                        if presence == guests::NativePresence::Gone {
+                        if transport_group || presence == guests::NativePresence::Gone {
                             finalize_workload(session);
                             workload_revision.fetch_add(1, Ordering::AcqRel);
                             changed = true;
@@ -856,6 +888,7 @@ fn refresh_session_workload(
                     .and_then(|workload| workload.native.as_ref())
                     .is_some_and(|old| same_native(old, &job));
                 if same {
+                    session.pending_foreground = None;
                     if let Some(workload) = session.workload.as_mut() {
                         let mut updated = false;
                         if workload.degraded {
@@ -882,27 +915,43 @@ fn refresh_session_workload(
                             guests::native_presence(old) == guests::NativePresence::Gone
                         });
                     if previous_live {
-                        let seq = workload_seq.fetch_add(1, Ordering::AcqRel).saturating_add(1);
-                        if let Some(workload) = new_hosted_workload(session, job, seq) {
-                            session.workload = Some(workload);
-                            session.retain_on_loss = false;
-                            #[cfg(unix)]
-                            {
-                                session.kept_owner = None;
+                        let settled = match session.pending_foreground.as_ref() {
+                            Some((pending, since)) if same_native(pending, &job) => {
+                                since.elapsed() >= HOSTED_JOB_SETTLE
                             }
-                            workload_revision.fetch_add(1, Ordering::AcqRel);
-                            changed = true;
+                            _ => {
+                                session.pending_foreground = Some((job.clone(), Instant::now()));
+                                false
+                            }
+                        };
+                        if settled {
+                            session.pending_foreground = None;
+                            let seq = workload_seq.fetch_add(1, Ordering::AcqRel).saturating_add(1);
+                            if let Some(workload) = new_hosted_workload(session, job, seq) {
+                                session.workload = Some(workload);
+                                session.retain_on_loss = false;
+                                #[cfg(unix)]
+                                {
+                                    session.kept_owner = None;
+                                }
+                                workload_revision.fetch_add(1, Ordering::AcqRel);
+                                changed = true;
+                            }
                         }
-                    } else if let Some(workload) = session.workload.as_mut() {
-                        if !workload.degraded {
-                            workload.degraded = true;
-                            workload_revision.fetch_add(1, Ordering::AcqRel);
-                            changed = true;
+                    } else {
+                        session.pending_foreground = None;
+                        if let Some(workload) = session.workload.as_mut() {
+                            if !workload.degraded {
+                                workload.degraded = true;
+                                workload_revision.fetch_add(1, Ordering::AcqRel);
+                                changed = true;
+                            }
                         }
                     }
                 }
             }
             guests::ForegroundObservation::Unavailable => {
+                session.pending_foreground = None;
                 if !session.observation_degraded {
                     session.observation_degraded = true;
                     changed = true;
@@ -916,6 +965,7 @@ fn refresh_session_workload(
                 }
             }
             guests::ForegroundObservation::Unsupported => {
+                session.pending_foreground = None;
                 if !session.observation_degraded {
                     session.observation_degraded = true;
                     changed = true;
@@ -1831,6 +1881,7 @@ impl Terminals {
             workload: None,
             workload_counter: 0,
             observation_degraded: false,
+            pending_foreground: None,
             scope_id: String::new(),
             launch: request,
             guarded_root: (policy == Policy::Guarded).then(|| root.to_owned()),
@@ -2494,6 +2545,11 @@ impl Terminals {
                 &self.workload_seq,
                 &self.workload_revision,
             );
+            settle_pending_hosted_job(
+                &mut session,
+                &self.workload_seq,
+                &self.workload_revision,
+            );
             let Some(workload) = session.workload.as_ref() else {
                 return Err(Error::ManagedConflict);
             };
@@ -2554,6 +2610,11 @@ impl Terminals {
         refresh_session_workload(
             &mut session,
             &suppressed,
+            &self.workload_seq,
+            &self.workload_revision,
+        );
+        settle_pending_hosted_job(
+            &mut session,
             &self.workload_seq,
             &self.workload_revision,
         );

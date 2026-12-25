@@ -2432,11 +2432,24 @@ enum GuardedResumeStage {
 struct PendingGuardedResume {
     plan: GuardedResumePlan,
     stage: GuardedResumeStage,
+    command: Option<String>,
     epoch: u64,
     timer: Option<SpawnedFutureHandle>,
 }
 
 const GUARDED_RESUME_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn guarded_stage_command_matches(expected: &str, completed: &str) -> bool {
+    let expected = expected.trim();
+    let completed = completed.trim();
+    if expected == completed {
+        return true;
+    }
+    match (shlex::split(expected), shlex::split(completed)) {
+        (Some(expected), Some(completed)) => expected == completed,
+        _ => false,
+    }
+}
 
 pub struct TerminalView {
     #[cfg(all(feature = "local_tty", not(feature = "remote_tty"), not(target_family = "wasm")))]
@@ -10833,8 +10846,16 @@ impl TerminalView {
                         }
                     }
                 }
-                if was_awaiting_pending_command {
-                    self.handle_guarded_resume_pending_result(pending_command_succeeded, ctx);
+                let completed_command = match &block_type {
+                    BlockType::User(UserBlockCompleted { command, .. }) => Some(command.as_str()),
+                    _ => None,
+                };
+                if self.pending_guarded_resume.is_some() {
+                    self.handle_guarded_resume_pending_result(
+                        pending_command_succeeded,
+                        completed_command,
+                        ctx,
+                    );
                 }
 
                 // For the case when the user uses session configuration with a
@@ -14420,6 +14441,7 @@ impl TerminalView {
         self.pending_guarded_resume = Some(PendingGuardedResume {
             plan,
             stage: GuardedResumeStage::WaitHost,
+            command: None,
             epoch: 0,
             timer: None,
         });
@@ -14512,7 +14534,7 @@ impl TerminalView {
                 self.begin_guarded_change_directory(session.shell().shell_type(), ctx);
             }
             (GuardedResumeStage::WaitHost, ResumeRoute::Ssh { ssh_arguments, .. }) => {
-                if !session.is_local() {
+                if !(session.is_local() || session.is_wsl()) || session.is_ssh() {
                     return;
                 }
                 if !session.functions().contains("ssh") {
@@ -14623,8 +14645,13 @@ impl TerminalView {
     ) {
         if let Some(pending) = self.pending_guarded_resume.as_mut() {
             pending.stage = stage;
+            pending.command = Some(command.trim().to_owned());
         }
         self.arm_guarded_resume_timeout(ctx);
+        self.input.update(ctx, |input, ctx| {
+            input.cancel_pending_command(ctx);
+            input.replace_buffer_content("", ctx);
+        });
         self.set_pending_command(command, ctx);
         if self.guarded_resume_pending_command_ready(ctx) {
             self.execute_pending_command((), ctx);
@@ -14666,7 +14693,9 @@ impl TerminalView {
                 ResumeRoute::Local,
             ) => session.is_local() && session.functions().contains("warpai"),
             (GuardedResumeStage::WaitRemote, ResumeRoute::Ssh { .. }) => {
-                session.is_local() && session.functions().contains("ssh")
+                (session.is_local() || session.is_wsl())
+                    && !session.is_ssh()
+                    && session.functions().contains("ssh")
             }
             #[cfg(windows)]
             (GuardedResumeStage::WaitRemote, ResumeRoute::Wsl { .. }) => session.is_local(),
@@ -14704,11 +14733,25 @@ impl TerminalView {
     fn handle_guarded_resume_pending_result(
         &mut self,
         success: Option<bool>,
+        completed_command: Option<&str>,
         ctx: &mut ViewContext<Self>,
     ) {
-        let Some(stage) = self.pending_guarded_resume.as_ref().map(|p| p.stage) else {
+        let Some((expected_command, stage)) = self.pending_guarded_resume.as_ref().and_then(
+            |pending| {
+                pending
+                    .command
+                    .as_deref()
+                    .map(|command| (command, pending.stage))
+            },
+        ) else {
             return;
         };
+        let Some(completed_command) = completed_command else {
+            return;
+        };
+        if !guarded_stage_command_matches(expected_command, completed_command) {
+            return;
+        }
         match stage {
             GuardedResumeStage::ChangeDirectory => match success {
                 Some(true) => {
@@ -14727,9 +14770,9 @@ impl TerminalView {
                 None => {}
             },
             GuardedResumeStage::WaitRemote => {
-                if success.is_some() {
+                if success == Some(false) {
                     self.fail_guarded_resume(
-                        "The managed shell closed before the guarded process was restored.",
+                        "The managed shell could not be opened.",
                         ctx,
                     );
                 }

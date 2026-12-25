@@ -396,14 +396,16 @@ fn group_members(group: u32) -> std::io::Result<Vec<u32>> {
         .collect())
 }
 
-/// True only when every member of the foreground group is a verified control/transport
-/// peer or an ancestor of one. A real job that merely spawns a helper stays visible.
+/// True only when the foreground group leader is a verified control/transport
+/// peer and every member is that peer or its ancestor. A real job that merely
+/// spawns a helper stays visible because the leader is not a peer.
 #[cfg(unix)]
 fn suppressed_foreground(
+    foreground: u32,
     members: &[(u32, u64, String)],
     suppressed: &HashSet<u32>,
 ) -> bool {
-    if members.is_empty() || suppressed.is_empty() {
+    if members.is_empty() || !suppressed.contains(&foreground) {
         return false;
     }
     let pids: HashSet<u32> = members.iter().map(|(pid, _, _)| *pid).collect();
@@ -485,7 +487,7 @@ pub(super) fn observe_foreground(
             }
             continue;
         }
-        if suppressed_foreground(&members, suppressed) {
+        if suppressed_foreground(foreground, &members, suppressed) {
             return ForegroundObservation::Idle;
         }
         let leader_entry = members.iter().find(|(pid, _, _)| *pid == foreground);

@@ -289,8 +289,8 @@ impl AvailableShell {
         }
     }
 
-    #[cfg(windows)]
-    fn new_msys2(command: String, executable_path: PathBuf, shell_type: ShellType) -> Self {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn new_msys2(command: String, executable_path: PathBuf, shell_type: ShellType) -> Self {
         Self {
             id: Some(format!("msys2:{}", executable_path.display())),
             state: Arc::new(Config::MSYS2(LocalConfig {
