@@ -6197,8 +6197,10 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
                             session_id: 987654321_u64.into(),
                             shell: "bash".into(),
                             is_subshell: true,
-                            user: "fixture".into(),
-                            hostname: "warpai-test".into(),
+                            user: std::env::var("WARP_TEST_REMOTE_USER")
+                                .unwrap_or_else(|_| "fixture".into()),
+                            hostname: std::env::var("WARP_TEST_REMOTE_HOSTNAME")
+                                .unwrap_or_else(|_| "warpai-test".into()),
                             ..Default::default()
                         });
                         model.event_proxy = original_listener;
@@ -6223,8 +6225,13 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
                     });
                 },
             ).add_named_assertion("terminal confirms owned SSH cwd", |app, window| {
-                warpui::async_assert!(app.update(|ctx| crate::remote_server::selected_session::selected_ssh(ctx, window)
-                    .is_some_and(|(profile, _)| profile.target == "warpai-test" && profile.remote_root == std::env::var("WARP_TEST_REMOTE_ROOT").unwrap())))
+                warpui::async_assert!(app.update(|ctx| {
+                    let target = std::env::var("WARP_TEST_REMOTE_HOSTNAME")
+                        .unwrap_or_else(|_| "warpai-test".into());
+                    crate::remote_server::selected_session::selected_ssh(ctx, window)
+                        .is_some_and(|(profile, _)| profile.target == target
+                            && profile.remote_root == std::env::var("WARP_TEST_REMOTE_ROOT").unwrap())
+                }))
             }),
         )
         .with_step(
