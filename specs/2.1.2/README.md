@@ -208,3 +208,26 @@ Both incidents come from treating Guardian operations as simple terminal text or
 - Recheck hosted and dedicated workload retention, stale targets, detach and staged Resume. Reject relative project roots before shell submission, including drive-relative Windows paths. Preserve absolute Unix, drive and UNC paths across host platforms.
 - Keep requests visible on the current page. Repeated identical native observations must preserve the mailbox ID until state changes. Respect notification settings and keep private session content off desktop previews.
 - Route Windows activation through the existing pane locator and honor mute. Verify with focused Rust tests, desktop builds and live SSH where reachable. Native permission, sound and foreground presentation require installed-app checks on each OS.
+
+## 5. Linux SSH verification on 2026-12-26
+
+The installed Companion reported version 6.2.0 protocol 1 but rejected
+`ctl __resolve-project --id <uuid>` as an unknown command (invalid_target).
+The Processes panel maps this to UnsupportedPeer. The verified Linux x64
+installer from [run 51798431893](https://github.com/OthinusG/warpai/actions/runs/51798431893)
+reports the same version and resolves the original fixture checkout. Its
+Companion source at 8a4dcd640 differs from 2b2668f41 only in test coverage
+within the agent bus and remote protocol crates.
+
+SSH PTY tests used an independent Git checkout with a valid HEAD. Qoder CN
+1.2.3 ran with an isolated home and no signed-in session. Zsh used the
+Companion detach signal and Bash used an abrupt SSH client disconnect.
+Both retained one foreground workload and preserved PID, start time and
+working directory through Resume. Unkeep left the process alive, targeted
+Stop removed the row and the same shell accepted a follow-up command.
+Without an Agent alias the Node.js launcher appeared as node. An unkept
+sleep exited on disconnect. Detached Unkeep was rejected for a dedicated run.
+
+These checks cover the wire signal and CLI, not the physical shortcut or
+split-pane rendering. The raw Linux review artifact from the linked run
+contains a corrupted test binary. Use the installer artifact from that run.

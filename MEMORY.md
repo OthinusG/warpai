@@ -2,6 +2,9 @@
 
 Updated 2026-12-26. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
 
+- Companion 6.2.0 protocol 1 builds can differ in project resolution support.
+  Verify the build and __resolve-project capability, not just the version.
+  Linux installer and raw review payload evidence is in specs/2.1.2/README.md.
 - Guardian Resume diagnostics are per command stage. Windows capture on
   af8d6cd19 reached WaitRemote with WslNotInteractive before the PowerShell
   trim fix. Check interactive preexec validation before investigating guest setup.

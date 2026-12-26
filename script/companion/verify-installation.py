@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -69,9 +70,12 @@ for path, content in before.items():
 
 if os.name != "nt":
     payload = Path("companion-image/payload") if sys.platform == "darwin" else Path("companion-release")
-    payload_binary = payload / binary_name
-    payload_binary.write_bytes(b"invalid component")
-    result = subprocess.run(["sh", str(payload / "install-unix.sh")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    assert result.returncode != 0, "Corrupted payload must not install"
+    # CI uploads the original payload after verification.
+    with tempfile.TemporaryDirectory(prefix="warpai-corrupt-") as directory:
+        damaged = shutil.copytree(payload, Path(directory) / "payload")
+        (damaged / binary_name).write_bytes(b"invalid component")
+        result = subprocess.run(["sh", str(damaged / "install-unix.sh")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        assert result.returncode != 0, "Corrupted payload must not install"
+    assert hashlib.sha256((payload / binary_name).read_bytes()).hexdigest() == metadata["sha256"]
     assert hashlib.sha256(installed.read_bytes()).hexdigest() == metadata["sha256"]
 print("Native installer, default location, repeat installation, version, checksum and configuration ownership: passed")
