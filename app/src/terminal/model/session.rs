@@ -637,6 +637,7 @@ impl SessionInfo {
         // to determine if this is a local or remote session.
         let session_type = Self::determine_session_type(
             &init_shell_value,
+            launch_data.as_ref(),
             is_warpified_ssh_session
                 || matches!(&is_legacy_ssh_session, IsLegacySSHSession::Yes { .. }),
         );
@@ -701,8 +702,17 @@ impl SessionInfo {
 
     fn determine_session_type(
         init_shell_value: &InitShellValue,
+        launch_data: Option<&ShellLaunchData>,
         is_warpified_ssh_session: bool,
     ) -> BootstrapSessionType {
+        if !is_warpified_ssh_session
+            && matches!(
+                launch_data,
+                Some(ShellLaunchData::Executable { .. } | ShellLaunchData::MSYS2 { .. })
+            )
+        {
+            return BootstrapSessionType::Local;
+        }
         match get_local_hostname() {
             Ok(local_hostname) => {
                 // Ensures subshells are treated as local
@@ -725,6 +735,7 @@ impl SessionInfo {
     #[cfg(feature = "remote_tty")]
     fn determine_session_type(
         _init_shell_value: &InitShellValue,
+        _launch_data: Option<&ShellLaunchData>,
         _is_warpified_ssh_session: bool,
     ) -> BootstrapSessionType {
         // When the `remote_tty` feature is enabled--the session is always considered remote.
