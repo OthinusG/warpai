@@ -11402,15 +11402,16 @@ impl TerminalView {
                     self.execute_pending_command((), ctx);
                 }
             }
-            ModelEvent::Handler(AnsiHandlerEvent::GuardedTaskAttachment(true)) => {
-                if self
-                    .pending_guarded_resume
-                    .as_ref()
-                    .is_some_and(|pending| pending.stage == GuardedResumeStage::ResumeSubmitted)
+            ModelEvent::Handler(AnsiHandlerEvent::GuardedTaskAttachment(attached)) => {
+                if *attached
+                    && self.guarded_resume_submitted
+                    && self.pending_guarded_resume.as_ref().is_some_and(|pending| {
+                        pending.stage == GuardedResumeStage::ResumeSubmitted
+                    })
                 {
                     self.clear_guarded_resume();
-                    ctx.notify();
                 }
+                ctx.notify();
             }
             ModelEvent::Handler(_) => {}
             ModelEvent::FinishUpdate(data) => {
@@ -12006,23 +12007,21 @@ impl TerminalView {
             return;
         }
 
-        let title = session_context
-            .query
-            .as_deref()
-            .filter(|q| !q.is_empty())
-            .or(session_context.summary.as_deref().filter(|s| !s.is_empty()))
-            .unwrap_or(agent.command_prefix())
-            .to_owned();
-        let description = if let CLIAgentSessionStatus::Blocked { message } = status {
-            message.clone().unwrap_or_default()
+        let (trigger, title, description) = if matches!(status, CLIAgentSessionStatus::Blocked { .. }) {
+            (
+                NotificationsTrigger::NeedsAttention,
+                agent.display_name().to_owned(),
+                warpui::localization::text("waiting for input").to_string(),
+            )
         } else {
-            session_context.response.clone().unwrap_or_default()
-        };
-
-        let trigger = if matches!(status, CLIAgentSessionStatus::Blocked { .. }) {
-            NotificationsTrigger::NeedsAttention
-        } else {
-            NotificationsTrigger::AgentTaskCompleted(true)
+            let title = session_context
+                .query
+                .as_deref()
+                .filter(|q| !q.is_empty())
+                .or(session_context.summary.as_deref().filter(|s| !s.is_empty()))
+                .unwrap_or(agent.command_prefix())
+                .to_owned();
+            (NotificationsTrigger::AgentTaskCompleted(true), title, session_context.response.clone().unwrap_or_default())
         };
         self.send_agent_desktop_notification_or_show_banner(
             trigger,
@@ -14753,6 +14752,7 @@ impl TerminalView {
             pending.stage = stage;
             pending.command = Some(command.trim().to_owned());
         }
+        self.guarded_resume_submitted = false;
         self.guarded_resume_last_stage = Some(stage.name());
         self.arm_guarded_resume_timeout(ctx);
         self.input.update(ctx, |input, ctx| {
@@ -14845,6 +14845,9 @@ impl TerminalView {
         completed_command: Option<&str>,
         ctx: &mut ViewContext<Self>,
     ) {
+        if !self.guarded_resume_submitted {
+            return;
+        }
         let Some((expected_command, stage)) = self.pending_guarded_resume.as_ref().and_then(
             |pending| {
                 pending

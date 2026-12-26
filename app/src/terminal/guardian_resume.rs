@@ -27,7 +27,14 @@ pub(crate) struct GuardedResumePlan {
 }
 
 pub(crate) fn valid_root(root: &str) -> bool {
-    !root.is_empty() && root.len() <= 4096 && !root.chars().any(char::is_control)
+    // The remote filesystem can differ from the desktop's.
+    let drive = matches!(root.as_bytes(), [b'A'..=b'Z' | b'a'..=b'z', b':', b'/' | b'\\', ..]);
+    let unc = root.strip_prefix(r"\\").is_some_and(|path| {
+        path.split_once('\\').is_some_and(|(host, share)| !host.is_empty() && !share.is_empty())
+    });
+    (root.starts_with('/') || drive || unc)
+        && root.len() <= 4096
+        && !root.chars().any(char::is_control)
 }
 
 fn quote_arg(value: &str, shell: ShellType) -> String {
@@ -59,7 +66,7 @@ pub(crate) fn ssh_command(arguments: &[String], shell: ShellType) -> Option<Stri
     (parsed == arguments).then_some(command)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub(crate) fn wsl_command(distribution: &str, user: &str, shell: ShellType) -> Option<String> {
     let safe = |value: &str| {
         !value.is_empty()
@@ -75,6 +82,9 @@ pub(crate) fn wsl_command(distribution: &str, user: &str, shell: ShellType) -> O
         quote_arg(distribution, shell),
         quote_arg(user, shell)
     );
+    if !super::warpify::settings::WarpifySettings::is_interactive_wsl_command(&command) {
+        return None;
+    }
     let words = shlex::split(&command)?;
     if words.len() != 5
         || !words[0].eq_ignore_ascii_case("wsl")
@@ -89,7 +99,7 @@ pub(crate) fn wsl_command(distribution: &str, user: &str, shell: ShellType) -> O
 }
 
 pub(crate) fn cd_command(root: &str, shell: ShellType) -> Option<String> {
-    if !valid_root(root) {
+    if !valid_root(root) || (shell != ShellType::PowerShell && !root.starts_with('/')) {
         return None;
     }
     let quoted = quote_arg(root, shell);
@@ -141,6 +151,16 @@ mod tests {
     }
 
     #[test]
+    fn wsl_resume_matches_interactive_preexec_validation() {
+        use crate::terminal::warpify::settings::WarpifySettings;
+        let shell = ShellType::PowerShell;
+        let command = wsl_command("Custom Linux", "guest", shell).unwrap();
+        assert!(WarpifySettings::is_interactive_wsl_command(&format!("{command}\r\n")));
+        assert!(wsl_command("Ubuntu", "-root", shell).is_none());
+        assert!(wsl_command("Ubuntu", "$user", shell).is_none());
+    }
+
+    #[test]
     fn cd_and_resume_commands_quote_shell_arguments() {
         let id = Uuid::new_v4();
         assert_eq!(
@@ -152,6 +172,10 @@ mod tests {
             "Set-Location -LiteralPath 'C:\\Users\\a b'"
         );
         assert_eq!(resume_command(id, ShellType::Bash), format!("warpai resume --id '{id}'"));
-        assert!(cd_command("bad\npath", ShellType::Bash).is_none());
+        assert!(valid_root(r"\\server\share"));
+        assert!(!valid_root(r"C:relative"));
+        assert!(cd_command("relative", ShellType::Bash).is_none());
+        assert!(cd_command(r"C:\project", ShellType::Bash).is_none());
+        assert!(cd_command("/bad\npath", ShellType::Bash).is_none());
     }
 }

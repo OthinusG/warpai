@@ -5063,6 +5063,32 @@ fn peer_wake_submits_to_dormant_agent_and_cancels_stale_enter() {
 }
 
 #[test]
+fn guarded_resume_ignores_completion_before_submission() {
+    App::test((), |mut app| async move {
+        initialize_app_for_terminal_view(&mut app);
+        let terminal = add_window_with_terminal(&mut app, None);
+        terminal.update(&mut app, |view, ctx| {
+            view.pending_guarded_resume = Some(PendingGuardedResume {
+                plan: GuardedResumePlan {
+                    workload_id: uuid::Uuid::new_v4(),
+                    root: "/tmp".into(),
+                    route: ResumeRoute::Local,
+                },
+                stage: GuardedResumeStage::ChangeDirectory,
+                command: Some("cd '/tmp'".into()),
+                epoch: 0,
+                timer: None,
+            });
+            view.handle_guarded_resume_pending_result(Some(false), Some("cd '/tmp'"), ctx);
+            assert!(view.pending_guarded_resume.is_some());
+            view.guarded_resume_submitted = true;
+            view.handle_guarded_resume_pending_result(Some(false), Some("cd '/tmp'"), ctx);
+            assert!(view.pending_guarded_resume.is_none());
+        });
+    });
+}
+
+#[test]
 fn guarded_resume_stage_command_matching_tolerates_shell_quoting() {
     assert!(guarded_stage_command_matches("cd '/tmp/a b'", "cd '/tmp/a b'"));
     assert!(guarded_stage_command_matches("cd '/tmp/a'", "cd /tmp/a"));

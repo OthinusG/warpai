@@ -145,7 +145,7 @@ impl AgentNotificationsModel {
                 if *activity == Activity::Idle && matches!(CLIAgentSessionsModel::as_ref(ctx).status_for_display(*terminal_view_id), Some(ConversationStatus::Success)) {
                     return;
                 }
-                self.remove_notification_by_source(NotificationOrigin::CLISession(*terminal_view_id), ctx);
+                let origin = NotificationOrigin::CLISession(*terminal_view_id);
                 let category = match activity {
                     Activity::WaitingApproval | Activity::WaitingInput => Some(NotificationCategory::Request),
                     Activity::Error => Some(NotificationCategory::Error),
@@ -157,9 +157,18 @@ impl AgentNotificationsModel {
                         Activity::WaitingApproval => warpui::localization::text("waiting for approval"),
                         _ => warpui::localization::text("waiting for input"),
                     };
-                    self.add_notification(agent.display_name().into(), message.to_string(), category,
+                    let message = message.to_string();
+                    if self.notifications.items_filtered(super::notifications::NotificationFilter::All)
+                        .any(|item| item.origin == origin && item.category == category
+                            && item.title == agent.display_name() && item.message == message)
+                    {
+                        return;
+                    }
+                    self.add_notification(agent.display_name().into(), message, category,
                         NotificationSourceAgent::CLI(*agent), NotificationOrigin::CLISession(*terminal_view_id),
                         *terminal_view_id, vec![], ctx);
+                } else {
+                    self.remove_notification_by_source(origin, ctx);
                 }
             }
             CLIAgentSessionsModelEvent::Started { .. }

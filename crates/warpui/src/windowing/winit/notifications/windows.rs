@@ -19,18 +19,28 @@ pub(super) async fn send_notification(
         .ok()
         .unwrap_or(powershell_app_id);
     let proxy_clone = proxy.clone();
+    let sent = chrono::Utc::now().naive_utc();
+    let data = notification_content.data().map(str::to_owned);
     let toast = Toast::new(&app_id)
         .title(notification_content.title())
         .text1(notification_content.body())
         .on_activated(move |_activated_arguments| {
             let _ = proxy_clone
-                .send_event(CustomEvent::FocusWindow { window_id })
+                .send_event(CustomEvent::NotificationClicked {
+                    window_id,
+                    response: crate::notification::NotificationResponse::new(sent, data.clone()),
+                })
                 .map_err(|err| {
                     log::warn!("Unable to focus window after event loop closed: {err:?}");
                 });
             Ok(())
         });
 
+    let toast = if notification_content.play_sound() {
+        toast
+    } else {
+        toast.sound(None)
+    };
     if let Err(err) = toast.show() {
         let error = NotificationSendError::Other {
             error_message: err.to_string(),

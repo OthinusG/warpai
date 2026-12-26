@@ -3504,21 +3504,14 @@ impl Workspace {
         id: crate::ai::agent_management::notifications::NotificationId,
         ctx: &mut ViewContext<Self>,
     ) {
-        let (category, title, message, terminal_view_id) = {
-            let notifications = AgentNotificationsModel::as_ref(ctx).notifications();
-            let Some(item) = notifications.get_by_id(id) else {
-                return;
-            };
-            (
-                item.category,
-                item.title.clone(),
-                item.message.clone(),
-                item.terminal_view_id,
-            )
-        };
-        if category != crate::ai::agent_management::notifications::NotificationCategory::Request {
+        let notifications = AgentNotificationsModel::as_ref(ctx).notifications();
+        let Some(item) = notifications.get_by_id(id) else {
             return;
-        }
+        };
+        let Some((title, message)) = item.desktop_request_preview() else {
+            return;
+        };
+        let terminal_view_id = item.terminal_view_id;
         let settings = SessionSettings::as_ref(ctx).notifications.value().clone();
         if settings.mode != NotificationsMode::Enabled || !settings.is_needs_attention_enabled {
             return;
@@ -3531,8 +3524,6 @@ impl Workspace {
         }) else {
             return;
         };
-        let content = crate::terminal::view::NotificationsTrigger::NeedsAttention
-            .create_notification_content(title, message);
         let data = serde_json::to_string(&NotificationContext::BlockOrigin {
             window_id: ctx.window_id(),
             pane_group_id,
@@ -3541,7 +3532,7 @@ impl Workspace {
         .ok();
         let play_sound = settings.play_notification_sound;
         ctx.send_desktop_notification(
-            UserNotification::new_with_sound(content.title, content.body, data, play_sound),
+            UserNotification::new_with_sound(title, message, data, play_sound),
             |workspace, error, ctx| match error {
                 NotificationSendError::PermissionsDenied
                 | NotificationSendError::PermissionsNotYetGranted => {

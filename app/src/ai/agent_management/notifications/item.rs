@@ -82,6 +82,24 @@ pub struct NotificationItem {
 }
 
 impl NotificationItem {
+    /// Desktop previews can appear on a locked screen. Keep prompts and session titles in-app.
+    pub(crate) fn desktop_request_preview(&self) -> Option<(String, String)> {
+        if self.category != NotificationCategory::Request {
+            return None;
+        }
+        let title = match self.agent {
+            NotificationSourceAgent::CLI(agent) => agent.display_name(),
+            NotificationSourceAgent::Oz => "Warpai",
+        };
+        let approval = warpui::localization::text("waiting for approval").to_string();
+        let message = if self.message == approval {
+            approval
+        } else {
+            warpui::localization::text("waiting for input").to_string()
+        };
+        Some((title.to_owned(), message))
+    }
+
     /// Marks this notification as read. Returns true if it was previously unread.
     fn mark_as_read(&mut self) -> bool {
         if self.is_read {

@@ -1,7 +1,12 @@
 # Project Memory
 
-Updated 2026-12-23. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
+Updated 2026-12-26. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
 
+- Guardian Resume diagnostics are per command stage. Windows capture on
+  af8d6cd19 reached WaitRemote with WslNotInteractive before the PowerShell
+  trim fix. Check interactive preexec validation before investigating guest setup.
+- Keep Agent request previews safe for lock screens. A stable mailbox count
+  alone does not prove deduplication because desktop delivery follows new IDs.
 - Warpai 2.2.0 targets opt-in Agent Journal across CLI Agents, with per-turn
   recording, daily reconciliation and a Markdown folder instead of a panel.
   Planning only. See specs/2.2.0/PLAN.md.

@@ -202,3 +202,9 @@ Both incidents come from treating Guardian operations as simple terminal text or
 2. Resume depends on authoritative project resolution and a confirmed interactive transport with verified shell bootstrap, but the original path reduces it to shell-quoted command arguments in a default new pane.
 3. The workload catalog intentionally separates stable task identity from workspace location, while the verified `warpai` command intentionally depends on account, shell, installation and interactive bootstrap verification. Ignoring either contract produces the observed home directory and missing Companion.
 4. Account/route continuity, focus/generation fencing and single-writer reservation are first-class parts of Guardian Resume; without them, Resume cannot preserve the original project, transport, account or workload identity.
+
+## 4. Follow-up acceptance
+
+- Recheck hosted and dedicated workload retention, stale targets, detach and staged Resume. Reject relative project roots before shell submission, including drive-relative Windows paths. Preserve absolute Unix, drive and UNC paths across host platforms.
+- Keep requests visible on the current page. Repeated identical native observations must preserve the mailbox ID until state changes. Respect notification settings and keep private session content off desktop previews.
+- Route Windows activation through the existing pane locator and honor mute. Verify with focused Rust tests, desktop builds and live SSH where reachable. Native permission, sound and foreground presentation require installed-app checks on each OS.

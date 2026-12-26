@@ -374,7 +374,7 @@ impl WarpifySettings {
         false
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     pub(crate) fn is_interactive_wsl_command(command: &str) -> bool {
         let command = command.trim();
         if command.chars().any(|c| c.is_control() || "$`;|&<>()".contains(c)) { return false; }
