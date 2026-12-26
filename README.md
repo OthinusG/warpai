@@ -100,7 +100,9 @@ Warpai brings Agent management and project work into one unified application, re
 
 ## Use the Agents you already choose
 
-Warpai supports **20+ named CLI Agent types**, including Codex, Claude Code, Gemini CLI, Cursor, Qoder, Goose, Hermes, OpenCode, Antigravity CLI, Trae, and more. Agents retain their own vendor accounts, environment variables, and authentication; Warpai provides the local coordination fabric connecting them.
+Warpai supports **20+ named CLI Agent types**, including Codex, Claude Code, Gemini CLI, Cursor, Qoder, Goose, Command Code, Pi, Hermes, OpenCode, Antigravity CLI, Trae, and more. Agents retain their own vendor accounts, environment variables, and authentication; Warpai provides the local coordination fabric connecting them.
+
+Use `commandcode` on Windows. On Unix, `cmd` also works. Pi needs native `pi mcp` support for automatic setup. Hermes account monitoring requires a provider that reports limits through `hermes usage --json`. Command Code and Pi show session states without account quotas.
 
 Enable **Settings > Features > Agent communication** to select participating agents. Communication is powered by the bundled `warpai-local-com` MCP server, exposing **38+ native tools** for task assignment, status reporting, peer review, context sharing, and non-blocking file reservations.
 

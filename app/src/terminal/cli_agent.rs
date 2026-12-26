@@ -171,6 +171,7 @@ pub enum CLIAgent {
     Antigravity,
     Grok,
     DeepSeekHarness,
+    CommandCode,
     Qoder,
     QoderCN,
     Trae,
@@ -211,7 +212,34 @@ impl CLIAgent {
         if program.eq_ignore_ascii_case("vibe-acp") {
             return false;
         }
+        let first = words.get(1).map(String::as_str).unwrap_or_default();
+        let batch = match self {
+            Self::CommandCode => matches!(first, "acp" | "mcp" | "status" | "info" | "whoami"
+                | "config" | "login" | "logout" | "plugins" | "skills" | "providers" | "update"
+                | "help" | "cloud" | "mods" | "taste" | "feedback" | "issue" | "learn-taste"),
+            Self::Pi => matches!(first, "mcp" | "install" | "remove" | "uninstall" | "update"
+                | "config" | "list" | "auth"),
+            Self::OpenCode => matches!(first, "run" | "serve" | "web" | "acp" | "mcp" | "auth"
+                | "stats" | "models" | "providers" | "agent" | "upgrade" | "uninstall" | "debug"
+                | "session" | "export" | "import" | "completion" | "github" | "pr" | "db"),
+            Self::Hermes => !first.is_empty() && !first.starts_with('-') && first != "chat",
+            _ => false,
+        };
+        if batch {
+            return false;
+        }
         let args = words.iter().skip(1).take_while(|arg| *arg != "--");
+        if matches!(self, Self::Pi | Self::OpenCode | Self::CommandCode | Self::Hermes)
+            && args.clone().any(|arg| {
+                let flag = arg.split('=').next().unwrap_or_default();
+                matches!(flag, "--help" | "-h" | "--version" | "--list-models")
+                    || (*self == Self::Pi && matches!(flag, "--mode" | "--export" | "--json"))
+                    || (*self == Self::Hermes && matches!(flag, "-z" | "--oneshot" | "-Q" | "--quiet"))
+                    || (*self == Self::CommandCode && matches!(flag, "--cloud" | "--output-format"))
+            })
+        {
+            return false;
+        }
         if args
             .clone()
             .any(|arg| arg.as_str() == "--print" || arg.starts_with("--print="))
@@ -220,7 +248,7 @@ impl CLIAgent {
         }
         if matches!(
             self,
-            CLIAgent::Claude | CLIAgent::Antigravity | CLIAgent::Qoder | CLIAgent::QoderCN
+            CLIAgent::Claude | CLIAgent::Antigravity | CLIAgent::CommandCode | CLIAgent::Pi | CLIAgent::Qoder | CLIAgent::QoderCN
         ) && args
             .clone()
             .any(|arg| arg.starts_with("-p") && !arg.starts_with("--"))
@@ -256,6 +284,9 @@ impl CLIAgent {
             CLIAgent::Antigravity => &["agy"],
             CLIAgent::Grok => &["grok"],
             CLIAgent::DeepSeekHarness => &["dsh", "dsh-tui"],
+            // Windows owns cmd.exe. Never probe or wrap it as an Agent.
+            CLIAgent::CommandCode if cfg!(windows) => &["commandcode"],
+            CLIAgent::CommandCode => &["commandcode", "cmd"],
             CLIAgent::Qoder => &["qoder", "qodercli", "qoder-cli"],
             CLIAgent::QoderCN => &["qoder-cn", "qodercn", "qoderclicn"],
             CLIAgent::Trae => &["trae", "traecn", "trae-cli", "traecn-cli", "traecli"],
@@ -301,6 +332,7 @@ impl CLIAgent {
             CLIAgent::Antigravity => "Antigravity",
             CLIAgent::Grok => "Grok Build",
             CLIAgent::DeepSeekHarness => "DeepSeek Harness",
+            CLIAgent::CommandCode => "Command Code",
             CLIAgent::Qoder => "Qoder",
             CLIAgent::QoderCN => "QoderCN",
             CLIAgent::Trae => "Trae",
@@ -328,6 +360,7 @@ impl CLIAgent {
             CLIAgent::Antigravity => Some(Icon::AntigravityLogo),
             CLIAgent::Grok => Some(Icon::GrokLogo),
             CLIAgent::DeepSeekHarness => Some(Icon::DeepSeekHarnessLogo),
+            CLIAgent::CommandCode => Some(Icon::CommandCodeLogo),
             CLIAgent::Qoder | CLIAgent::QoderCN => Some(Icon::QoderLogo),
             CLIAgent::Trae => Some(Icon::TraeLogo),
             CLIAgent::Unknown => None,
@@ -365,7 +398,7 @@ impl CLIAgent {
             | CLIAgent::Trae => &[SkillProvider::Agents],
             CLIAgent::Antigravity => &[],
             CLIAgent::DeepSeekHarness => &[],
-            CLIAgent::Qoder | CLIAgent::QoderCN => &[],
+            CLIAgent::CommandCode | CLIAgent::Qoder | CLIAgent::QoderCN => &[],
             CLIAgent::Unknown => &[],
         }
     }
@@ -416,6 +449,7 @@ impl CLIAgent {
             CLIAgent::Antigravity => Some(ANTIGRAVITY_COLOR),
             CLIAgent::Grok => Some(GROK_COLOR),
             CLIAgent::DeepSeekHarness => Some(ColorU::white()),
+            CLIAgent::CommandCode => Some(ColorU::new(0, 0, 0, 255)),
             CLIAgent::Qoder | CLIAgent::QoderCN => Some(ColorU::white()),
             CLIAgent::Trae => Some(TRAE_COLOR),
             CLIAgent::Unknown => None,
@@ -721,6 +755,7 @@ impl From<CLIAgent> for CLIAgentType {
             CLIAgent::Antigravity => CLIAgentType::Antigravity,
             CLIAgent::Grok => CLIAgentType::Grok,
             CLIAgent::DeepSeekHarness => CLIAgentType::DeepSeekHarness,
+            CLIAgent::CommandCode => CLIAgentType::CommandCode,
             CLIAgent::Qoder | CLIAgent::QoderCN => CLIAgentType::Qoder,
             CLIAgent::Trae => CLIAgentType::Trae,
             CLIAgent::Unknown => CLIAgentType::Unknown,

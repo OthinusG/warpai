@@ -38,7 +38,7 @@ all = [
 ]
 
 [[rules]]
-id = "clarification_prompt"
+id = "question_clarification"
 state = "waiting"
 priority = 900
 region = "bottom_non_empty_lines(14)"

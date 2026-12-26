@@ -382,6 +382,10 @@
     "使用当前的 agy 登录账号（需要 1.1.11 或更新版本）",
     "使用目前的 agy 登入帳號（需要 1.1.11 或更新版本）"
   ],
+  "Uses the current Hermes CLI provider": [
+    "使用当前 Hermes CLI 配置的服务商",
+    "使用目前 Hermes CLI 設定的服務商"
+  ],
   "Uses the current Qoder CLI login on this computer": [
     "使用此电脑上当前登录的 Qoder CLI 账号",
     "使用此電腦上目前登入的 Qoder CLI 帳號"

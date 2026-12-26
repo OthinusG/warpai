@@ -2,6 +2,9 @@
 
 Updated 2026-12-26. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
 
+- Probe Pi help before MCP setup. Older versions treat unknown commands as
+  model prompts. Reserve cmd for the system shell on Windows, including remote
+  discovery. OpenCode remote bridge argv must include the installed program.
 - Companion 6.2.0 protocol 1 builds can differ in project resolution support.
   Verify the build and __resolve-project capability, not just the version.
   Linux installer and raw review payload evidence is in specs/2.1.2/README.md.

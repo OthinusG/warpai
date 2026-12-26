@@ -33,7 +33,7 @@ pub(crate) struct AgentUsage {
     pub(crate) status: String,
     pub(crate) updated: Option<Instant>,
     generation: u64,
-    last_qoder_query: HashMap<String, Instant>,
+    last_cli_quota_query: HashMap<String, Instant>,
     configuration_error: bool,
     #[cfg(debug_assertions)]
     capture_preview: bool,
@@ -143,6 +143,7 @@ impl AgentUsage {
                         | Provider::Antigravity
                         | Provider::Qoder
                         | Provider::QoderCN
+                        | Provider::Hermes
                 ))
         {
             if !cli_login
@@ -233,12 +234,12 @@ impl AgentUsage {
         ctx.notify();
     }
     pub(crate) fn refresh(&mut self, ctx: &mut ModelContext<Self>) {
-        self.refresh_with_qoder_bypass(ctx, false);
+        self.refresh_with_cli_bypass(ctx, false);
     }
     pub(crate) fn refresh_manual(&mut self, ctx: &mut ModelContext<Self>) {
-        self.refresh_with_qoder_bypass(ctx, true);
+        self.refresh_with_cli_bypass(ctx, true);
     }
-    fn refresh_with_qoder_bypass(
+    fn refresh_with_cli_bypass(
         &mut self,
         ctx: &mut ModelContext<Self>,
         manual: bool,
@@ -255,7 +256,7 @@ impl AgentUsage {
             .accounts
             .iter()
             .filter(|a| a.visible)
-            .filter(|a| qoder_query_due(a.provider, self.last_qoder_query.get(&a.id), manual))
+            .filter(|a| cli_quota_query_due(a.provider, self.last_cli_quota_query.get(&a.id), manual))
             .filter(|a| {
                 !matches!(
                     self.readings.get(&a.id),
@@ -275,8 +276,8 @@ impl AgentUsage {
             return;
         }
         for (account, _) in &requests {
-            if matches!(account.provider, Provider::Qoder | Provider::QoderCN) {
-                self.last_qoder_query.insert(account.id.clone(), now);
+            if matches!(account.provider, Provider::Qoder | Provider::QoderCN | Provider::Hermes) {
+                self.last_cli_quota_query.insert(account.id.clone(), now);
             }
         }
         self.checking = true;
@@ -370,9 +371,9 @@ impl AgentUsage {
         ctx.notify();
     }
 }
-fn qoder_query_due(provider: Provider, last: Option<&Instant>, manual: bool) -> bool {
+fn cli_quota_query_due(provider: Provider, last: Option<&Instant>, manual: bool) -> bool {
     manual
-        || !matches!(provider, Provider::Qoder | Provider::QoderCN)
+        || !matches!(provider, Provider::Qoder | Provider::QoderCN | Provider::Hermes)
         || last.is_none_or(|last| last.elapsed() >= Duration::from_secs(300))
 }
 impl Entity for AgentUsage {
@@ -677,6 +678,21 @@ async fn qoder_bridge_usage(
 }
 
 async fn query(account: &Account, token: Option<String>) -> Result<Reading, &'static str> {
+    if account.provider == Provider::Hermes {
+        let home = dirs::home_dir().ok_or("CLI home directory unavailable")?;
+        let executable = ["hermes", "hermes-agent"].iter()
+            .find_map(|name| crate::agent_communication::setup::executable(name, &[], &home))
+            .ok_or("Hermes CLI is unavailable")?;
+        let program = executable.to_str().ok_or("CLI executable path unavailable")?;
+        // Older CLIs can treat unknown subcommands as a prompt.
+        let help = output(program, &["--help"], 8, None).await?;
+        if !String::from_utf8_lossy(&help).lines().any(|line| line.trim_start().starts_with("usage ")) {
+            return Err("Hermes CLI does not support usage queries");
+        }
+        let bytes = output(program, &["usage", "--json"], 20, None).await?;
+        let data = serde_json::from_slice(&bytes).map_err(|_| "Invalid Hermes usage response")?;
+        return providers::parse(Provider::Hermes, &data);
+    }
     if account.provider == Provider::Antigravity {
         let home = dirs::home_dir().ok_or("CLI home directory unavailable")?;
         let executable = crate::agent_communication::setup::executable("agy", &[], &home)
@@ -804,15 +820,16 @@ async fn query(account: &Account, token: Option<String>) -> Result<Reading, &'st
 mod tests {
     use super::*;
     #[test]
-    fn only_automatic_qoder_usage_queries_are_rate_limited() {
+    fn automatic_cli_quota_queries_are_rate_limited() {
         let now = Instant::now();
         let recent = now - Duration::from_secs(299);
         let due = now - Duration::from_secs(300);
-        assert!(qoder_query_due(Provider::QoderCN, None, false));
-        assert!(!qoder_query_due(Provider::Qoder, Some(&recent), false));
-        assert!(qoder_query_due(Provider::QoderCN, Some(&due), false));
-        assert!(qoder_query_due(Provider::QoderCN, Some(&recent), true));
-        assert!(qoder_query_due(Provider::Codex, Some(&recent), false));
+        assert!(!cli_quota_query_due(Provider::Hermes, Some(&recent), false));
+        assert!(cli_quota_query_due(Provider::QoderCN, None, false));
+        assert!(!cli_quota_query_due(Provider::Qoder, Some(&recent), false));
+        assert!(cli_quota_query_due(Provider::QoderCN, Some(&due), false));
+        assert!(cli_quota_query_due(Provider::QoderCN, Some(&recent), true));
+        assert!(cli_quota_query_due(Provider::Codex, Some(&recent), false));
     }
     #[test]
     fn account_metadata_contains_no_credentials_and_rejects_untrusted_labels() {

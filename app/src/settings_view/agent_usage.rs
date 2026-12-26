@@ -205,7 +205,7 @@ impl View for UsageSettingsView {
         body.add_child(ChildView::new(&self.selector).finish());
         body.add_child(ChildView::new(&self.label).finish());
         if self.api_input
-            && !matches!(self.provider, Provider::Antigravity | Provider::Qoder | Provider::QoderCN)
+            && !matches!(self.provider, Provider::Antigravity | Provider::Hermes | Provider::Qoder | Provider::QoderCN)
         {
             body.add_child(ChildView::new(&self.credential).finish());
         }
@@ -240,7 +240,7 @@ impl View for UsageSettingsView {
                 || (index == 3
                     && matches!(
                         self.provider,
-                        Provider::Antigravity | Provider::Qoder | Provider::QoderCN
+                        Provider::Antigravity | Provider::Hermes | Provider::Qoder | Provider::QoderCN
                     ))
             { continue; }
             let button = builder

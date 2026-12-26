@@ -246,6 +246,12 @@ fn executable_with_environment(
             home.join(".cargo/bin"),
             home.join(".npm-global/bin"),
         ]);
+        if command == "opencode" {
+            paths.push(home.join(".opencode/bin"));
+        }
+        if matches!(command, "hermes" | "hermes-agent") {
+            paths.push(home.join(".hermes/hermes-agent/venv/bin"));
+        }
         if matches!(command, "qoder" | "qodercli" | "qoder-cli") {
             paths.push(home.join(".qoder/entry"));
         }
@@ -342,6 +348,9 @@ pub fn discover_named(
     commands
         .into_iter()
         .filter_map(|(program, command)| {
+            if cfg!(windows) && command.eq_ignore_ascii_case("cmd") {
+                return None;
+            }
             let executable = executable(&command, &search_paths, &home)?;
             // Aliases load the same vendor configuration; configure it only once.
             if program != "custom" && !seen.insert(program.clone()) {
@@ -474,13 +483,8 @@ fn adapter_named(
         "omp" => Some((".omp/agent/mcp.json", "mcpServers", standard.clone())),
         "pi" => {
             // Older versions require third-party extensions and are intentionally excluded.
-            let help = output(
-                executable,
-                &["mcp".into(), "add".into(), "--help".into()],
-                search_paths,
-            )
-            .ok()??;
-            if !help.to_lowercase().contains("mcp add") {
+            let help = output(executable, &["--help".into()], search_paths).ok()??;
+            if !help.lines().any(|line| line.trim_start().starts_with("pi mcp ")) {
                 return None;
             }
             Some((".pi/agent/mcp.json", "mcpServers", standard.clone()))
@@ -579,12 +583,24 @@ fn cli_adapter_named(
     server_name: &str,
 ) -> Option<Adapter> {
     let output = |args: &[String]| output(executable, args, search_paths);
+    let command_code = matches!(command, "commandcode" | "cmd");
+    if command == "cmd" && cfg!(windows) {
+        return None;
+    }
+    if command_code {
+        let version = output(&["--help".into()]).ok()??;
+        if !version.lines().any(|line| line.starts_with("Command Code v")) {
+            return None;
+        }
+    }
     // Qoder/QoderCN and Antigravity expose native setup; custom versions use the same verified contract.
     let help = output(&["mcp".into(), "add".into(), "--help".into()]).ok()??;
     if !help.to_lowercase().contains("mcp")
         || !help.to_lowercase().contains("add")
         || !help.contains("name")
-        || !(help.contains("command") || help.contains("COMMAND"))
+        || !(help.contains("command") || help.contains("COMMAND")
+            || (command_code && help.contains("--transport") && help.contains("stdio")
+                && help.contains("--scope") && help.contains("user")))
     {
         return None;
     }
@@ -892,6 +908,10 @@ pub(crate) fn configure_native_mcp(installed: &Installed, enable: bool, owned: b
                 path: path.clone(),
                 value: json!({"command":installed.bridge,"args":args}),
             };
+        }
+        // OpenCode encodes the entire stdio argv in command, without an args key.
+        Adapter::Json { value, .. } if installed.program == "opencode" => {
+            value["command"] = json!([installed.bridge, "mcp", installed.program]);
         }
         Adapter::Toml { value, .. }
         | Adapter::Json { value, .. }
@@ -1320,6 +1340,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn opencode_guest_uses_one_command_array_with_the_agent_identity() {
+        let home = tempfile::tempdir().unwrap();
+        let bridge = Path::new("/bin/warpai-companion");
+        let adapter = adapter(home.path(), "opencode", Path::new("opencode"), bridge, &[]).unwrap();
+        let entry = Installed {
+            active: true, program: "opencode".into(), executable: "opencode".into(),
+            adapter, bridge: bridge.into(), server_name: SSH_SERVER.into(),
+            search_paths: vec![], launch_options: Default::default(),
+        };
+        let file = home.path().join(".config/opencode/opencode.json");
+        configure_native_mcp(&entry, true, false).unwrap();
+        let config: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(config["mcp"][SSH_SERVER]["command"], json!([bridge, "mcp", "opencode"]));
+        assert!(configure_native_mcp(&entry, true, false).is_err());
+        configure_native_mcp(&entry, false, true).unwrap();
+        let config: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        assert!(config["mcp"].get(SSH_SERVER).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn command_code_accepts_its_native_stdio_help_without_probing_a_shell_as_mcp() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let cli = home.path().join("commandcode");
+        let bridge = Path::new("/bin/warpai-agent");
+        std::fs::write(&cli, r#"#!/bin/sh
+case "$*" in
+  --help) echo 'Command Code v1.100.3' ;;
+  'mcp add --help') echo 'mcp add <name> [url] --scope user --transport stdio' ;;
+  'mcp remove --help') echo 'mcp remove <name> --scope user' ;;
+  'mcp get --help') echo 'mcp get <name>' ;;
+  *) exit 1 ;;
+esac
+"#).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        for alias in ["commandcode", "cmd"] {
+            let Some(Adapter::Cli { add, get, remove, .. }) = cli_adapter(alias, &cli, bridge, &[]) else {
+                panic!("missing native adapter");
+            };
+            assert_eq!(add, ["mcp", "add", "--scope", "user", "--transport", "stdio", SERVER, "--", "/bin/warpai-agent", "mcp"]);
+            assert_eq!(get, ["mcp", "get", SERVER]);
+            assert_eq!(remove, ["mcp", "remove", "--scope", "user", SERVER]);
+        }
+        std::fs::write(&cli, "#!/bin/sh\necho 'other cmd'\n").unwrap();
+        assert!(cli_adapter("cmd", &cli, bridge, &[]).is_none());
+    }
+
+    #[test]
     fn local_and_ssh_native_server_entries_are_independent_and_legacy_name_is_removed() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("config.toml");
@@ -1735,7 +1804,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
         let cli = home.path().join("native-agent");
-        std::fs::write(&cli, "#!/bin/sh\necho 'Usage: mcp add <name> <command>; mcp remove <name>; mcp get <name>'\n").unwrap();
+        std::fs::write(&cli, "#!/bin/sh\necho 'Command Code v1.100.3'\necho 'pi mcp <command>'\necho 'Usage: mcp add <name> <command>; mcp remove <name>; mcp get <name>'\n").unwrap();
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
         let aliases: Vec<_> = include_str!("../../../app/src/terminal/cli_agent.rs")
             .lines()

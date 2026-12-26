@@ -24,6 +24,7 @@ pub(crate) enum Provider {
     Antigravity,
     Qoder,
     QoderCN,
+    Hermes,
 }
 impl Provider {
     pub(crate) const ALL: &'static [Self] = &[
@@ -42,6 +43,7 @@ impl Provider {
         Self::Antigravity,
         Self::Qoder,
         Self::QoderCN,
+        Self::Hermes,
     ];
     pub(crate) fn name(self) -> &'static str {
         match self {
@@ -60,6 +62,7 @@ impl Provider {
             Self::Antigravity => "Antigravity",
             Self::Qoder => "Qoder",
             Self::QoderCN => "QoderCN",
+            Self::Hermes => "Hermes",
         }
     }
     pub(crate) fn program(self) -> &'static str {
@@ -72,12 +75,14 @@ impl Provider {
             Self::Antigravity => "agy",
             Self::Qoder => "qoder",
             Self::QoderCN => "qoder-cn",
+            Self::Hermes => "hermes",
             _ => "opencode",
         }
     }
     pub(crate) fn credential_hint(self) -> &'static str {
         match self {
             Self::Antigravity => "Uses the current agy login (requires 1.1.11 or newer)",
+            Self::Hermes => "Uses the current Hermes CLI provider",
             Self::Qoder | Self::QoderCN => "Uses the current Qoder CLI login on this computer",
             Self::Cursor | Self::OpenCodeZen => {
                 "Dashboard cookie (stored in OS credential storage)"
@@ -98,6 +103,7 @@ impl Provider {
             Self::Antigravity => Some("agy"),
             Self::Qoder => Some("qoder"),
             Self::QoderCN => Some("qoder-cn"),
+            Self::Hermes => Some("hermes setup"),
             _ => None,
         }
     }
@@ -185,6 +191,17 @@ fn add(reading: &mut Reading, name: impl Into<String>, used: Option<f64>, reset:
 pub(crate) fn parse(provider: Provider, data: &Value) -> Result<Reading, &'static str> {
     let mut out = Reading::default();
     match provider {
+        Provider::Hermes => {
+            if let Some(windows) = data["windows"].as_array() {
+                for window in windows.iter().take(32) {
+                    let Some(label) = window["label"].as_str().filter(|s| !s.trim().is_empty()) else {
+                        continue;
+                    };
+                    let used = window["used_percent"].as_f64().filter(|v| (0.0..=100.0).contains(v));
+                    add(&mut out, label, used, &window["resets_at"]);
+                }
+            }
+        }
         Provider::Claude => {
             for (key, label) in [
                 ("five_hour", "5h"),
@@ -499,6 +516,7 @@ fn usage_request(
         Provider::Zhipu => "https://open.bigmodel.cn/api/monitor/usage/quota/limit",
         Provider::Grok => "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
         Provider::Antigravity => return Err("Use the current agy login"),
+        Provider::Hermes => return Err("Use the current Hermes CLI provider"),
         Provider::Qoder | Provider::QoderCN => return Err("Use the current Qoder CLI login"),
     };
     let mut request = client.get(url).header("Accept", "application/json");
@@ -864,6 +882,23 @@ mod tests {
             AGY_UNSAFE_USAGE
         );
     }
+    #[test]
+    fn hermes_preserves_provider_windows_and_rejects_unavailable_limits() {
+        let data = json!({"windows":[
+            {"label":"Session","used_percent":37.0,"resets_at":"2026-09-19T21:00:00+00:00"},
+            {"label":"Weekly","used_percent":12.5},
+            {"label":"Missing","used_percent":null}
+        ]});
+        let reading = parse(Provider::Hermes, &data).unwrap();
+        assert_eq!(reading.windows.len(), 2);
+        assert_eq!(reading.windows[0].used, 37.);
+        assert_eq!(reading.windows[0].reset.as_deref(), Some("2026-09-19T21:00:00+00:00"));
+        assert_eq!(reading.windows[1].used, 12.5);
+        for invalid in [json!({}), json!({"windows":[{"label":"Session","used_percent":-1}]})] {
+            assert!(parse(Provider::Hermes, &invalid).is_err());
+        }
+    }
+
     #[test]
     fn missing_usage_never_becomes_zero() {
         for provider in Provider::ALL {
