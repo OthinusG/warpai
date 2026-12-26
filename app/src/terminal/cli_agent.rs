@@ -461,6 +461,8 @@ impl CLIAgent {
     pub fn brand_icon_color(&self) -> ColorU {
         match self {
             CLIAgent::Pi
+            | CLIAgent::Qoder
+            | CLIAgent::QoderCN
             | CLIAgent::OhMyPi
             | CLIAgent::Auggie
             | CLIAgent::Droid

@@ -388,6 +388,13 @@ fn managed_cli_brands_have_icons_and_safe_aliases() {
 }
 
 #[test]
+fn qoder_badges_contrast_with_their_background() {
+    for agent in [CLIAgent::Qoder, CLIAgent::QoderCN] {
+        assert_ne!(agent.brand_icon_color(), agent.brand_color().unwrap());
+    }
+}
+
+#[test]
 fn test_detect_qoder() {
     App::test((), |mut app| async move {
         app.update(|ctx| {

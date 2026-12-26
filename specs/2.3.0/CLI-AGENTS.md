@@ -38,3 +38,9 @@ local broker, configures each client and removes the owned entry.
 
 No provider sign-in or model turn is required. Rebuild the guest Companion
 for the remote setup changes. Windows and Linux GUI checks remain open.
+
+## Monochrome icon contrast
+
+Use theme text contrast for standalone Qoder, Qoder CN and Command Code marks
+in vertical tabs. Use dark Qoder marks inside white badges in both themes.
+Check both aliases against their badge fill and preview at tab size.
