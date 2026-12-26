@@ -27,6 +27,19 @@ use crate::workspaces::user_workspaces::UserWorkspaces;
 use warp_completer::parsers::simple::top_level_command;
 use warp_util::path::EscapeChar;
 
+/// Thin monochrome marks need more contrast than the minimum for toolbar controls.
+pub(crate) fn standalone_icon_fill(
+    icon: Icon,
+    background: ColorU,
+    fallback: warp_core::ui::theme::Fill,
+) -> warp_core::ui::theme::Fill {
+    if matches!(icon, Icon::QoderLogo | Icon::CommandCodeLogo) {
+        warp_core::ui::theme::Fill::Solid(warp_core::ui::color::pick_foreground_color(background))
+    } else {
+        fallback
+    }
+}
+
 /// UID for the Uber team.
 /// See https://warp.metabaseapp.com/dashboard/1454?team_id=46347
 const UBER_TEAM_UID: &str = "BdVbYjy9LRZcZrYBemSfAF";

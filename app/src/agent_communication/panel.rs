@@ -100,6 +100,17 @@ fn heading_icon(text: &str, language: warpui::localization::Language) -> Option<
     }
 }
 
+fn panel_agent_icon(
+    icon: crate::ui_components::icons::Icon,
+    appearance: &Appearance,
+) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    let fill = crate::terminal::cli_agent::standalone_icon_fill(
+        icon, theme.surface_1().into_solid(), theme.foreground(),
+    );
+    icon.to_warpui_icon(fill).finish()
+}
+
 fn heading(appearance: &Appearance, text: impl Into<Cow<'static, str>>) -> Box<dyn Element> {
     let text = text.into();
     let icon = heading_icon(&text, warpui::localization::language());
@@ -2267,7 +2278,7 @@ impl View for CollaborationPanel {
                     let record = agent.map(|agent| self.copyable_agent_name(&agent.agent, row.clone(), app))
                         .unwrap_or(record);
                     Container::new(
-                        Flex::row().with_spacing(GAP_ROW).with_child(warpui::elements::ConstrainedBox::new(icon.to_warpui_icon(theme.foreground()).finish()).with_width(SECTION_ICON_WIDTH).with_height(SECTION_ICON_WIDTH).finish())
+                        Flex::row().with_spacing(GAP_ROW).with_child(warpui::elements::ConstrainedBox::new(panel_agent_icon(icon, appearance)).with_width(SECTION_ICON_WIDTH).with_height(SECTION_ICON_WIDTH).finish())
                             .with_child(Shrinkable::new(1., record).finish()).finish(),
                     ).with_padding_left(SECTION_ICON_WIDTH + GAP_ROW).finish()
                 } else { record });

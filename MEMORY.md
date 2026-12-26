@@ -1,7 +1,10 @@
 # Project Memory
 
-Updated 2026-12-26. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
+Updated 2026-12-27. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
 
+- Check CLI marks in the lower-left toolbar and collaboration panel separately
+  from tab badges. An alternate-screen CLI can supply a different background
+  from the desktop theme. Preview thin marks at 16 px on both surfaces.
 - Probe Pi help before MCP setup. Older versions treat unknown commands as
   model prompts. Reserve cmd for the system shell on Windows, including remote
   discovery. OpenCode remote bridge argv must include the installed program.

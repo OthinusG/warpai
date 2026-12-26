@@ -138,9 +138,7 @@ impl CollaborationPanel {
                 .with_spacing(GAP_ROW)
                 .with_child(
                     warpui::elements::ConstrainedBox::new(
-                        agent_icon(account.provider.program())
-                            .to_warpui_icon(theme.foreground())
-                            .finish(),
+                        panel_agent_icon(agent_icon(account.provider.program()), appearance),
                     )
                     .with_width(16.)
                     .with_height(16.)

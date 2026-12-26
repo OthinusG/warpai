@@ -44,3 +44,8 @@ for the remote setup changes. Windows and Linux GUI checks remain open.
 Use theme text contrast for standalone Qoder, Qoder CN and Command Code marks
 in vertical tabs. Use dark Qoder marks inside white badges in both themes.
 Check both aliases against their badge fill and preview at tab size.
+
+For the lower-left CLI toolbar, use the actual terminal background, including
+alternate screens. For collaboration rows and usage, use the panel background.
+Choose black or white for Qoder marks and preserve other agents' existing fills.
+Verify both launchers with light and dark fixtures at 16 px.

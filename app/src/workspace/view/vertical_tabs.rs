@@ -1408,14 +1408,14 @@ fn render_detail_kind_badge_icon(
             let terminal_view = terminal_view.as_ref(app);
             let cli_agent_session = CLIAgentSessionsModel::as_ref(app).session(terminal_view.id());
             if let Some(icon) = cli_agent_session.and_then(|session| session.agent.icon()) {
-                if matches!(icon, WarpIcon::QoderLogo | WarpIcon::CommandCodeLogo) {
-                    return icon.to_warpui_icon(theme.main_text_color(theme.background())).finish();
-                }
                 let color = cli_agent_session
                     .and_then(|session| session.agent.brand_color())
                     .map(WarpThemeFill::Solid)
                     .unwrap_or_else(|| theme.accent());
-                return icon.to_warpui_icon(color).finish();
+                let fill = crate::terminal::cli_agent::standalone_icon_fill(
+                    icon, theme.background().into_solid(), color,
+                );
+                return icon.to_warpui_icon(fill).finish();
             }
 
             let icon = if terminal_view.is_ambient_agent_session(app) {
@@ -4807,10 +4807,9 @@ fn summary_pane_kind_icon(
         ),
         SummaryPaneKind::CLIAgent { agent } => {
             let icon = agent.icon().unwrap_or(WarpIcon::Terminal);
-            let fill = match icon {
-                WarpIcon::QoderLogo | WarpIcon::CommandCodeLogo => main_text,
-                _ => WarpThemeFill::Solid(agent.brand_icon_color()),
-            };
+            let fill = crate::terminal::cli_agent::standalone_icon_fill(
+                icon, theme.background().into_solid(), WarpThemeFill::Solid(agent.brand_icon_color()),
+            );
             (icon, fill)
         }
         SummaryPaneKind::Code { .. } => (WarpIcon::Code2, sub_text),

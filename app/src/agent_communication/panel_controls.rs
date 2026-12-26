@@ -1,6 +1,6 @@
 //! Native human intent bound to the original scope/version, using existing editors.
 use super::{
-    button_row, detail, heading, note, Action, CollaborationPanel, GAP_SECTION, GAP_TIGHT,
+    button_row, detail, heading, note, panel_agent_icon, Action, CollaborationPanel, GAP_SECTION, GAP_TIGHT,
 };
 use crate::{
     appearance::Appearance,
@@ -569,7 +569,7 @@ impl CollaborationPanel {
             for candidate in agents {
                 let selected = coordinator.is_some_and(|role| role.agent == candidate.agent.id);
                 entries.add_child(Flex::row().with_spacing(super::GAP_ROW)
-                    .with_child(warpui::elements::ConstrainedBox::new(crate::agent_usage::agent_icon(&candidate.agent.program).to_warpui_icon(appearance.theme().foreground()).finish()).with_width(16.).with_height(16.).finish())
+                    .with_child(warpui::elements::ConstrainedBox::new(panel_agent_icon(crate::agent_usage::agent_icon(&candidate.agent.program), appearance)).with_width(16.).with_height(16.).finish())
                     .with_child(super::Shrinkable::new(1., self.copyable_agent_name(&candidate.agent, format!("{}{}", candidate.agent.name,
                         if selected { format!(" · {}", warpui::localization::text("Coordinator")) } else { String::new() }), app)).finish()).finish());
                 if expanded {

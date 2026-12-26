@@ -388,6 +388,23 @@ fn managed_cli_brands_have_icons_and_safe_aliases() {
 }
 
 #[test]
+fn qoder_toolbar_and_panel_marks_follow_the_surface() {
+    use pathfinder_color::ColorU;
+    use warp_core::ui::theme::Fill;
+
+    for program in ["qoder", "qodercn", "qoder-cn"] {
+        let icon = crate::agent_usage::agent_icon(program);
+        for (surface, expected) in [
+            (ColorU::new(248, 248, 248, 255), ColorU::black()),
+            (ColorU::new(32, 32, 32, 255), ColorU::white()),
+        ] {
+            let fill = super::standalone_icon_fill(icon, surface, Fill::Solid(surface));
+            assert_eq!(fill.into_solid(), expected, "{program}");
+        }
+    }
+}
+
+#[test]
 fn qoder_badges_contrast_with_their_background() {
     for agent in [CLIAgent::Qoder, CLIAgent::QoderCN] {
         assert_ne!(agent.brand_icon_color(), agent.brand_color().unwrap());
