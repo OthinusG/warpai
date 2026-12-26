@@ -10632,7 +10632,7 @@ impl TerminalView {
                     .next()
                     .is_some_and(|word| word.eq_ignore_ascii_case("wsl") || word.eq_ignore_ascii_case("wsl.exe"))
                 {
-                    self.guarded_resume_remote_observation = Some(if !is_compatible_subshell_command {
+                    let resolved = if !is_compatible_subshell_command {
                         "WslNotCompatible"
                     } else if command_is_denylisted {
                         "WslDenied"
@@ -10642,7 +10642,15 @@ impl TerminalView {
                         "WslScheduled"
                     } else {
                         "WslScheduleRejected"
-                    });
+                    };
+                    let previous = self.guarded_resume_remote_observation;
+                    if automatic_wsl
+                        || previous.is_none()
+                        || previous == Some("WslScheduleAccepted")
+                        || previous == Some("WslScheduleRejected")
+                    {
+                        self.guarded_resume_remote_observation = Some(resolved);
+                    }
                 }
                 #[cfg(not(all(windows, feature = "local_tty", not(feature = "remote_tty"))))]
                 let automatic_wsl = false;
