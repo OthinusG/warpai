@@ -10,20 +10,13 @@ detach_image() {
     # Finder and indexing can briefly hold a newly mounted image open. The
     # mountpoint can disappear while the backing device is still attached, so
     # retry against the exact device captured from this attach operation.
+    detach_target=${image_device:-"$image_workspace/mount"}
     detach_attempt=0
-    while :; do
-        if [ -n "$image_device" ]; then
-            hdiutil detach "$image_device" && break
-        else
-            hdiutil detach "$image_workspace/mount" && break
-        fi
+    until hdiutil detach "$detach_target"; do
         detach_attempt=$((detach_attempt + 1))
         if [ "$detach_attempt" -ge 5 ]; then
-            if [ -n "$image_device" ]; then
-                hdiutil detach "$image_device" -force
-            else
-                hdiutil detach "$image_workspace/mount" -force
-            fi
+            # Cleanup calls this function in an OR list, which disables errexit.
+            hdiutil detach "$detach_target" -force || return 1
             break
         fi
         sleep 2
