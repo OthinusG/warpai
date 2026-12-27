@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod claude_journal;
 pub mod event;
 #[cfg(test)]
 mod journal;

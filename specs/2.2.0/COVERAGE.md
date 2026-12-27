@@ -60,3 +60,18 @@ and digest. Resolve IDs inside the guest export root and verify digest before
 atomic publication under a route-specific directory. Use SFTP for SSH and
 bounded Companion chunks for WSL. Abort on disconnect and renegotiate before
 retry. No automatic summary or provider submission.
+
+## Isolated executable probes
+
+Claude Code 2.1.332 on macOS, temporary HOME and config, per-invocation
+--settings, --print and --continue, loopback synthetic provider. Two invocations
+returned the expected fixture text. SessionStart, UserPromptSubmit and Stop
+fired in order twice. The same session_id survived resume, prompt_id matched
+within each pair and differed between turns. Both last_assistant_message
+values matched the fixture. No transcript lookup was needed. This verifies
+headless hook fields only. Interactive launch, trustworthy channel binding
+and coexistence with personal hooks remain open.
+
+Without a signed-in disposable profile, Claude reached submit but not Stop.
+Codex exec and QoderCN print exited before a completed turn. The DSH tui
+profile was unavailable. No personal credentials or transcripts were used.
