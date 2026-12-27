@@ -14692,7 +14692,7 @@ impl TerminalView {
                     );
                     return;
                 }
-                self.begin_guarded_change_directory(session.shell().shell_type(), ctx);
+                self.prepare_guarded_remote_directory(session_id, session.shell().shell_type(), ctx);
             }
             #[cfg(windows)]
             (GuardedResumeStage::WaitHost, ResumeRoute::Wsl { distribution, user }) => {
@@ -14725,23 +14725,79 @@ impl TerminalView {
                     );
                     return;
                 }
-                let model = self.model.lock();
-                let block = model.block_list().active_block();
-                if block.session_id() != Some(session_id) || !block.has_received_precmd() {
-                    self.guarded_resume_remote_observation = Some("WslAwaitPrompt");
+                self.prepare_guarded_remote_directory(session_id, session.shell().shell_type(), ctx);
+            }
+            (GuardedResumeStage::ChangeDirectory, _) if self.guarded_resume_submitted => {
+                if self.active_block_session_id() != Some(session_id)
+                    || !self.guarded_resume_pending_command_ready(ctx)
+                {
                     return;
                 }
-                let at_root = block.pwd() == Some(&plan.root);
+                let Some(id) = pending.submitted_block.as_ref() else {
+                    self.guarded_resume_remote_observation = Some("DirectoryNoDispatch");
+                    return;
+                };
+                let model = self.model.lock();
+                let blocks = model.block_list();
+                let prompt = blocks.active_block();
+                if prompt.session_id() != Some(session_id)
+                    || !prompt.has_received_precmd()
+                    || prompt.id() == id
+                {
+                    return;
+                }
+                let Some(completed) = blocks.block_with_id(id) else {
+                    self.guarded_resume_remote_observation = Some("DirectoryBlockMissing");
+                    return;
+                };
+                if completed.session_id() != Some(session_id) || !completed.is_done() {
+                    return;
+                }
+                let success = completed.exit_code().was_successful();
+                let at_root = prompt.pwd() == Some(&plan.root);
                 drop(model);
-                if at_root {
-                    self.guarded_resume_remote_observation = Some("WslVerifiedDirectory");
+                if success && at_root {
+                    self.guarded_resume_remote_observation = Some("DirectoryConfirmed");
                     self.begin_guarded_resume_command(session.shell().shell_type(), ctx);
                 } else {
-                    self.guarded_resume_remote_observation = Some("WslChangeDirectory");
-                    self.begin_guarded_change_directory(session.shell().shell_type(), ctx);
+                    self.guarded_resume_remote_observation = Some(if success {
+                        "DirectoryPromptMismatch"
+                    } else {
+                        "DirectoryFailed"
+                    });
                 }
             }
             _ => {}
+        }
+    }
+
+    fn prepare_guarded_remote_directory(
+        &mut self,
+        session_id: SessionId,
+        shell: ShellType,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let Some(pending) = self.pending_guarded_resume.as_ref() else {
+            return;
+        };
+        // SessionBootstrapped precedes the first usable remote input prompt.
+        let model = self.model.lock();
+        let block = model.block_list().active_block();
+        if self.active_block_session_id() != Some(session_id)
+            || block.session_id() != Some(session_id)
+            || !block.has_received_precmd()
+        {
+            self.guarded_resume_remote_observation = Some("AwaitRemotePrompt");
+            return;
+        }
+        let at_root = block.pwd() == Some(&pending.plan.root);
+        drop(model);
+        if at_root {
+            self.guarded_resume_remote_observation = Some("VerifiedDirectory");
+            self.begin_guarded_resume_command(shell, ctx);
+        } else {
+            self.guarded_resume_remote_observation = Some("DirectoryQueued");
+            self.begin_guarded_change_directory(shell, ctx);
         }
     }
 
@@ -20221,6 +20277,13 @@ impl TerminalView {
         if let Some(pending) = self.pending_guarded_resume.as_mut() {
             let matches = pending.command.as_deref() == Some(event.command.trim());
             pending.submitted_block = matches.then(|| self.model.lock().block_list().active_block_id().clone());
+            if pending.stage == GuardedResumeStage::ChangeDirectory {
+                self.guarded_resume_remote_observation = Some(if matches {
+                    "DirectoryDispatched"
+                } else {
+                    "DirectoryDispatchMismatch"
+                });
+            }
             if let (GuardedResumeStage::WaitRemote, ResumeRoute::Ssh { ssh_arguments, .. }) =
                 (pending.stage, &pending.plan.route)
             {

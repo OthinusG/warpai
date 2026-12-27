@@ -5080,6 +5080,9 @@ fn guarded_resume_ignores_completion_before_submission() {
                 epoch: 0,
                 timer: None,
             });
+            view.prepare_guarded_remote_directory(SessionId::from(42), ShellType::Zsh, ctx);
+            assert_eq!(view.guarded_resume_remote_observation, Some("AwaitRemotePrompt"));
+            assert!(!view.guarded_resume_submitted);
             let block = view.model.lock().block_list().active_block_id().clone();
             view.handle_guarded_resume_pending_result(Some(false), "cd '/tmp'", &block, ctx);
             assert!(view.pending_guarded_resume.is_some());

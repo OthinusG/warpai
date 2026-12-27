@@ -69,3 +69,12 @@ The macOS SSH dispatch and parent existed but the reconstructed arguments
 were absent. Transfer the already validated argument vector through the
 per-pane Sessions model to the first matching native handshake. Preserve
 divergent arguments as a hard failure.
+
+## Follow-up after b32450d47
+
+All three WSL captures passed. The SSH session now matches the complete
+route, but directory change timed out. Wait for the remote shell's first
+usable prompt before changing directories. A successful command on the
+submitted block and a new prompt at the resolved root are authoritative
+even if the rendered command text is absent. Track readiness without logging
+command text, identities or paths.
