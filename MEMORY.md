@@ -2,6 +2,9 @@
 
 Updated 2026-12-27. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
 
+- WarpUI tint masks sample the red channel. A dark SVG rendered through
+  to_warpui_icon can be nearly transparent even with correct foreground colors.
+  Use full red masks with the tinted renderer and inspect native captures.
 - Check CLI marks in the lower-left toolbar and collaboration panel separately
   from tab badges. An alternate-screen CLI can supply a different background
   from the desktop theme. Preview thin marks at 16 px on both surfaces.

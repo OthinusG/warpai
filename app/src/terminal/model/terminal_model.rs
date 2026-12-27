@@ -515,8 +515,7 @@ pub struct TerminalModel {
     pending_session_info: Option<SessionInfo>,
     pending_spawning_command: Option<String>,
     // The rendered command grid can wrap or be cleared during SSH bootstrap.
-    guarded_ssh_expected: Option<String>,
-    guarded_ssh_observed: Option<String>,
+    guarded_ssh_launch: Option<(SessionId, String)>,
 
     /// If true, the terminal was bootstrapping but received a ^D from the user. We cannot stop the
     /// shell from sending us bootstrapping messages, but we can ignore them. This value is always
@@ -1150,8 +1149,7 @@ impl TerminalModel {
             active_shell_launch_data: None,
             pending_session_info: None,
             pending_spawning_command: None,
-            guarded_ssh_expected: None,
-            guarded_ssh_observed: None,
+            guarded_ssh_launch: None,
             ignore_bootstrapping_messages: false,
             session_startup_path,
             is_receiving_in_band_command_output: IsReceivingInBandCommandOutput::No,
@@ -1946,9 +1944,8 @@ impl TerminalModel {
         self.alt_screen_active
     }
 
-    pub(crate) fn expect_guarded_ssh(&mut self, command: Option<&str>) {
-        self.guarded_ssh_expected = command.map(str::to_owned);
-        self.guarded_ssh_observed = None;
+    pub(crate) fn set_guarded_ssh_launch(&mut self, launch: Option<(SessionId, String)>) {
+        self.guarded_ssh_launch = launch;
     }
 
     pub(crate) fn has_guarded_task_attachment(&self) -> bool {
@@ -2860,7 +2857,9 @@ impl ansi::Handler for TerminalModel {
     }
 
     fn command_finished(&mut self, data: CommandFinishedValue) {
-        self.expect_guarded_ssh(None);
+        if !self.block_list().active_block().is_in_band_command_block() {
+            self.guarded_ssh_launch = None;
+        }
         self.guarded_task_attached = false;
         self.guarded_task_id = None;
         // If we ssh from a doesn't-understand-bracketed-paste shell into one
@@ -2939,8 +2938,6 @@ impl ansi::Handler for TerminalModel {
     }
 
     fn preexec(&mut self, data: PreexecValue) {
-        self.guarded_ssh_observed = self.guarded_ssh_expected.take()
-            .filter(|expected| expected == data.command.trim());
         self.guarded_task_attached = false;
         self.guarded_task_id = None;
         delegate!(self.preexec(data));
@@ -3014,9 +3011,11 @@ impl ansi::Handler for TerminalModel {
 
     fn init_shell(&mut self, data: InitShellValue) {
         if !self.ignore_bootstrapping_messages {
-            let spawning_command = self.guarded_ssh_observed.take()
+            let parent = self.block_list().active_block().session_id();
+            let spawning_command = self.guarded_ssh_launch.take()
+                .filter(|(source, _)| Some(*source) == parent && self.pending_legacy_ssh_session.is_some())
+                .map(|(_, command)| command)
                 .unwrap_or_else(|| self.block_list().active_block().command_to_string());
-            self.guarded_ssh_expected = None;
             let subshell_info = if data.is_subshell {
                 let was_triggered_by_rc_file_snippet =
                     self.did_receive_rc_file_dcs.take().unwrap_or(false);

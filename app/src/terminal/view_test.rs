@@ -5076,13 +5076,15 @@ fn guarded_resume_ignores_completion_before_submission() {
                 },
                 stage: GuardedResumeStage::ChangeDirectory,
                 command: Some("cd '/tmp'".into()),
+                submitted_block: None,
                 epoch: 0,
                 timer: None,
             });
-            view.handle_guarded_resume_pending_result(Some(false), Some("cd '/tmp'"), ctx);
+            let block = view.model.lock().block_list().active_block_id().clone();
+            view.handle_guarded_resume_pending_result(Some(false), "cd '/tmp'", &block, ctx);
             assert!(view.pending_guarded_resume.is_some());
             view.guarded_resume_submitted = true;
-            view.handle_guarded_resume_pending_result(Some(false), Some("cd '/tmp'"), ctx);
+            view.handle_guarded_resume_pending_result(Some(false), "cd '/tmp'", &block, ctx);
             assert!(view.pending_guarded_resume.is_none());
         });
     });
@@ -5090,6 +5092,7 @@ fn guarded_resume_ignores_completion_before_submission() {
 
 #[test]
 fn guarded_resume_stage_command_matching_tolerates_shell_quoting() {
+    assert!(!guarded_stage_command_matches("cd '/tmp/a b'", "cd '/tmp/a"));
     assert!(guarded_stage_command_matches("cd '/tmp/a b'", "cd '/tmp/a b'"));
     assert!(guarded_stage_command_matches("cd '/tmp/a'", "cd /tmp/a"));
     assert!(guarded_stage_command_matches(

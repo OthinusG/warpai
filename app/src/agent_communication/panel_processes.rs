@@ -1722,6 +1722,14 @@ impl CollaborationPanel {
         let root = ctx.root_view::<RootView>(self.window)?;
         let workspace = root.as_ref(ctx).workspace_view().cloned()?;
         let group = workspace.as_ref(ctx).active_tab_pane_group().clone();
+        #[cfg(not(windows))]
+        let env_vars = host.env_vars;
+        #[cfg(windows)]
+        let mut env_vars = host.env_vars;
+        #[cfg(windows)]
+        if matches!(plan.route, ResumeRoute::Wsl { .. }) {
+            env_vars.insert("WARP_INITIAL_WORKING_DIR".into(), plan.root.clone().into());
+        }
         let startup_directory = matches!(plan.route, ResumeRoute::Local)
             .then(|| std::path::PathBuf::from(&plan.root));
         group.update(ctx, |group, ctx| {
@@ -1736,7 +1744,7 @@ impl CollaborationPanel {
                 Some(host.base_pane.into()),
                 host.chosen_shell,
                 startup_directory,
-                host.env_vars,
+                env_vars,
                 ctx,
             )?;
             view.update(ctx, |terminal, ctx| {

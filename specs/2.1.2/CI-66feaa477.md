@@ -49,3 +49,12 @@ verified route in a new split, followed by Unkeep and targeted Stop.
   account in settings. Fail closed if the requested shell cannot be started.
 - Exercise light and dark Qoder usage fixtures, preserving the existing
   account counts and ordinary shell launch defaults.
+
+## Follow-up after 2811d1c90
+
+All WSL jobs reached ChangeDirectory with a verified guest function. The
+macOS SSH job still lacked the arguments. Bind the transport to the input
+dispatch and consume it only on a native SSH handshake. Use the guest's
+initial working directory and confirm its prompt path. Match a completed
+directory change by submission block and confirmed directory when display
+text is incomplete. Never accept a truncated command prefix.

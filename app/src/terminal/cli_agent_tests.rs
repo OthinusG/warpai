@@ -388,6 +388,15 @@ fn managed_cli_brands_have_icons_and_safe_aliases() {
 }
 
 #[test]
+fn qoder_mask_uses_full_opacity_for_tinted_icons() {
+    // WarpUI samples red as the mask, independently of the chosen foreground.
+    let svg = include_str!("../../assets/bundled/svg/qoder.svg");
+    for paint in ["fill", "stroke"] {
+        assert!(svg.contains(&format!(r##"{paint}="#FF0000""##)));
+    }
+}
+
+#[test]
 fn qoder_toolbar_and_panel_marks_follow_the_surface() {
     use pathfinder_color::ColorU;
     use warp_core::ui::theme::Fill;

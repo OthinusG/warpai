@@ -2433,6 +2433,7 @@ struct PendingGuardedResume {
     plan: GuardedResumePlan,
     stage: GuardedResumeStage,
     command: Option<String>,
+    submitted_block: Option<BlockId>,
     epoch: u64,
     timer: Option<SpawnedFutureHandle>,
 }
@@ -2458,7 +2459,7 @@ fn guarded_stage_command_matches(expected: &str, completed: &str) -> bool {
     }
     match (shlex::split(expected), shlex::split(completed)) {
         (Some(expected), Some(completed)) => expected == completed,
-        _ => expected.starts_with(completed) && completed.contains(' '),
+        _ => false,
     }
 }
 
@@ -10903,16 +10904,15 @@ impl TerminalView {
                         }
                     }
                 }
-                let completed_command = match &block_type {
-                    BlockType::User(UserBlockCompleted { command, .. }) => Some(command.as_str()),
-                    _ => None,
-                };
                 if self.pending_guarded_resume.is_some() {
-                    self.handle_guarded_resume_pending_result(
-                        pending_command_succeeded,
-                        completed_command,
-                        ctx,
-                    );
+                    if let BlockType::User(UserBlockCompleted { command, serialized_block, .. }) = &block_type {
+                        self.handle_guarded_resume_pending_result(
+                            pending_command_succeeded,
+                            command,
+                            &serialized_block.id,
+                            ctx,
+                        );
+                    }
                 }
 
                 // For the case when the user uses session configuration with a
@@ -14513,6 +14513,7 @@ impl TerminalView {
             plan,
             stage: GuardedResumeStage::WaitHost,
             command: None,
+            submitted_block: None,
             epoch: 0,
             timer: None,
         });
@@ -14559,7 +14560,7 @@ impl TerminalView {
 
     fn clear_guarded_resume(&mut self) {
         if let Some(pending) = self.pending_guarded_resume.take() {
-            self.model.lock().expect_guarded_ssh(None);
+            self.model.lock().set_guarded_ssh_launch(None);
             if let Some(timer) = pending.timer {
                 timer.abort();
             }
@@ -14656,7 +14657,13 @@ impl TerminalView {
                         && host
                         && user_ok
                     {
-                        "SshArgsMissing"
+                        if pending.submitted_block.is_none() {
+                            "SshNoDispatch"
+                        } else if session.spawning_session_id().is_none() {
+                            "SshNoParent"
+                        } else {
+                            "SshArgsMissing"
+                        }
                     } else {
                         match (host, user_ok, args_ok) {
                             (false, true, true) => "SshHostMismatch",
@@ -14716,7 +14723,21 @@ impl TerminalView {
                     );
                     return;
                 }
-                self.begin_guarded_change_directory(session.shell().shell_type(), ctx);
+                let model = self.model.lock();
+                let block = model.block_list().active_block();
+                if block.session_id() != Some(session_id) || !block.has_received_precmd() {
+                    self.guarded_resume_remote_observation = Some("WslAwaitPrompt");
+                    return;
+                }
+                let at_root = block.pwd() == Some(&plan.root);
+                drop(model);
+                if at_root {
+                    self.guarded_resume_remote_observation = Some("WslVerifiedDirectory");
+                    self.begin_guarded_resume_command(session.shell().shell_type(), ctx);
+                } else {
+                    self.guarded_resume_remote_observation = Some("WslChangeDirectory");
+                    self.begin_guarded_change_directory(session.shell().shell_type(), ctx);
+                }
             }
             _ => {}
         }
@@ -14731,6 +14752,7 @@ impl TerminalView {
         if let Some(pending) = self.pending_guarded_resume.as_mut() {
             pending.stage = stage;
             pending.command = Some(command.trim().to_owned());
+            pending.submitted_block = None;
         }
         self.guarded_resume_submitted = false;
         self.guarded_resume_last_stage = Some(stage.name());
@@ -14739,9 +14761,6 @@ impl TerminalView {
             input.cancel_pending_command(ctx);
             input.replace_buffer_content("", ctx);
         });
-        if stage == GuardedResumeStage::WaitRemote {
-            self.model.lock().expect_guarded_ssh(Some(command.trim()));
-        }
         self.set_pending_command(command, ctx);
         if self.guarded_resume_pending_command_ready(ctx) {
             self.execute_pending_command((), ctx);
@@ -14821,26 +14840,28 @@ impl TerminalView {
     fn handle_guarded_resume_pending_result(
         &mut self,
         success: Option<bool>,
-        completed_command: Option<&str>,
+        completed_command: &str,
+        block_id: &BlockId,
         ctx: &mut ViewContext<Self>,
     ) {
         if !self.guarded_resume_submitted {
             return;
         }
-        let Some((expected_command, stage)) = self.pending_guarded_resume.as_ref().and_then(
-            |pending| {
-                pending
-                    .command
-                    .as_deref()
-                    .map(|command| (command, pending.stage))
-            },
-        ) else {
+        let Some(pending) = self.pending_guarded_resume.as_ref() else {
             return;
         };
-        let Some(completed_command) = completed_command else {
+        let Some(expected_command) = pending.command.as_deref() else {
             return;
         };
-        if !guarded_stage_command_matches(expected_command, completed_command) {
+        let stage = pending.stage;
+        // A wrapped grid can lose command text. Only the submitted block and
+        // a prompt at the resolved root can independently prove a successful cd.
+        if !guarded_stage_command_matches(expected_command, completed_command)
+            && !(stage == GuardedResumeStage::ChangeDirectory
+                && success == Some(true)
+                && pending.submitted_block.as_ref() == Some(block_id)
+                && self.model.lock().block_list().active_block().pwd() == Some(&pending.plan.root))
+        {
             return;
         }
         match stage {
@@ -20195,6 +20216,14 @@ impl TerminalView {
             self.focus_terminal(ctx);
         }
 
+        if let Some(pending) = self.pending_guarded_resume.as_mut() {
+            let mut model = self.model.lock();
+            let matches = pending.command.as_deref() == Some(event.command.trim());
+            pending.submitted_block = matches.then(|| model.block_list().active_block_id().clone());
+            if pending.stage == GuardedResumeStage::WaitRemote {
+                model.set_guarded_ssh_launch(matches.then(|| (event.session_id, event.command.trim().to_owned())));
+            }
+        }
         ctx.emit(Event::ExecuteCommand(event.clone()));
 
         if self.block_onboarding_active {
