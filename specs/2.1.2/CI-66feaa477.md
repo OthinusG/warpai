@@ -58,3 +58,14 @@ dispatch and consume it only on a native SSH handshake. Use the guest's
 initial working directory and confirm its prompt path. Match a completed
 directory change by submission block and confirmed directory when display
 text is incomplete. Never accept a truncated command prefix.
+
+## Follow-up after 84e75e345
+
+Windows Simplified Chinese completed both reattachments. The English
+capture attempted navigation before the active route had settled. Require
+a fresh catalog for the focused source before operating on a row. Permit
+navigation while a catalog changes, without transferring any row action.
+The macOS SSH dispatch and parent existed but the reconstructed arguments
+were absent. Transfer the already validated argument vector through the
+per-pane Sessions model to the first matching native handshake. Preserve
+divergent arguments as a hard failure.

@@ -416,3 +416,8 @@ Updated 2026-12-27. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
 
 Keep under 200 lines / 12 KB; receipts go in specs. Preserve evidence;
 replace superseded facts.
+
+- For guarded SSH, keep the validated launch arguments in the pane's Sessions
+  model until a native child bootstraps. Rendered command lines and shell
+  preexec hooks can be lost during bootstrap. Guarded WSL launches use the
+  explicit account and pass the Linux project path without WSL path conversion.

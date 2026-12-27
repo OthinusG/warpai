@@ -751,9 +751,9 @@ impl Processes {
 }
 
 impl CollaborationPanel {
-    fn process_target(&self, ctx: &ViewContext<Self>) -> Option<Target> {
+    fn process_target(&self, ctx: &AppContext) -> Option<Target> {
         let active = crate::workspace::ActiveSession::as_ref(ctx);
-        if let Some((profile, connection)) = self.selected_ssh(ctx) {
+        if let Some((profile, connection)) = crate::remote_server::selected_session::selected_ssh(ctx, self.window) {
             let session = active.session(self.window)?;
             let details = RemoteRouteDetails {
                 ssh_arguments: session.ssh_arguments().map(|arguments| arguments.to_vec()),
@@ -1146,13 +1146,9 @@ impl CollaborationPanel {
     }
 
     pub(super) fn process_action(&mut self, action: &ProcessAction, ctx: &mut ViewContext<Self>) {
-        let generation = self.processes.generation;
-        if !self.process_target_current(generation, ctx) {
+        if !self.visible {
             return;
         }
-        let Some(target) = self.processes.target.clone() else {
-            return;
-        };
         if self.processes.create.is_some()
             && !matches!(action, ProcessAction::Create | ProcessAction::Cancel)
         {
@@ -1160,8 +1156,15 @@ impl CollaborationPanel {
         }
         match action {
             ProcessAction::Open => {
-                self.processes.open = true;
+                // Navigation can race a focus change. Discard stale rows before
+                // opening, while keeping all row actions fenced to their route.
+                let target = self.process_target(ctx);
+                if self.processes.target != target {
+                    self.processes.reset();
+                    self.processes.target = target;
+                }
                 self.processes.last_poll = None;
+                self.processes.open = true;
                 self.refresh_processes(ctx);
                 ctx.notify();
                 return;
@@ -1178,6 +1181,13 @@ impl CollaborationPanel {
             _ if !self.processes.open || self.processes.pending => return,
             _ => (),
         }
+        let generation = self.processes.generation;
+        if !self.process_target_current(generation, ctx) {
+            return;
+        }
+        let Some(target) = self.processes.target.clone() else {
+            return;
+        };
         let row_for = |processes: &Processes, id: &str| {
             processes
                 .rows
@@ -1944,6 +1954,7 @@ pub(super) fn guarded_resume_steps(wsl: bool) -> Vec<warpui::integration::TestSt
                         app,
                         |panel, ctx| {
                             panel.visible
+                                && panel.processes.target == panel.process_target(ctx)
                                 && !panel.processes.pending
                                 && panel.processes.entry(Appearance::as_ref(ctx)).is_some()
                                 && panel.processes.rows.as_ref().is_some_and(|rows| {

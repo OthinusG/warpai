@@ -119,6 +119,9 @@ pub struct Sessions {
     /// The set of known sessions, keyed by the session's unique ID.
     sessions: HashMap<SessionId, Arc<Session>>,
 
+    // One launch in this pane. Never reconstruct a guarded route from the rendered grid.
+    guarded_ssh: Option<(SessionId, SshArguments)>,
+
     /// The sending side of a channel used by in-band command executors.
     executor_command_tx: Sender<ExecutorCommandEvent>,
 
@@ -231,6 +234,7 @@ impl Sessions {
         Self {
             pending_session_start_times: Default::default(),
             sessions: Default::default(),
+            guarded_ssh: None,
             executor_command_tx,
             in_band_command_output_tx_map: Default::default(),
             executor_for_all_sessions: None,
@@ -256,6 +260,7 @@ impl Sessions {
         Self {
             pending_session_start_times: Default::default(),
             sessions: Default::default(),
+            guarded_ssh: None,
             executor_command_tx,
             in_band_command_output_tx_map: Default::default(),
             executor_for_all_sessions: None,
@@ -324,6 +329,27 @@ impl Sessions {
         self.remote_server_setup_states.get(&session_id)
     }
 
+    pub(crate) fn set_guarded_ssh(&mut self, launch: Option<(SessionId, &[String])>) {
+        self.guarded_ssh = launch.map(|(id, args)| (id, SshArguments(args.to_vec())));
+    }
+
+    fn bind_guarded_ssh(&mut self, session: &mut Session) {
+        let Some((source, arguments)) = self.guarded_ssh.take() else {
+            return;
+        };
+        // Only a native handshake from the dispatching shell may consume this
+        // route. A conflicting parsed route must reach the normal mismatch check.
+        if session.is_legacy_ssh_session()
+            && session.spawning_session_id() == Some(source)
+            && session.ssh_arguments.is_none()
+            && self.sessions.get(&source).is_some_and(|parent| {
+                !parent.is_ssh() && (parent.is_local() || parent.is_msys2() || parent.is_wsl())
+            })
+        {
+            session.ssh_arguments = Some(arguments);
+        }
+    }
+
     pub fn register_pending_session(
         &mut self,
         session_info: &SessionInfo,
@@ -384,6 +410,7 @@ impl Sessions {
             .spawning_session_id
             .and_then(|id| self.sessions.get(&id));
         session.inherit_ssh_arguments(&spawning_command, parent.map(AsRef::as_ref));
+        self.bind_guarded_ssh(&mut session);
 
         log::info!("Shell is bootstrapped with session_id {:?}", session.id());
         log::debug!("Session details: {session:?}");

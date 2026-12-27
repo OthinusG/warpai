@@ -1057,19 +1057,3 @@ fn test_synchronized_output_sharing_session_split_batch() {
     };
     assert_eq!(bytes.as_slice(), b"after");
 }
-
-#[test]
-fn guarded_ssh_uses_only_the_dispatched_launch_for_its_parent_once() {
-    let command = "ssh -F '/tmp/a config' fixture";
-    for (parent, ssh, matches) in [(42, true, true), (43, true, false), (42, false, false)] {
-        let mut terminal = TerminalModel::mock(None, None);
-        terminal.block_list_mut().active_block_mut().set_session_id((parent as u64).into());
-        terminal.set_guarded_ssh_launch(Some((42_u64.into(), command.to_owned())));
-        if ssh {
-            terminal.ssh(SSHValue::default());
-        }
-        terminal.init_shell(InitShellValue { shell: "bash".into(), ..Default::default() });
-        assert_eq!(terminal.pending_spawning_command.as_deref() == Some(command), matches);
-        assert!(terminal.guarded_ssh_launch.is_none());
-    }
-}

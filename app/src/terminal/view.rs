@@ -11409,7 +11409,7 @@ impl TerminalView {
                         pending.stage == GuardedResumeStage::ResumeSubmitted
                     })
                 {
-                    self.clear_guarded_resume();
+                    self.clear_guarded_resume(ctx);
                 }
                 ctx.notify();
             }
@@ -14558,9 +14558,11 @@ impl TerminalView {
         }
     }
 
-    fn clear_guarded_resume(&mut self) {
+    fn clear_guarded_resume(&mut self, ctx: &mut ViewContext<Self>) {
         if let Some(pending) = self.pending_guarded_resume.take() {
-            self.model.lock().set_guarded_ssh_launch(None);
+            if pending.stage == GuardedResumeStage::WaitRemote {
+                self.sessions.update(ctx, |sessions, _| sessions.set_guarded_ssh(None));
+            }
             if let Some(timer) = pending.timer {
                 timer.abort();
             }
@@ -14569,7 +14571,7 @@ impl TerminalView {
 
     fn fail_guarded_resume(&mut self, message: &'static str, ctx: &mut ViewContext<Self>) {
         self.guarded_resume_failure = Some(message);
-        self.clear_guarded_resume();
+        self.clear_guarded_resume(ctx);
         self.awaiting_pending_command_completion = false;
         self.input
             .update(ctx, |input, ctx| input.cancel_pending_command(ctx));
@@ -14892,7 +14894,7 @@ impl TerminalView {
             GuardedResumeStage::ResumeSubmitted => {
                 if success.is_some() {
                     let attached = self.model.lock().has_guarded_task_attachment();
-                    self.clear_guarded_resume();
+                    self.clear_guarded_resume(ctx);
                     if !attached && success == Some(false) {
                         ctx.emit(Event::ShowToast {
                             message: "The guarded process could not be resumed.".to_owned(),
@@ -20217,11 +20219,14 @@ impl TerminalView {
         }
 
         if let Some(pending) = self.pending_guarded_resume.as_mut() {
-            let mut model = self.model.lock();
             let matches = pending.command.as_deref() == Some(event.command.trim());
-            pending.submitted_block = matches.then(|| model.block_list().active_block_id().clone());
-            if pending.stage == GuardedResumeStage::WaitRemote {
-                model.set_guarded_ssh_launch(matches.then(|| (event.session_id, event.command.trim().to_owned())));
+            pending.submitted_block = matches.then(|| self.model.lock().block_list().active_block_id().clone());
+            if let (GuardedResumeStage::WaitRemote, ResumeRoute::Ssh { ssh_arguments, .. }) =
+                (pending.stage, &pending.plan.route)
+            {
+                // ssh_command already verified round-trip parsing in the source shell.
+                let launch = matches.then_some((event.session_id, ssh_arguments.as_slice()));
+                self.sessions.update(ctx, |sessions, _| sessions.set_guarded_ssh(launch));
             }
         }
         ctx.emit(Event::ExecuteCommand(event.clone()));
