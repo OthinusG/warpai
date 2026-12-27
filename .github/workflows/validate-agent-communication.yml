@@ -272,6 +272,7 @@ jobs:
           cargo test -p warpai --lib release_updates::tests --locked
           cargo test -p warpai --lib agent_usage:: --locked
           cargo test -p warpai --lib terminal::cli_agent_sessions:: --locked
+          cargo test -p warpai --lib --locked -- terminal::cli_agent:: guardian_resume:: guarded_ssh_ guarded_wsl_
           cargo test -p warpai --lib native_agent_screen_keeps_cursor_rows --locked
           cargo test -p warpai --lib verified_wsl_setup_invalidates_cached_selection --locked
           cargo test -p warpai --lib expanding_root_never_schedules_ancestor_directories_outside_root --locked
@@ -523,6 +524,7 @@ jobs:
           cargo test -p warpai --lib release_updates::tests --locked
           cargo test -p warpai --lib agent_usage:: --locked
           cargo test -p warpai --lib terminal::cli_agent_sessions:: --locked
+          cargo test -p warpai --lib --locked -- terminal::cli_agent:: guardian_resume:: guarded_ssh_ guarded_wsl_
           cargo test -p warpai --lib native_agent_screen_keeps_cursor_rows --locked
           cargo test -p warpai --lib verified_wsl_setup_invalidates_cached_selection --locked
           cargo test -p warpai --lib expanding_root_never_schedules_ancestor_directories_outside_root --locked

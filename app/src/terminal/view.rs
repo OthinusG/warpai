@@ -14559,6 +14559,7 @@ impl TerminalView {
 
     fn clear_guarded_resume(&mut self) {
         if let Some(pending) = self.pending_guarded_resume.take() {
+            self.model.lock().expect_guarded_ssh(None);
             if let Some(timer) = pending.timer {
                 timer.abort();
             }
@@ -14638,27 +14639,6 @@ impl TerminalView {
                     ctx,
                 );
             }
-            #[cfg(windows)]
-            (GuardedResumeStage::WaitHost, ResumeRoute::Wsl { distribution, user }) => {
-                if session.is_ssh() || session.is_wsl() {
-                    return;
-                }
-                let shell = session.shell().shell_type();
-                let Some(command) =
-                    super::guardian_resume::wsl_command(distribution, user, shell)
-                else {
-                    self.fail_guarded_resume(
-                        "The original WSL account details are unavailable.",
-                        ctx,
-                    );
-                    return;
-                };
-                self.set_guarded_resume_stage(
-                    GuardedResumeStage::WaitRemote,
-                    &command,
-                    ctx,
-                );
-            }
             (GuardedResumeStage::WaitRemote, ResumeRoute::Ssh {
                 ssh_arguments,
                 hostname,
@@ -14706,7 +14686,7 @@ impl TerminalView {
                 self.begin_guarded_change_directory(session.shell().shell_type(), ctx);
             }
             #[cfg(windows)]
-            (GuardedResumeStage::WaitRemote, ResumeRoute::Wsl { distribution, user }) => {
+            (GuardedResumeStage::WaitHost, ResumeRoute::Wsl { distribution, user }) => {
                 if !session.is_wsl() {
                     if !(session.is_local() || session.is_msys2()) {
                         self.guarded_resume_remote_observation = Some("WslUnexpectedSession");
@@ -14759,6 +14739,9 @@ impl TerminalView {
             input.cancel_pending_command(ctx);
             input.replace_buffer_content("", ctx);
         });
+        if stage == GuardedResumeStage::WaitRemote {
+            self.model.lock().expect_guarded_ssh(Some(command.trim()));
+        }
         self.set_pending_command(command, ctx);
         if self.guarded_resume_pending_command_ready(ctx) {
             self.execute_pending_command((), ctx);
@@ -14803,10 +14786,6 @@ impl TerminalView {
                 (session.is_local() || session.is_wsl() || session.is_msys2())
                     && !session.is_ssh()
                     && session.functions().contains("ssh")
-            }
-            #[cfg(windows)]
-            (GuardedResumeStage::WaitRemote, ResumeRoute::Wsl { .. }) => {
-                !session.is_ssh() && !session.is_wsl()
             }
             (
                 GuardedResumeStage::ChangeDirectory | GuardedResumeStage::ResumeSubmitted,

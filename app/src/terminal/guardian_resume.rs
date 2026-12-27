@@ -66,38 +66,6 @@ pub(crate) fn ssh_command(arguments: &[String], shell: ShellType) -> Option<Stri
     (parsed == arguments).then_some(command)
 }
 
-#[cfg(any(windows, test))]
-pub(crate) fn wsl_command(distribution: &str, user: &str, shell: ShellType) -> Option<String> {
-    let safe = |value: &str| {
-        !value.is_empty()
-            && value.len() <= 256
-            && !value.chars().any(char::is_control)
-            && !value.contains('\'')
-    };
-    if !safe(distribution) || !safe(user) {
-        return None;
-    }
-    let command = format!(
-        "wsl --distribution {} --user {}",
-        quote_arg(distribution, shell),
-        quote_arg(user, shell)
-    );
-    if !super::warpify::settings::WarpifySettings::is_interactive_wsl_command(&command) {
-        return None;
-    }
-    let words = shlex::split(&command)?;
-    if words.len() != 5
-        || !words[0].eq_ignore_ascii_case("wsl")
-        || words[1] != "--distribution"
-        || words[2] != distribution
-        || words[3] != "--user"
-        || words[4] != user
-    {
-        return None;
-    }
-    Some(command)
-}
-
 pub(crate) fn cd_command(root: &str, shell: ShellType) -> Option<String> {
     if !valid_root(root) || (shell != ShellType::PowerShell && !root.starts_with('/')) {
         return None;
@@ -148,16 +116,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(inherited, source);
-    }
-
-    #[test]
-    fn wsl_resume_matches_interactive_preexec_validation() {
-        use crate::terminal::warpify::settings::WarpifySettings;
-        let shell = ShellType::PowerShell;
-        let command = wsl_command("Custom Linux", "guest", shell).unwrap();
-        assert!(WarpifySettings::is_interactive_wsl_command(&format!("{command}\r\n")));
-        assert!(wsl_command("Ubuntu", "-root", shell).is_none());
-        assert!(wsl_command("Ubuntu", "$user", shell).is_none());
     }
 
     #[test]

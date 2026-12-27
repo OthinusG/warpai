@@ -514,6 +514,9 @@ pub struct TerminalModel {
     /// bootstrapped.
     pending_session_info: Option<SessionInfo>,
     pending_spawning_command: Option<String>,
+    // The rendered command grid can wrap or be cleared during SSH bootstrap.
+    guarded_ssh_expected: Option<String>,
+    guarded_ssh_observed: Option<String>,
 
     /// If true, the terminal was bootstrapping but received a ^D from the user. We cannot stop the
     /// shell from sending us bootstrapping messages, but we can ignore them. This value is always
@@ -1147,6 +1150,8 @@ impl TerminalModel {
             active_shell_launch_data: None,
             pending_session_info: None,
             pending_spawning_command: None,
+            guarded_ssh_expected: None,
+            guarded_ssh_observed: None,
             ignore_bootstrapping_messages: false,
             session_startup_path,
             is_receiving_in_band_command_output: IsReceivingInBandCommandOutput::No,
@@ -1939,6 +1944,11 @@ impl TerminalModel {
 
     pub fn is_alt_screen_active(&self) -> bool {
         self.alt_screen_active
+    }
+
+    pub(crate) fn expect_guarded_ssh(&mut self, command: Option<&str>) {
+        self.guarded_ssh_expected = command.map(str::to_owned);
+        self.guarded_ssh_observed = None;
     }
 
     pub(crate) fn has_guarded_task_attachment(&self) -> bool {
@@ -2850,6 +2860,7 @@ impl ansi::Handler for TerminalModel {
     }
 
     fn command_finished(&mut self, data: CommandFinishedValue) {
+        self.expect_guarded_ssh(None);
         self.guarded_task_attached = false;
         self.guarded_task_id = None;
         // If we ssh from a doesn't-understand-bracketed-paste shell into one
@@ -2928,6 +2939,8 @@ impl ansi::Handler for TerminalModel {
     }
 
     fn preexec(&mut self, data: PreexecValue) {
+        self.guarded_ssh_observed = self.guarded_ssh_expected.take()
+            .filter(|expected| expected == data.command.trim());
         self.guarded_task_attached = false;
         self.guarded_task_id = None;
         delegate!(self.preexec(data));
@@ -2964,11 +2977,7 @@ impl ansi::Handler for TerminalModel {
             .subshell_info
             .as_ref()
             .map(|subshell_info| subshell_info.spawning_command.clone())
-            .or_else(|| {
-                self.pending_spawning_command
-                    .take()
-                    .filter(|command| !command.trim().is_empty())
-            })
+            .or(self.pending_spawning_command.take().filter(|command| !command.trim().is_empty()))
             .unwrap_or_else(|| self.block_list.active_block().command_to_string());
 
         self.emit_handler_event(HandlerEvent::Bootstrapped(BootstrappedEvent {
@@ -3005,17 +3014,19 @@ impl ansi::Handler for TerminalModel {
 
     fn init_shell(&mut self, data: InitShellValue) {
         if !self.ignore_bootstrapping_messages {
+            let spawning_command = self.guarded_ssh_observed.take()
+                .unwrap_or_else(|| self.block_list().active_block().command_to_string());
+            self.guarded_ssh_expected = None;
             let subshell_info = if data.is_subshell {
                 let was_triggered_by_rc_file_snippet =
                     self.did_receive_rc_file_dcs.take().unwrap_or(false);
                 let env_var_collection_name = self.env_var_collection_name.take();
-                let spawning_command = self.block_list().active_block().command_to_string();
 
                 let ssh_connection_info =
                     ssh::util::parse_interactive_ssh_command(&spawning_command);
 
                 Some(SubshellInitializationInfo {
-                    spawning_command,
+                    spawning_command: spawning_command.clone(),
                     was_triggered_by_rc_file_snippet,
                     env_var_collection_name,
                     ssh_connection_info,
@@ -3027,7 +3038,6 @@ impl ansi::Handler for TerminalModel {
             let shell_type = ShellType::from_name(&data.shell)
                 .unwrap_or_else(|| panic!("invalid shell name: {}", data.shell));
 
-            let spawning_command = self.block_list().active_block().command_to_string();
             let pending_session_info = SessionInfo::create_pending(
                 shell_type,
                 data,

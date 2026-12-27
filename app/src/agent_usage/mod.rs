@@ -328,8 +328,11 @@ impl AgentUsage {
         self.updated = Some(Instant::now());
         if state != "empty" {
             for index in 0..if state == "overflow" { 8 } else { 3 } {
-                let provider =
-                    [Provider::Codex, Provider::Claude, Provider::OpenCodeZen][index % 3];
+                let provider = if state == "available" {
+                    [Provider::Qoder, Provider::QoderCN, Provider::OpenCodeZen][index]
+                } else {
+                    [Provider::Codex, Provider::Claude, Provider::OpenCodeZen][index % 3]
+                };
                 let id = uuid::Uuid::from_u128(index as u128 + 1).to_string();
                 self.accounts.push(Account {
                     id: id.clone(),

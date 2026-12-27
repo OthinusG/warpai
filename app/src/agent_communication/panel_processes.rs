@@ -1672,6 +1672,11 @@ impl CollaborationPanel {
             let source_id = view.active_block_session_id()?;
             let sessions = view.sessions_model().as_ref(ctx);
             let source = sessions.get(source_id)?;
+            #[cfg(windows)]
+            if let ResumeRoute::Wsl { distribution, user } = route {
+                let shell = AvailableShell::wsl_for_resume(distribution, user)?;
+                return Some((base_pane, Some(shell)));
+            }
             let shell_session = match route {
                 ResumeRoute::Local => Some(source),
                 _ => source.spawning_session_id().and_then(|id| sessions.get(id)),

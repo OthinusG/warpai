@@ -39,3 +39,20 @@ fn test_trim_wsl_err_from_output() {
         b"/bin/bash\n".to_vec()
     );
 }
+
+#[test]
+fn guarded_wsl_launch_preserves_the_guest_user_without_changing_defaults() {
+    let shell = AvailableShell::wsl_for_resume("Custom Linux", "guest").unwrap();
+    let Some(ShellStarterSourceOrWslName::WSLName { distro_name, user }) = ShellStarter::init(shell) else {
+        panic!("expected WSL launch");
+    };
+    let args = wsl_arguments_for_session_spawning_command(
+        &distro_name, user.as_deref(), "/bin/bash", ShellType::Bash,
+    );
+    assert_eq!(args[..4], ["--distribution", "Custom Linux", "--user", "guest"]);
+    assert_eq!(AvailableShell::new_wsl(distro_name).wsl_user(), None);
+    for invalid in ["", "-root", "guest\n", "$user", "a\"b"] {
+        assert!(AvailableShell::wsl_for_resume("Ubuntu", invalid).is_none());
+        assert!(AvailableShell::wsl_for_resume(invalid, "guest").is_none());
+    }
+}

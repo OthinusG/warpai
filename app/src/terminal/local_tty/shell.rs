@@ -115,6 +115,7 @@ impl ShellStarter {
                 ShellLaunchData::WSL { distro } => {
                     return Some(ShellStarterSourceOrWslName::WSLName {
                         distro_name: distro,
+                        user: preferred_shell.wsl_user().map(str::to_owned),
                     })
                 }
                 ShellLaunchData::MSYS2 {
@@ -320,6 +321,8 @@ pub struct WslShellStarter {
     /// session.
     args: Vec<OsString>,
     distribution: String,
+    #[serde(default)]
+    user: Option<String>,
 }
 
 #[derive(Debug)]
@@ -375,7 +378,7 @@ impl From<ShellStarterSource> for ShellStarter {
 /// WSL session.  
 pub enum ShellStarterSourceOrWslName {
     Source(ShellStarterSource),
-    WSLName { distro_name: String },
+    WSLName { distro_name: String, user: Option<String> },
 }
 
 impl ShellStarterSourceOrWslName {
@@ -386,15 +389,18 @@ impl ShellStarterSourceOrWslName {
     pub async fn to_shell_starter_source(self) -> Option<ShellStarterSource> {
         match self {
             ShellStarterSourceOrWslName::Source(source) => Some(source),
-            ShellStarterSourceOrWslName::WSLName { distro_name } => {
+            ShellStarterSourceOrWslName::WSLName { distro_name, user } => {
                 if let Some(wsl_shell_starter) =
-                    WslShellStarter::init_from_wsl_distribution(distro_name.as_ref()).await
+                    WslShellStarter::init_from_wsl_distribution(&distro_name, user.as_deref()).await
                 {
                     return Some(ShellStarterSource::Override(ShellStarter::Wsl(
                         wsl_shell_starter,
                     )));
                 }
 
+                if user.is_some() {
+                    return None;
+                }
                 ShellStarter::compute_fallback_shell()
             }
         }
@@ -405,7 +411,7 @@ impl ShellStarterSourceOrWslName {
             ShellStarterSourceOrWslName::Source(shell_starter_source) => {
                 ShellName::MoreDescriptive(shell_starter_source.display_name().to_owned())
             }
-            ShellStarterSourceOrWslName::WSLName { distro_name } => {
+            ShellStarterSourceOrWslName::WSLName { distro_name, .. } => {
                 ShellName::LessDescriptive(distro_name.to_owned())
             }
         }
@@ -462,12 +468,13 @@ impl DirectShellStarter {
 }
 
 impl WslShellStarter {
-    async fn init_from_wsl_distribution(distribution: &str) -> Option<Self> {
+    async fn init_from_wsl_distribution(distribution: &str, user: Option<&str>) -> Option<Self> {
         // We store the path as a String because we can't easily store a Unix path on Windows.
         // This command can have a lot of latency because it might spin up a VM.
         let command_result = command::r#async::Command::new("wsl")
             .arg("--distribution")
             .arg(distribution)
+            .args(wsl_user_args(user))
             .arg("--shell-type")
             .arg("standard")
             .arg("--")
@@ -493,13 +500,14 @@ impl WslShellStarter {
         };
 
         let args =
-            wsl_arguments_for_session_spawning_command(distribution, &shell_path, shell_type);
+            wsl_arguments_for_session_spawning_command(distribution, user, &shell_path, shell_type);
 
         Some(Self {
             shell_type,
             shell_path,
             args,
             distribution: distribution.to_string(),
+            user: user.map(str::to_owned),
         })
     }
 
@@ -528,6 +536,7 @@ impl WslShellStarter {
         let command_result = command::blocking::Command::new("wsl")
             .arg("--distribution")
             .arg(&self.distribution)
+            .args(wsl_user_args(self.user.as_deref()))
             .arg("--shell-type")
             .arg("standard")
             .arg("--")
@@ -667,19 +676,22 @@ fn arguments_for_session_spawning_command(
     }
 }
 
+fn wsl_user_args(user: Option<&str>) -> impl Iterator<Item = &str> {
+    user.into_iter().flat_map(|user| ["--user", user])
+}
+
 fn wsl_arguments_for_session_spawning_command(
     distribution: &str,
+    user: Option<&str>,
     shell_path: &str,
     shell_type: ShellType,
 ) -> Vec<OsString> {
-    let mut args = vec![
-        "--distribution".into(),
-        distribution.into(),
-        "--shell-type".into(),
-        "standard".into(),
-        "--exec".into(),
-        shell_path.into(),
-    ];
+    let mut args: Vec<OsString> = ["--distribution", distribution]
+        .into_iter()
+        .chain(wsl_user_args(user))
+        .chain(["--shell-type", "standard", "--exec", shell_path])
+        .map(OsString::from)
+        .collect();
     // Note we typically go through bash so that we can launch the user's shell
     // with a leading '-', making it a login shell.
     match shell_type {
