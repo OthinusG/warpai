@@ -1,4 +1,6 @@
 pub mod event;
+#[cfg(test)]
+mod journal;
 pub mod listener;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod plugin_manager;

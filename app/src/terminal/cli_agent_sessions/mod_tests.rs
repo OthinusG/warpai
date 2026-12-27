@@ -477,3 +477,36 @@ fn native_screen_reconciles_every_managed_session_without_losing_drafts() {
         });
     });
 }
+
+#[test]
+fn journal_registry_coverage() {
+    use super::journal::{tests::pair, Completed, Journal};
+    use crate::ai::blocklist::block::secret_redaction::find_secrets_in_text;
+
+    let audit = include_str!("../../../../specs/2.2.0/COVERAGE.md");
+    for agent in enum_iterator::all::<CLIAgent>() {
+        assert!(audit.contains(&format!("| {agent:?} |")), "{agent:?}");
+        let provider = agent.command_prefix();
+        let mut journal = Journal::default();
+        journal.consent(Some(1));
+        for id in ["first", "second"] {
+            assert_eq!(
+                journal.record(
+                    Completed {
+                        provider,
+                        ..pair(id)
+                    },
+                    |text| { !find_secrets_in_text(text).is_empty() }
+                ),
+                agent != CLIAgent::Unknown
+            );
+        }
+        if agent != CLIAgent::Unknown {
+            let files = journal.render(pair("first").at.date_naive(), &[]);
+            assert_eq!(
+                files[&format!("{provider}.md")].matches("**User**").count(),
+                2
+            );
+        }
+    }
+}
