@@ -1,5 +1,15 @@
 # Warpai branding
 
+## Artwork for 2.1.0
+
+The owner-selected 1254 × 1254 RGBA desktop master uses silver folded pages
+on a navy tile. Export ICNS, ICO, channel PNGs and the Windows wizard header
+from `warpai.png`. Companion adds opposing silver arrows at the lower right.
+Its installer resources derive from `warpai-companion.png`.
+The Windows wizard sidebar retains its existing illustrated banner.
+
+## Original artwork provenance
+
 `warpai.png` is the owner's selected bound-page/terminal design, edited with the
 built-in imagegen tool. Final directions: retain the white asymmetric panels,
 six links, left slots and right terminal glyph; use a black liquid-material tile;

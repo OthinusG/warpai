@@ -144,6 +144,13 @@ pub struct Store {
     memory_library: Option<std::path::PathBuf>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cancellation {
+    Confirmed,
+    Offline,
+    Override,
+}
+
 impl Store {
     pub fn open(path: &str) -> Result<Self> {
         #[cfg(unix)]
@@ -1203,6 +1210,32 @@ impl Store {
         Ok(None)
     }
 
+    /// PTY wakes need only correlation and ordering, even for a full inbox.
+    pub(crate) fn next_wake_notice(&self, actor: &Agent, run: &str, delivered: &HashSet<String>) -> Result<Option<WakeNotice>> {
+        self.authorize_orchestration(actor, run, &Operation::AgentReady)?;
+        self.authorize(actor)?;
+        let executing = self.execution_in_run(&actor.id, run)?;
+        let mut connection = self.connection.borrow_mut();
+        let rows = diesel::sql_query(
+            "SELECT id, task_id, revision, kind, sequence FROM messages AS m
+             WHERE recipient = ? AND acknowledged = 0
+               AND (? = 0 OR kind NOT IN ('assignment','available'))
+               AND (kind NOT IN ('message','request') OR NOT EXISTS (
+                   SELECT 1 FROM tasks WHERE tasks.id = m.task_id AND tasks.revision <> m.revision
+               )) ORDER BY sequence",
+        )
+        .bind::<Text, _>(&actor.id)
+        .bind::<Integer, _>(i32::from(executing))
+        .load_iter::<WakeNotice, diesel::connection::DefaultLoadingMode>(&mut *connection)?;
+        for row in rows {
+            let row = row?;
+            if !delivered.contains(&row.id) {
+                return Ok(Some(row));
+            }
+        }
+        Ok(None)
+    }
+
     /// A task-linked follow-up queued for an older revision must not drive current work.
     fn stale_followup(&self, message: &Message) -> Result<bool> {
         if !matches!(message.kind.as_str(), "message" | "request") {
@@ -1230,11 +1263,20 @@ impl Store {
         Ok(None)
     }
 
-    pub(crate) fn first_pending(&self, actor: &Agent, skip_delegation: bool) -> Result<Option<Message>> {
+    pub(crate) fn delivered_pool_tasks(&self, actor: &Agent, delivered: &HashSet<String>) -> Result<HashSet<String>> {
         self.authorize(actor)?;
-        Ok(diesel::sql_query("SELECT id, sender, recipient, body, subject, thread_id, reply_to, task_id, revision, kind, acknowledged, sequence FROM messages WHERE recipient = ? AND acknowledged = 0 AND (? = 0 OR kind NOT IN ('assignment','available')) ORDER BY sequence LIMIT 1")
-            .bind::<Text, _>(&actor.id).bind::<Integer, _>(i32::from(skip_delegation))
-            .get_result::<MessageRow>(&mut *self.connection.borrow_mut()).optional()?.map(MessageRow::message))
+        let mut connection = self.connection.borrow_mut();
+        let rows = diesel::sql_query("SELECT id, task_id FROM messages WHERE recipient = ? AND acknowledged = 0 AND kind = 'available'")
+            .bind::<Text, _>(&actor.id)
+            .load_iter::<PoolNotice, diesel::connection::DefaultLoadingMode>(&mut *connection)?;
+        let mut tasks = HashSet::new();
+        for row in rows {
+            let row = row?;
+            if delivered.contains(&row.id) {
+                tasks.extend(row.task_id);
+            }
+        }
+        Ok(tasks)
     }
 
     pub(crate) fn inbox_count(&self, agent: &str) -> Result<i64> {
@@ -1494,6 +1536,23 @@ impl Store {
         let (questions, cursor) = bounded_items(rows.into_iter().map(MessageRow::message)
             .map(|message| (message.sequence, message)), limit)?;
         Ok(json!({"questions":questions,"cursor":cursor}))
+    }
+
+    /// Read only after task authorization. A replacement revision may have no report yet.
+    pub(crate) fn last_task_report(&self, task: &Task) -> Result<Option<Value>> {
+        let event = diesel::sql_query("SELECT id, project, sequence, kind, actor, resource, attempt, observed_at, imported, payload FROM events WHERE project=? AND resource=? AND kind IN ('task_progress','task_submitted','task_failed') ORDER BY sequence DESC LIMIT 1")
+            .bind::<Text, _>(&task.project).bind::<Text, _>(&task.id)
+            .get_result::<EventRow>(&mut *self.connection.borrow_mut()).optional()?.map(EventRow::event);
+        Ok(event.and_then(|event| {
+            let field = match event.kind.as_str() {
+                "task_progress" => "note",
+                "task_submitted" => "result",
+                "task_failed" => "reason",
+                _ => return None,
+            };
+            Some(json!({"revision":event.payload["revision"].as_u64()?, "kind":event.kind,
+                "text":event.payload[field].as_str()?}))
+        }))
     }
 
     fn task_supervision(&self, task: &Task) -> Result<Value> {
@@ -1887,17 +1946,31 @@ impl Store {
     /// Derived recovery index over durable facts: tasks this actor issues,
     /// executes or reviews plus its outstanding requests and unhandled results.
     /// Server clock only orders rows; late observations never retire newer work.
-    pub(crate) fn supervision_index(
+    #[cfg(test)]
+    fn supervision_index(&self, actor: &Agent, cursor: Option<u64>, limit: Option<u32>) -> Result<Value> {
+        self.supervision_with_presence(actor, cursor, limit, None)
+    }
+
+    fn supervision_with_presence(
         &self,
         actor: &Agent,
         cursor: Option<u64>,
         limit: Option<u32>,
+        online: Option<&[(&str, &str)]>,
     ) -> Result<Value> {
         let limit = Self::page_limit(limit)?;
         let now = now() as i64;
         let all_tasks = actor.program == OPERATOR_PROGRAM || self.is_worktree_coordinator(actor)?;
+        // Only a live Broker can distinguish an empty roster from an unavailable one.
+        let roster = if !all_tasks && !self.worktree_mode(&actor.project)? {
+            online.map(|runs| serde_json::to_string(&runs.iter().map(|(id, _)| id).collect::<Vec<_>>())).transpose()?
+        } else { None };
         let task_scope = if all_tasks {
             "1=1"
+        } else if roster.is_some() {
+            "t.issuer=? OR t.assignee=? OR t.reviewer=? OR
+             (t.assignee<>'' AND t.archived=0 AND t.state IN ('queued','blocked','running','cancel_requested','submitted')
+              AND NOT EXISTS (SELECT 1 FROM json_each(?) WHERE value IN (t.issuer,t.assignee,t.reviewer)))"
         } else {
             "t.issuer=? OR t.assignee=? OR t.reviewer=?"
         };
@@ -1979,6 +2052,9 @@ impl Store {
                 .bind::<Text, _>(&actor.id)
                 .bind::<Text, _>(&actor.id);
         }
+        if let Some(ids) = &roster {
+            counts_query = counts_query.bind::<Text, _>(ids);
+        }
         let counts = counts_query
             .bind::<Text, _>(&actor.project)
             .bind::<Text, _>(&actor.id)
@@ -1998,6 +2074,9 @@ impl Store {
                 .bind::<Text, _>(&actor.id)
                 .bind::<Text, _>(&actor.id)
                 .bind::<Text, _>(&actor.id);
+        }
+        if let Some(ids) = &roster {
+            page_query = page_query.bind::<Text, _>(ids);
         }
         let rows = page_query
             .bind::<Text, _>(&actor.project)
@@ -2020,7 +2099,12 @@ impl Store {
                 entry["body"] = Value::String(body);
                 entry["truncated"] = json!(truncated);
             }
-            let actions = supervision_actions(&entry, actor, now);
+            let mut actions = supervision_actions(&entry, actor, now);
+            if roster.is_some() && supervision_role(&entry, actor) == "supervisor" {
+                entry["participants_offline"] = json!(true);
+                actions.retain(|action| *action != "supervise" && *action != "recovery");
+                actions.insert(0, "recovery");
+            }
             entry["actions"] = json!(actions);
             entry["role"] = json!(supervision_role(&entry, actor));
             let size = serde_json::to_vec(&entry)?.len() + 1;
@@ -2101,11 +2185,15 @@ impl Store {
     }
 
     pub fn execute(&self, actor: &Agent, run: &str, operation: &Operation) -> Result<Value> {
-        self.execute_inner(actor, run, operation)
+        self.execute_with_presence(actor, run, operation, None)
+    }
+
+    pub(crate) fn execute_with_presence(&self, actor: &Agent, run: &str, operation: &Operation, online: Option<&[(&str, &str)]>) -> Result<Value> {
+        self.execute_inner(actor, run, operation, online)
             .map_err(crate::classify_storage)
     }
 
-    fn execute_inner(&self, actor: &Agent, run: &str, operation: &Operation) -> Result<Value> {
+    fn execute_inner(&self, actor: &Agent, run: &str, operation: &Operation, online: Option<&[(&str, &str)]>) -> Result<Value> {
         self.authorize(actor)?;
         self.authorize_orchestration(actor, run, operation)?;
         match operation {
@@ -2129,8 +2217,8 @@ impl Store {
         self.sweep(&actor.project)?;
         match operation {
             Operation::ExecutionThreadGet { task_id } => return self.execution_thread(actor, task_id),
-            Operation::ProjectBootstrap { cursor, limit } => return self.project_bootstrap(actor, *cursor, *limit),
-            Operation::SupervisionIndex { cursor, limit } => return self.supervision_index(actor, *cursor, *limit),
+            Operation::ProjectBootstrap { cursor, limit } => return self.bootstrap_with_presence(actor, *cursor, *limit, online),
+            Operation::SupervisionIndex { cursor, limit } => return self.supervision_with_presence(actor, *cursor, *limit, online),
             Operation::ContextGet { reference, handoff_part } => return match handoff_part {
                 Some(part) => self.handoff_source(actor, reference, part),
                 None => Ok(json!(self.context_get(actor, reference)?)),
@@ -2177,6 +2265,7 @@ impl Store {
                 let task = self.actor_task(actor, task_id)?;
                 let mut value = serde_json::to_value(&task)?;
                 value["supervision"] = self.task_supervision(&task)?;
+                value["last_report"] = json!(self.last_task_report(&task)?);
                 value["execution_thread"] = self.execution_thread(actor, task_id)?["thread"].clone();
                 return Ok(value);
             }
@@ -2228,14 +2317,14 @@ impl Store {
         let serialized = serde_json::to_string(operation)?;
         let Some(request_id) = operation.request_id() else {
             // AgentAck is idempotent by nature and carries no request ID.
-            return self.transaction(|| self.mutate(actor, run, operation));
+            return self.transaction(|| self.mutate(actor, run, operation, online));
         };
         if Uuid::parse_str(request_id).is_err() {
             return Err(invalid_input("request_id must be a UUID"));
         }
         let control = !matches!(operation, Operation::AgentSend { .. } | Operation::TaskAssign { .. } | Operation::TaskCreatePool { .. } | Operation::FileReserve { .. } | Operation::EvidenceAdd { .. } | Operation::ContextPublish { .. } | Operation::ProjectMemoryUpdate { .. });
         self.execute_mutation(&actor.id, run, request_id, &serialized, control, || {
-            self.mutate(actor, run, operation)
+            self.mutate(actor, run, operation, online)
         })
     }
 
@@ -2413,7 +2502,7 @@ impl Store {
             .filter(|agent| self.authorize(agent).is_ok()).collect())
     }
 
-    fn mutate(&self, actor: &Agent, run: &str, operation: &Operation) -> Result<Value> {
+    fn mutate(&self, actor: &Agent, run: &str, operation: &Operation, online: Option<&[(&str, &str)]>) -> Result<Value> {
         match operation {
             Operation::ProjectMemoryUpdate { key, reference, source_task, task_revision, expected_version, .. } =>
                 self.update_project_memory(actor, run, key, reference.as_ref(), source_task.as_deref(), *task_revision, *expected_version),
@@ -3351,6 +3440,17 @@ impl Store {
                         version_conflict("Task version does not match", task.version)
                     );
                 }
+                if let Some(runs) = online {
+                    let active = match task.state.as_str() {
+                        "running" | "cancel_requested" => self.unresolved_attempts(task_id, None)?.iter()
+                            .any(|attempt| runs.contains(&(attempt.owner.as_str(), attempt.run.as_str()))),
+                        "queued" | "blocked" | "submitted" => runs.iter().any(|(id, _)| *id == task.assignee),
+                        _ => true,
+                    };
+                    if !active {
+                        return Ok(json!(self.mark_cancelled(task, actor, reason, Cancellation::Offline)?));
+                    }
+                }
                 Ok(json!(self.cancel_task(actor, task, reason)?))
             }
             Operation::TaskFinishCancel {
@@ -3423,7 +3523,7 @@ impl Store {
                     }
                     None => return Err(stale_attempt("Only the owning execution run can confirm stop", task.version)),
                 }
-                Ok(json!(self.mark_cancelled(task, actor, reason, false)?))
+                Ok(json!(self.mark_cancelled(task, actor, reason, Cancellation::Confirmed)?))
             }
             Operation::TaskFail {
                 handoff,
@@ -4225,12 +4325,12 @@ impl Store {
     fn cancel_task(&self, actor: &Agent, mut task: Task, reason: &str) -> Result<Task> {
         match task.state.as_str() {
             "queued" | "blocked" | "submitted" => {
-                self.mark_cancelled(task, actor, reason, false)
+                self.mark_cancelled(task, actor, reason, Cancellation::Confirmed)
             }
             "running" => {
                 let active = self.active_attempts(&task.id)?;
                 if actor.program == OPERATOR_PROGRAM && active.is_empty() && self.unresolved_attempts(&task.id, None)?.is_empty() && !task.attempts.is_empty() {
-                    return self.mark_cancelled(task, actor, reason, false);
+                    return self.mark_cancelled(task, actor, reason, Cancellation::Confirmed);
                 }
                 task.state = "cancel_requested".into();
                 task.version += 1;
@@ -4270,7 +4370,7 @@ impl Store {
                     self.unresolved_attempts(&task.id, None)?.is_empty() && !task.attempts.is_empty(),
                     execution_unknown("Execution is still owned by a live attempt; confirm the stop or use the explicit override")
                 );
-                self.mark_cancelled(task, actor, reason, false)
+                self.mark_cancelled(task, actor, reason, Cancellation::Confirmed)
             }
             _ => Err(invalid_state("Task cannot be cancelled from its current state")),
         }
@@ -4282,10 +4382,10 @@ impl Store {
         mut task: Task,
         actor: &Agent,
         reason: &str,
-        override_uncertain: bool,
+        mode: Cancellation,
     ) -> Result<Task> {
         let unresolved = self.unresolved_attempts(&task.id, None)?;
-        ensure!(unresolved.is_empty() || override_uncertain,
+        ensure!(unresolved.is_empty() || mode != Cancellation::Confirmed,
             execution_unknown("Confirm stopped execution or use the explicit operator override"));
         for attempt in unresolved {
             diesel::sql_query("UPDATE attempts SET certainty='unknown', outcome='overridden', finished_at=NULL WHERE id=?")
@@ -4297,7 +4397,7 @@ impl Store {
                 &actor.id,
                 Some(&task.id),
                 Some(&attempt.id),
-                json!({"revision": task.revision, "reason": reason, "override": override_uncertain}),
+                json!({"revision": task.revision, "reason": reason, "override": mode == Cancellation::Override, "offline": mode == Cancellation::Offline}),
             )?;
         }
         task.state = "cancelled".into();
@@ -4316,9 +4416,9 @@ impl Store {
             &actor.id,
             Some(&task.id),
             None,
-            json!({"revision": task.revision, "reason": reason, "override": override_uncertain}),
+            json!({"revision": task.revision, "reason": reason, "override": mode == Cancellation::Override, "offline": mode == Cancellation::Offline}),
         )?;
-        if !task.assignee.is_empty() {
+        if mode != Cancellation::Offline && !task.assignee.is_empty() {
             self.queue(
                 &task.project,
                 task_message(
@@ -4829,11 +4929,11 @@ impl Store {
         }
         match task.state.as_str() {
             "queued" | "blocked" | "submitted" => {
-                Ok(json!(self.mark_cancelled(task, actor, reason, false)?))
+                Ok(json!(self.mark_cancelled(task, actor, reason, Cancellation::Confirmed)?))
             }
             "running" | "cancel_requested" => {
                 let override_uncertain = self.unresolved_attempts(&task.id, None)?.len() > 0 || task.attempts.is_empty();
-                Ok(json!(self.mark_cancelled(task, actor, reason, override_uncertain)?))
+                Ok(json!(self.mark_cancelled(task, actor, reason, if override_uncertain { Cancellation::Override } else { Cancellation::Confirmed })?))
             }
             _ => Err(invalid_state("Task cannot be force-cancelled from its current state")),
         }
@@ -5869,6 +5969,28 @@ struct TaskFollowupRow {
 }
 
 #[derive(QueryableByName)]
+struct PoolNotice {
+    #[diesel(sql_type = Text)]
+    id: String,
+    #[diesel(sql_type = Nullable<Text>)]
+    task_id: Option<String>,
+}
+
+#[derive(QueryableByName)]
+pub(crate) struct WakeNotice {
+    #[diesel(sql_type = Text)]
+    pub id: String,
+    #[diesel(sql_type = Nullable<Text>)]
+    pub task_id: Option<String>,
+    #[diesel(sql_type = Nullable<Integer>)]
+    pub revision: Option<i32>,
+    #[diesel(sql_type = Text)]
+    pub kind: String,
+    #[diesel(sql_type = BigInt)]
+    pub sequence: i64,
+}
+
+#[derive(QueryableByName)]
 struct MessageRow {
     #[diesel(sql_type = Text)]
     id: String,
@@ -6558,16 +6680,22 @@ mod tests {
         assert_eq!(stale["revision"], 1);
         let stale_id = stale["id"].as_str().unwrap().to_owned();
         assert_eq!(store.next_unnotified(&worker, "worker-run", &Default::default()).unwrap().unwrap().id, stale_id);
+        assert_eq!(store.next_wake_notice(&worker, "worker-run", &Default::default()).unwrap().unwrap().id, stale_id);
         store.execute(&worker, "worker-run", &submit(&id, 1, None, &Uuid::new_v4().to_string())).unwrap();
         let rejected = store.execute(&reviewer, "reviewer-run", &review(&id, 1, false, &Uuid::new_v4().to_string())).unwrap();
         assert_eq!(rejected["revision"], 2);
         let undelivered: std::collections::HashSet<String> = store.pending(&worker).unwrap().into_iter()
             .filter(|message| message.id != stale_id).map(|message| message.id).collect();
         assert!(store.next_unnotified(&worker, "worker-run", &undelivered).unwrap().is_none());
+        assert!(store.next_wake_notice(&worker, "worker-run", &undelivered).unwrap().is_none());
         assert!(store.first_deliverable(&worker, true).unwrap().is_none());
         let fresh = store.execute(&issuer, "issuer-run", &followup(&Uuid::new_v4().to_string())).unwrap();
         assert_eq!(fresh["revision"], 2);
         assert_eq!(store.first_deliverable(&worker, true).unwrap().unwrap().id, fresh["id"].as_str().unwrap());
+        let notice = store.next_wake_notice(&worker, "worker-run", &undelivered).unwrap().unwrap();
+        assert_eq!(notice.id, fresh["id"].as_str().unwrap());
+        assert_eq!(notice.task_id.as_deref(), Some(id.as_str()));
+        assert_eq!(notice.revision, Some(2));
         let attention = store.operator_attention("/project", None, None, false).unwrap();
         let row = attention["tasks"].as_array().unwrap().iter().find(|row| row["task_id"].as_str() == Some(id.as_str())).unwrap();
         assert!(row["actions"].as_array().unwrap().iter().any(|action| action == "reconcile"));

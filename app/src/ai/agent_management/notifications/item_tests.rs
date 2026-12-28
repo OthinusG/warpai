@@ -96,3 +96,15 @@ fn remove_by_origin_returns_false_when_nothing_to_remove() {
     let removed = items.remove_by_origin(NotificationOrigin::CLISession(terminal_view_id));
     assert!(!removed);
 }
+
+#[test]
+fn desktop_requests_exclude_session_titles_and_prompts() {
+    let mut item = make_cli_session_notification(EntityId::new());
+    assert!(item.desktop_request_preview().is_none());
+    item.category = NotificationCategory::Request;
+    let (title, body) = item.desktop_request_preview().unwrap();
+    assert_eq!(title, CLIAgent::Claude.display_name());
+    assert_eq!(body, warpui::localization::text("waiting for input").to_string());
+    item.message = warpui::localization::text("waiting for approval").to_string();
+    assert_eq!(item.desktop_request_preview().unwrap().1, item.message);
+}

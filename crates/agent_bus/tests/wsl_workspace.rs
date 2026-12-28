@@ -49,6 +49,7 @@ async fn real_wsl_workspace_preserves_files_conflicts_git_and_guest_authority() 
     let state = client.terminal_launch(TerminalLaunch {
         fence: client.fence().cloned(), session_id: uuid::Uuid::new_v4().to_string(),
         executable: "/bin/sh".into(), arguments: vec!["-c".into(), "printf 'LAUNCH_CWD=%s\\n' \"$PWD\"; exec /bin/cat".into()], columns: 80, rows: 24, agent_program: None, working_directory: Some("/home/warpai-test".into()),
+        guarded: false, label: None, session_kind: None,
     }).await.unwrap();
     let mut other = connection.connect(&profile).await.unwrap();
     assert_eq!(other.fence().unwrap().service_boot_id, boot);
@@ -295,6 +296,7 @@ async fn real_wsl_workspace_preserves_files_conflicts_git_and_guest_authority() 
     assert!(cleared, "Only actual native Agent exit clears Coordinator liveness");
     files.disconnect();
     files.reconnect().await.unwrap();
+    assert_eq!(files.current_hash(&path).await.unwrap(), updated);
     assert_eq!(files.download(&path).await.unwrap().1, updated);
     let mut invalid = profile;
     invalid.companion_path = "/nonexistent-owned-warpai-companion".into();
@@ -342,4 +344,62 @@ async fn windows_mounted_directory_supports_files_and_project_attachment() {
     let panel = client.project_tasks(&warp_agent_bus::companion::TaskCommand::Panel(warp_agent_bus::transport::PanelQuery::default()), 2).await.unwrap();
     assert!(panel.get("error").is_none(), "Default Users communication workspace must be available: {panel}");
     client.disconnect();
+}
+
+
+#[path = "support/guarded_reconnect.rs"]
+mod guarded_reconnect;
+
+#[tokio::test]
+#[ignore = "requires a provisioned disposable WSL guest"]
+async fn real_wsl_guardian_retains_exact_run_with_all_bridges_closed() {
+    let distribution = std::env::var("WARP_TEST_WSL_DISTRIBUTION").expect("Controlled WSL distribution");
+    let user = std::env::var("WARP_TEST_WSL_USER").expect("Controlled WSL user");
+    let root = std::env::var("WARP_TEST_WSL_ROOT").expect("Controlled Linux project");
+    let companion = std::env::var("WARP_TEST_WSL_COMPANION").expect("Source-matched Linux Companion");
+    let data_path = format!("XDG_DATA_HOME=/tmp/warpai-guardian-test-{}", Uuid::new_v4());
+    let guest_command = |user: &str, image: &str, route: &str, data: &str| {
+        let mut command = tokio::process::Command::new("wsl.exe");
+        command.args([
+            "--distribution", &distribution, "--user", user,
+            "--exec", "/usr/bin/env", data, image, "--guardian-stdio", route,
+        ]);
+        command
+    };
+    eprintln!("Guardian fixture: SSH first, then WSL");
+    guarded_reconnect::verify_same_guardian(
+        &root,
+        guest_command(&user, "/home/warpai-test/.config/warpai/bin/warpai-companion", "ssh", &data_path),
+        guest_command(&user, &companion, "wsl", &data_path),
+    ).await;
+    let cli = |arguments: &[String], _: bool| {
+        let mut command = tokio::process::Command::new("wsl.exe");
+        command.args([
+            "--distribution", &distribution, "--user", &user,
+            "--exec", "/usr/bin/env", &data_path, "/bin/sh", "-c",
+            "cd \"$1\" || exit; shift; exec \"$@\"", "warpai-guardian-test",
+            &root, &companion, "ctl",
+        ]).args(arguments);
+        command
+    };
+    guarded_reconnect::verify_cli_launch_and_resume(
+        cli, "/bin/sh",
+        vec!["-c".into(), "printf 'GUARDIAN_PID=%s\\nSTARTED\\n' \"$$\"; while IFS= read -r line; do printf 'GUARDIAN_ECHO=%s\\n' \"$line\"; done".into()],
+        std::time::Duration::from_secs(12),
+    ).await;
+    eprintln!("Guardian fixture: WSL reconnect after both bridges close");
+    guarded_reconnect::verify_guarded_reconnect(
+        &root,
+        std::time::Duration::from_secs(12),
+        || guest_command(&user, &companion, "wsl", &data_path),
+        None,
+    ).await;
+
+    let other_data = format!("XDG_DATA_HOME=/tmp/warpai-guardian-test-{}", Uuid::new_v4());
+    eprintln!("Guardian fixture: WSL first, then SSH in another account");
+    guarded_reconnect::verify_same_guardian(
+        "/home/warpai-other/project",
+        guest_command("warpai-other", "/home/warpai-other/.config/warpai/wsl/bin/warpai-wsl-companion", "wsl", &other_data),
+        guest_command("warpai-other", "/home/warpai-other/.config/warpai/bin/warpai-companion", "ssh", &other_data),
+    ).await;
 }

@@ -225,3 +225,36 @@ fn terminal_ssh_session_command_overrides_follow_shell_case_rules() {
         assert!(!session.has_command_override("gemini"));
     }
 }
+
+#[test]
+fn guarded_ssh_binds_one_native_child_and_preserves_conflicting_transport() {
+    let mut sessions = Sessions::new_for_test();
+    let local = Session::test();
+    let source = local.id();
+    sessions.sessions.insert(source, Arc::new(local));
+    let arguments = vec!["-F".to_owned(), "/tmp/fixture config".into(), "target".into()];
+    for (parent, native, allowed) in [
+        (Some(source), true, true),
+        (Some(99_u64.into()), true, false),
+        (Some(source), false, false),
+        (None, true, false),
+    ] {
+        let mut child = Session::test_remote();
+        child.info.spawning_session_id = parent;
+        if native {
+            child.info.is_legacy_ssh_session = super::IsLegacySSHSession::Yes {
+                socket_path: "/tmp/owned-test".into(),
+            };
+        }
+        sessions.set_guarded_ssh(Some((source, &arguments)));
+        sessions.bind_guarded_ssh(&mut child);
+        assert_eq!(child.ssh_arguments(), allowed.then_some(arguments.as_slice()));
+        assert!(sessions.guarded_ssh.is_none());
+        if allowed {
+            child.ssh_arguments = Some(super::SshArguments(vec!["different".into()]));
+            sessions.set_guarded_ssh(Some((source, &arguments)));
+            sessions.bind_guarded_ssh(&mut child);
+            assert_eq!(child.ssh_arguments().unwrap(), ["different"]);
+        }
+    }
+}

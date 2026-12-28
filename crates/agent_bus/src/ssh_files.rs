@@ -4,6 +4,7 @@ use remote_protocol::proto::*;
 use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
+    process::Stdio,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, OnceLock, Weak,
@@ -69,7 +70,161 @@ pub enum SshConnection {
         session: String,
     },
 }
+/// Stable control-channel result codes. Raw stderr is never surfaced or retained.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlFailure {
+    MissingGuardian,
+    NoManagedOwner,
+    NameCollision,
+    StaleTarget,
+    UnsupportedPeer,
+    LostReply,
+    InvalidTarget,
+    PermissionDenied,
+    CapacityExceeded,
+    Conflict,
+    Unavailable,
+}
+impl ControlFailure {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::MissingGuardian => "missing_guardian",
+            Self::NoManagedOwner => "no_managed_owner",
+            Self::NameCollision => "name_collision",
+            Self::StaleTarget => "stale_target",
+            Self::UnsupportedPeer => "unsupported_peer",
+            Self::LostReply => "lost_reply",
+            Self::InvalidTarget => "invalid_target",
+            Self::PermissionDenied => "permission_denied",
+            Self::CapacityExceeded => "capacity_exceeded",
+            Self::Conflict => "conflict",
+            Self::Unavailable => "unavailable",
+        }
+    }
+    fn parse(value: &str) -> Option<Self> {
+        Some(match value.trim() {
+            "missing_guardian" => Self::MissingGuardian,
+            "no_managed_owner" => Self::NoManagedOwner,
+            "name_collision" => Self::NameCollision,
+            "stale_target" => Self::StaleTarget,
+            "unsupported_peer" => Self::UnsupportedPeer,
+            "lost_reply" => Self::LostReply,
+            "invalid_target" => Self::InvalidTarget,
+            "permission_denied" => Self::PermissionDenied,
+            "capacity_exceeded" => Self::CapacityExceeded,
+            "conflict" => Self::Conflict,
+            "unavailable" => Self::Unavailable,
+            _ => return None,
+        })
+    }
+}
+const CONTROL_MARKER: &[u8] = b"warpai-control-result:";
+const CONTROL_MARKER_LIMIT: usize = 128;
+const CONTROL_STDERR_LIMIT: usize = 8192;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControlOutput {
+    pub status: i32,
+    pub stdout: Vec<u8>,
+    pub failure: Option<ControlFailure>,
+}
+
+/// Apply the same time and output limits to local and remote control calls.
+/// Both pipes are bounded and drained concurrently; only structured result codes leave stderr.
+pub async fn guarded_control(mut command: Command, epoch: Option<u64>) -> Result<ControlOutput, ConnectionError> {
+    use tokio::io::AsyncReadExt;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| ConnectionError::SshUnavailable)?;
+    let stdout = child.stdout.take().ok_or(ConnectionError::ConnectionLost)?;
+    let stderr = child.stderr.take().ok_or(ConnectionError::ConnectionLost)?;
+    let result = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        let read_out = async {
+            let mut bytes = Vec::new();
+            stdout.take(1024 * 1024 + 1).read_to_end(&mut bytes).await
+                .map_err(|_| ConnectionError::ConnectionLost)?;
+            if bytes.len() > 1024 * 1024 {
+                return Err(ConnectionError::InvalidInput);
+            }
+            Ok::<_, ConnectionError>(bytes)
+        };
+        let read_err = async {
+            let mut bytes = Vec::new();
+            stderr.take(CONTROL_STDERR_LIMIT as u64 + 1).read_to_end(&mut bytes).await
+                .map_err(|_| ConnectionError::ConnectionLost)?;
+            if bytes.len() > CONTROL_STDERR_LIMIT {
+                bytes.truncate(CONTROL_STDERR_LIMIT);
+            }
+            Ok::<_, ConnectionError>(bytes)
+        };
+        let (stdout, stderr) = tokio::try_join!(read_out, read_err)?;
+        let status = child.wait().await.map_err(|_| ConnectionError::ConnectionLost)?;
+        check_ssh_access(epoch)?;
+        let code = status.code().unwrap_or(-1);
+        let failure = (code != 0).then(|| {
+            stderr
+                .split(|byte| *byte == b'\n' || *byte == b'\r')
+                .filter_map(|line| line.strip_prefix(CONTROL_MARKER))
+                .find_map(|value| {
+                    if value.len() > CONTROL_MARKER_LIMIT {
+                        return None;
+                    }
+                    std::str::from_utf8(value).ok().and_then(ControlFailure::parse)
+                })
+        }).flatten();
+        Ok(ControlOutput { status: code, stdout, failure })
+    })
+    .await;
+    match result {
+        Ok(Ok(output)) => Ok(output),
+        Ok(Err(error)) => Err(error),
+        Err(_) => {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            Err(ConnectionError::ConnectionLost)
+        }
+    }
+}
+
+/// Compatibility tuple view for callers that only inspect status and bounded stdout.
+pub async fn guarded_output(command: Command, epoch: Option<u64>) -> Result<(i32, Vec<u8>), ConnectionError> {
+    guarded_control(command, epoch).await.map(|output| (output.status, output.stdout))
+}
 impl SshConnection {
+    pub async fn guardian_cli(
+        &self,
+        profile: &SshProfile,
+        arguments: &[&str],
+    ) -> Result<(i32, Vec<u8>), ConnectionError> {
+        let epoch = connection_epoch(self)?;
+        guarded_output(profile.guardian_cli_command(self, arguments, false)?, epoch).await
+    }
+
+    pub async fn guardian_control(
+        &self,
+        profile: &SshProfile,
+        arguments: &[&str],
+    ) -> Result<ControlOutput, ConnectionError> {
+        let epoch = connection_epoch(self)?;
+        guarded_control(profile.guardian_cli_command(self, arguments, false)?, epoch).await
+    }
+
+    pub fn guardian_resume_argv(
+        &self,
+        profile: &SshProfile,
+        id: uuid::Uuid,
+    ) -> Result<Vec<String>, ConnectionError> {
+        connection_epoch(self)?;
+        let command = profile.guardian_cli_command(self, &["resume", "--id", &id.to_string()], true)?;
+        std::iter::once(command.as_std().get_program()).chain(command.as_std().get_args())
+            .map(|arg| arg.to_str().filter(|arg| !arg.chars().any(char::is_control))
+                .map(str::to_owned).ok_or(ConnectionError::InvalidProfile))
+            .collect()
+    }
     pub fn is_wsl(&self) -> bool {
         #[cfg(windows)]
         { matches!(self, Self::Wsl { .. }) }
@@ -928,6 +1083,51 @@ impl RemoteFiles {
             .await;
         result.and_then(|value| release.map(|_| value))
     }
+    /// Compare remote content without downloading it or writing the original file.
+    pub async fn current_hash(&self, path: &str) -> Result<String, ConnectionError> {
+        let relative = self.relative(path)?;
+        let mut cancellation = TransferCancellation(Some(self));
+        let staged = self.control(ProjectFilesRequest {
+            action: ProjectFileAction::ProjectFilePrepareRead as i32,
+            path: relative,
+            ..Default::default()
+        }).await?;
+        let released = self.control(ProjectFilesRequest {
+            action: ProjectFileAction::ProjectFileRelease as i32,
+            transfer_id: staged.transfer_id,
+            ..Default::default()
+        }).await;
+        cancellation.0 = None;
+        released?;
+        if staged.sha256.len() != 64 || !staged.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(ConnectionError::StaleAttachment);
+        }
+        Ok(staged.sha256)
+    }
+
+    pub fn content_hash(content: &[u8]) -> String {
+        format!("{:x}", Sha256::digest(content))
+    }
+
+    async fn commit_staged(&self, path: String, transfer_id: String, hash: String) -> Result<String, ConnectionError> {
+        let reply = self.control(ProjectFilesRequest {
+            action: ProjectFileAction::ProjectFileCommitWrite as i32,
+            path,
+            transfer_id,
+            expected_hash: hash.clone(),
+            ..Default::default()
+        }).await.map_err(|error| match error {
+            ConnectionError::ConnectionLost | ConnectionError::StaleAttachment
+            | ConnectionError::IncompatibleVersion => ConnectionError::DeliveryUnknown,
+            error => error,
+        })?;
+        if reply.sha256 != hash {
+            self.disconnect();
+            return Err(ConnectionError::DeliveryUnknown);
+        }
+        Ok(hash)
+    }
+
     pub async fn save(
         &self,
         path: &str,
@@ -964,21 +1164,7 @@ impl RemoteFiles {
             let temporary = temporary.into_temp_path();
             self.transfer(&staged.transfer_path, &staged.transfer_id, &temporary, true)
                 .await?;
-            let hash = format!("{:x}", Sha256::digest(content));
-            let reply = self
-                .control(ProjectFilesRequest {
-                    action: ProjectFileAction::ProjectFileCommitWrite as i32,
-                    path: relative,
-                    transfer_id: staged.transfer_id.clone(),
-                    expected_hash: hash.clone(),
-                    ..Default::default()
-                })
-                .await?;
-            if reply.sha256 != hash {
-                self.disconnect();
-                return Err(ConnectionError::StaleAttachment);
-            }
-            Ok(hash)
+            self.commit_staged(relative, staged.transfer_id.clone(), Self::content_hash(content)).await
         }
         .await;
         if result.is_err() {
@@ -997,6 +1183,90 @@ impl RemoteFiles {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn missing_commit_reply_is_unknown_before_or_after_the_remote_write() {
+        use remote_protocol::protocol::{read_client_message, write_server_message};
+        use tokio::net::UnixStream;
+        use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
+
+        fn connect(state: &Path, lose_reply: Option<bool>) -> (UnixStream, tokio::task::JoinHandle<()>) {
+            let (client, server) = UnixStream::pair().unwrap();
+            let state = state.to_owned();
+            let server = tokio::spawn(async move {
+                let (input, output) = tokio::io::split(server);
+                let (mut input, mut output) = (input.compat(), output.compat_write());
+                let mut companion = crate::companion::Companion::new(&state).unwrap();
+                while let Ok(request) = read_client_message(&mut input).await {
+                    let commit = matches!(request.message.as_ref(), Some(client_message::Message::Managed(ManagedRequest {
+                        operation: Some(managed_request::Operation::ProjectFiles(query)),
+                    })) if query.action == ProjectFileAction::ProjectFileCommitWrite as i32);
+                    if commit && lose_reply == Some(false) { break; }
+                    let reply = companion.handle(request);
+                    if commit && lose_reply == Some(true) {
+                        let Some(server_message::Message::Managed(reply)) = reply.message else { panic!("Missing commit receipt") };
+                        assert!(matches!(reply.result, Some(managed_response::Result::ProjectFiles(_))));
+                        break;
+                    }
+                    write_server_message(&mut output, &reply).await.unwrap();
+                }
+            });
+            (client, server)
+        }
+
+        for applied in [false, true] {
+            let owned = tempfile::tempdir().unwrap();
+            let root = owned.path().join("workspace");
+            let state = owned.path().join("state");
+            std::fs::create_dir(&root).unwrap();
+            let original = root.join("notes.txt");
+            std::fs::write(&original, b"before").unwrap();
+            let (stream, server) = connect(&state, Some(applied));
+            let client = HostClient::connect_unix(stream, root.to_str()).await.unwrap();
+            let connection = SshConnection::Native { arguments: vec![], session: "owned-fixture".into() };
+            let files = RemoteFiles {
+                canonical_root: client.canonical_root.clone(),
+                profile: SshProfile {
+                    target: "owned-fixture".into(), config_file: None,
+                    remote_root: client.canonical_root.clone(), companion_path: "/unused".into(),
+                    remote_shell: super::super::ssh_remote::RemoteShell::Posix,
+                },
+                identity: "owned-fixture".into(),
+                access_epoch: AtomicU64::new(connection_epoch(&connection).unwrap().unwrap()),
+                connection,
+                client: Mutex::new(client),
+                connected: AtomicBool::new(true),
+                cache: tempfile::tempdir().unwrap(),
+            };
+            let path = format!("{}/notes.txt", files.canonical_root);
+            let before = files.current_hash(&path).await.unwrap();
+            let staged = files.control(ProjectFilesRequest {
+                action: ProjectFileAction::ProjectFilePrepareWrite as i32,
+                path: "notes.txt".into(), expected_hash: before.clone(), ..Default::default()
+            }).await.unwrap();
+            std::fs::write(&staged.transfer_path, b"attempt").unwrap();
+            let attempted = RemoteFiles::content_hash(b"attempt");
+            assert_eq!(files.commit_staged("notes.txt".into(), staged.transfer_id, attempted.clone()).await,
+                Err(ConnectionError::DeliveryUnknown));
+            assert!(!files.connected());
+            server.await.unwrap();
+
+            let (stream, server) = connect(&state, None);
+            let replacement = HostClient::connect_unix(stream, root.to_str()).await.unwrap();
+            {
+                let mut previous = files.client.lock().await;
+                assert_eq!(replacement.root_identity, previous.root_identity);
+                assert_eq!(replacement.account_id, previous.account_id);
+                *previous = replacement;
+            }
+            files.connected.store(true, Ordering::Release);
+            assert_eq!(files.current_hash(&path).await.unwrap(), if applied { attempted } else { before });
+            assert_eq!(std::fs::read(original).unwrap(), if applied { b"attempt".as_slice() } else { b"before" });
+            drop(files);
+            server.await.unwrap();
+        }
+    }
+
     #[test]
     fn ssh_master_revokes_old_epochs_without_revoking_wsl_or_restoring_stale_clients() {
         let mut policy = super::AccessPolicy { enabled: true, generation: 0 };

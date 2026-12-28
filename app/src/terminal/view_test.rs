@@ -1441,6 +1441,31 @@ fn test_clear_buffer() {
 }
 
 #[test]
+fn guarded_context_menus_do_not_reacquire_terminal_model_lock() {
+    use crate::terminal::model::ansi::Handler as _;
+    App::test((), |mut app| async move {
+        initialize_app_for_terminal_view(&mut app);
+        let terminal = add_window_with_terminal(&mut app, None);
+        terminal.update(&mut app, |view, ctx| {
+            view.model.lock().guarded_task_attachment(true);
+            let menu_source = BlockListMenuSource::OutsideBlockRightClick {
+                position_in_terminal_view: Vector2F::zero(),
+            };
+            for items in [
+                view.context_menu_items(&menu_source, ctx),
+                view.input_context_menu_items(ctx),
+                view.prompt_context_menu_items(ctx),
+                view.rebuild_alt_screen_context_menu_items(ctx),
+            ] {
+                assert!(items.iter().any(|item| item.fields().is_some_and(|fields| {
+                    fields.label() == warpui::localization::text("Detach guarded task")
+                })));
+            }
+        });
+    })
+}
+
+#[test]
 fn test_context_menu_includes_clear_when_block_list_non_empty() {
     App::test((), |mut app| async move {
         initialize_app_for_terminal_view(&mut app);
@@ -5035,4 +5060,55 @@ fn peer_wake_submits_to_dormant_agent_and_cancels_stale_enter() {
             });
         }
     });
+}
+
+#[test]
+fn guarded_resume_ignores_completion_before_submission() {
+    App::test((), |mut app| async move {
+        initialize_app_for_terminal_view(&mut app);
+        let terminal = add_window_with_terminal(&mut app, None);
+        terminal.update(&mut app, |view, ctx| {
+            view.pending_guarded_resume = Some(PendingGuardedResume {
+                plan: GuardedResumePlan {
+                    workload_id: uuid::Uuid::new_v4(),
+                    root: "/tmp".into(),
+                    route: ResumeRoute::Local,
+                },
+                stage: GuardedResumeStage::ChangeDirectory,
+                command: Some("cd '/tmp'".into()),
+                submitted_block: None,
+                epoch: 0,
+                timer: None,
+            });
+            view.prepare_guarded_remote_directory(SessionId::from(42), ShellType::Zsh, ctx);
+            assert_eq!(view.guarded_resume_remote_observation, Some("AwaitRemotePrompt"));
+            assert!(!view.guarded_resume_submitted);
+            let block = view.model.lock().block_list().active_block_id().clone();
+            view.handle_guarded_resume_pending_result(Some(false), "cd '/tmp'", &block, ctx);
+            assert!(view.pending_guarded_resume.is_some());
+            view.guarded_resume_submitted = true;
+            view.handle_guarded_resume_pending_result(Some(false), "cd '/tmp'", &block, ctx);
+            assert!(view.pending_guarded_resume.is_none());
+        });
+    });
+}
+
+#[test]
+fn guarded_resume_stage_command_matching_tolerates_shell_quoting() {
+    assert!(!guarded_stage_command_matches("cd '/tmp/a b'", "cd '/tmp/a"));
+    assert!(guarded_stage_command_matches("cd '/tmp/a b'", "cd '/tmp/a b'"));
+    assert!(guarded_stage_command_matches("cd '/tmp/a'", "cd /tmp/a"));
+    assert!(guarded_stage_command_matches(
+        "ssh '-p' '22' 'user@host'",
+        "ssh -p 22 user@host"
+    ));
+    assert!(guarded_stage_command_matches(
+        "warpai resume --id '11111111-2222-4333-9444-555555555555'",
+        "warpai resume --id 11111111-2222-4333-9444-555555555555"
+    ));
+    assert!(!guarded_stage_command_matches("cd '/tmp/a'", "ssh 'user@host'"));
+    assert!(!guarded_stage_command_matches(
+        "warpai resume --id '11111111-2222-4333-9444-555555555555'",
+        "cd '/tmp/a'"
+    ));
 }

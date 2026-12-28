@@ -22,9 +22,19 @@ struct MockHandler {
     pluggable_notifications: Vec<(Option<String>, String)>,
     hyperlink_events: Vec<Option<Hyperlink>>,
     cwd_updates: Vec<String>,
+    guarded_attachments: Vec<bool>,
+    guarded_ids: Vec<String>,
 }
 
 impl Handler for MockHandler {
+    fn guarded_task_attachment(&mut self, attached: bool) {
+        self.guarded_attachments.push(attached);
+    }
+
+    fn guarded_task_id(&mut self, id: &str) {
+        self.guarded_ids.push(id.to_owned());
+    }
+
     fn terminal_attribute(&mut self, attr: Attr) {
         self.attr = Some(attr);
     }
@@ -257,6 +267,8 @@ impl Default for MockHandler {
             pluggable_notifications: Vec::new(),
             hyperlink_events: Vec::new(),
             cwd_updates: Vec::new(),
+            guarded_attachments: Vec::new(),
+            guarded_ids: Vec::new(),
         }
     }
 }
@@ -750,6 +762,20 @@ fn parse_sourced_rc_file_hook_with_uname() {
         ),
         _ => panic!("incorrect dcs value"),
     }
+}
+
+#[test]
+fn parse_guarded_task_attachment_lifetime() {
+    let id = b"11111111-2222-4333-9444-555555555555";
+    let (_, handler) = parse_bytes([
+        b"\x1b]9278;g;1\x07\x1b]9278;g;1;extra\x07\x1b]9278;w;".as_slice(),
+        id.as_slice(),
+        b"\x07\x1b]9278;w;bad id\x07\x1b]9278;g;0\x07".as_slice(),
+    ]
+    .concat()
+    .as_slice());
+    assert_eq!(handler.guarded_attachments, [true, false]);
+    assert_eq!(handler.guarded_ids, [std::str::from_utf8(id).unwrap()]);
 }
 
 #[test]

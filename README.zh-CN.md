@@ -96,7 +96,9 @@ Warpai 将 Agent 管理与日常项目工作深度融合在单一桌面应用中
 
 ## 使用你已经选择的 Agent 生态
 
-Warpai 原生支持 **20+ 种主流 CLI Agent**，涵盖 Codex、Claude Code、Gemini CLI、Cursor、Qoder、Goose、Hermes、OpenCode、Antigravity CLI、Trae 等。各 Agent 继续沿用各自的服务商、本地环境变量与鉴权体系；Warpai 充当底层轻量协同中枢。
+Warpai 原生支持 **20+ 种主流 CLI Agent**，涵盖 Codex、Claude Code、Gemini CLI、Cursor、Qoder、Goose、Command Code、Pi、Hermes、OpenCode、Antigravity CLI、Trae 等。各 Agent 继续沿用各自的服务商、本地环境变量与鉴权体系；Warpai 充当底层轻量协同中枢。
+
+Windows 请用 `commandcode` 启动，Unix 也支持 `cmd`。Pi 自动配置需要 CLI 原生支持 `pi mcp`。Hermes 额度监控需要服务商通过 `hermes usage --json` 返回限额。Command Code 和 Pi 显示会话状态，暂不显示账户额度。
 
 在 **Settings > Features > Agent communication** 中开启协同支持。协同体系基于内置的 `warpai-local-com` 原生 MCP 服务，提供 **38+ 项标准工具接口**，覆盖任务分派、状态汇报、交叉审阅、上下文共享以及非阻塞文件锁（File Reservations）。
 

@@ -27,10 +27,13 @@ fn native_cli_attention_uses_existing_mailbox_and_idle_is_not_completion() {
         let terminal = EntityId::new();
         for agent in enum_iterator::all::<CLIAgent>() {
             notifications.update(&mut app, |model, ctx| {
+                let mut first_id = None;
                 for activity in [Activity::WaitingApproval, Activity::WaitingApproval] {
                     model.handle_cli_agent_session_event(&CLIAgentSessionsModelEvent::NativeActivityObserved {
                         terminal_view_id:terminal, agent, activity,
                     }, ctx);
+                    let item = model.notifications.items_filtered(NotificationFilter::Unread).next().unwrap();
+                    assert_eq!(*first_id.get_or_insert(item.id), item.id);
                 }
                 assert_eq!(model.notifications.filtered_count(NotificationFilter::All), 1);
                 assert_eq!(model.notifications.items_filtered(NotificationFilter::All).next().unwrap().category, NotificationCategory::Request);

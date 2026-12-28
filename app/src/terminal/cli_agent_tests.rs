@@ -367,6 +367,60 @@ fn test_detect_deepseek_harness_tui_with_env_and_alias() {
 }
 
 #[test]
+fn managed_cli_brands_have_icons_and_safe_aliases() {
+    App::test((), |mut app| async move {
+        app.update(|ctx| {
+            for (command, agent) in [
+                ("commandcode --continue", CLIAgent::CommandCode),
+                ("pi --model example", CLIAgent::Pi),
+                ("opencode", CLIAgent::OpenCode),
+                ("hermes-agent chat", CLIAgent::Hermes),
+            ] {
+                assert_eq!(CLIAgent::detect(command, None, None, ctx), Some(agent));
+                assert!(agent.icon().is_some());
+                assert!(agent.accepts_peer_prompt(command));
+            }
+            assert_eq!(CLIAgent::detect("cmd", None, None, ctx),
+                (!cfg!(windows)).then_some(CLIAgent::CommandCode));
+            assert_eq!(CLIAgent::detect("cmd.exe /c dir", None, None, ctx), None);
+        });
+    });
+}
+
+#[test]
+fn qoder_mask_uses_full_opacity_for_tinted_icons() {
+    // WarpUI samples red as the mask, independently of the chosen foreground.
+    let svg = include_str!("../../assets/bundled/svg/qoder.svg");
+    for paint in ["fill", "stroke"] {
+        assert!(svg.contains(&format!(r##"{paint}="#FF0000""##)));
+    }
+}
+
+#[test]
+fn qoder_toolbar_and_panel_marks_follow_the_surface() {
+    use pathfinder_color::ColorU;
+    use warp_core::ui::theme::Fill;
+
+    for program in ["qoder", "qodercn", "qoder-cn"] {
+        let icon = crate::agent_usage::agent_icon(program);
+        for (surface, expected) in [
+            (ColorU::new(248, 248, 248, 255), ColorU::black()),
+            (ColorU::new(32, 32, 32, 255), ColorU::white()),
+        ] {
+            let fill = super::standalone_icon_fill(icon, surface, Fill::Solid(surface));
+            assert_eq!(fill.into_solid(), expected, "{program}");
+        }
+    }
+}
+
+#[test]
+fn qoder_badges_contrast_with_their_background() {
+    for agent in [CLIAgent::Qoder, CLIAgent::QoderCN] {
+        assert_ne!(agent.brand_icon_color(), agent.brand_color().unwrap());
+    }
+}
+
+#[test]
 fn test_detect_qoder() {
     App::test((), |mut app| async move {
         app.update(|ctx| {
@@ -755,6 +809,16 @@ fn peer_prompt_delivery_excludes_batch_and_protocol_launches() {
         }
     }
     for (agent, command) in [
+        (CLIAgent::CommandCode, "commandcode acp"),
+        (CLIAgent::CommandCode, "commandcode -p task"),
+        (CLIAgent::Pi, "pi --mode rpc"),
+        (CLIAgent::Pi, "pi --mode=json"),
+        (CLIAgent::Pi, "pi mcp list"),
+        (CLIAgent::OpenCode, "opencode serve"),
+        (CLIAgent::OpenCode, "opencode run task"),
+        (CLIAgent::Hermes, "hermes -z task"),
+        (CLIAgent::Hermes, "hermes chat --oneshot -q task"),
+        (CLIAgent::Hermes, "hermes usage --json"),
         (CLIAgent::Codex, "codex exec 'task'"),
         (CLIAgent::Codex, "codex review"),
         (CLIAgent::Codex, "codex app-server"),

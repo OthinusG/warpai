@@ -1412,7 +1412,10 @@ fn render_detail_kind_badge_icon(
                     .and_then(|session| session.agent.brand_color())
                     .map(WarpThemeFill::Solid)
                     .unwrap_or_else(|| theme.accent());
-                return icon.to_warpui_icon(color).finish();
+                let fill = crate::terminal::cli_agent::standalone_icon_fill(
+                    icon, theme.background().into_solid(), color,
+                );
+                return icon.to_warpui_icon(fill).finish();
             }
 
             let icon = if terminal_view.is_ambient_agent_session(app) {
@@ -4802,10 +4805,13 @@ fn summary_pane_kind_icon(
             },
             main_text,
         ),
-        SummaryPaneKind::CLIAgent { agent } => (
-            agent.icon().unwrap_or(WarpIcon::Terminal),
-            WarpThemeFill::Solid(agent.brand_icon_color()),
-        ),
+        SummaryPaneKind::CLIAgent { agent } => {
+            let icon = agent.icon().unwrap_or(WarpIcon::Terminal);
+            let fill = crate::terminal::cli_agent::standalone_icon_fill(
+                icon, theme.background().into_solid(), WarpThemeFill::Solid(agent.brand_icon_color()),
+            );
+            (icon, fill)
+        }
         SummaryPaneKind::Code { .. } => (WarpIcon::Code2, sub_text),
         SummaryPaneKind::CodeDiff => (WarpIcon::Diff, sub_text),
         SummaryPaneKind::File => (WarpIcon::File, sub_text),

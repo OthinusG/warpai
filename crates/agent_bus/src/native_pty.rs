@@ -8,7 +8,7 @@ mod platform;
 #[path = "native_pty_windows.rs"]
 mod platform;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub struct Size {
     pub columns: u16,
     pub rows: u16,
@@ -67,7 +67,46 @@ impl NativePty {
     pub fn is_active(&mut self) -> io::Result<bool> {
         self.process.active()
     }
+    #[cfg(unix)]
+    pub(crate) fn session_leader(&self) -> u32 {
+        self.process.session_leader()
+    }
+    /// Current foreground process group of the owned PTY.
+    #[cfg(unix)]
+    pub(crate) fn foreground_group(&self) -> io::Result<u32> {
+        self.process.foreground_group(&self.writer)
+    }
+    /// Device number of the owned PTY slave, used to verify controlling TTYs.
+    #[cfg(unix)]
+    pub(crate) fn tty_device(&self) -> u64 {
+        self.process.tty_device()
+    }
+    /// Signal one verified foreground group, rechecking the PTY foreground owner.
+    #[cfg(unix)]
+    pub(crate) fn terminate_foreground_group(&self, group: u32, signal: i32) -> io::Result<()> {
+        self.process.terminate_foreground_group(&self.writer, group, signal)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn owns_peer(&self, pid: u32) -> bool {
+        self.process.owns_peer(pid).unwrap_or(false)
+    }
+
     pub fn stop(&mut self) -> io::Result<bool> {
         self.process.stop()
     }
+    /// Escalate a dedicated owned PTY after the graceful stop grace period.
+    pub fn force_stop(&mut self) -> io::Result<bool> {
+        self.process.force_stop()
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn start_windows_guardian() -> io::Result<()> {
+    platform::start_guardian()
+}
+
+#[cfg(windows)]
+pub(crate) fn verify_windows_guardian_job() -> io::Result<()> {
+    platform::verify_guardian_job()
 }

@@ -15,6 +15,7 @@ pub mod session;
 pub mod storage;
 pub mod transport;
 pub mod companion;
+pub mod companion_ctl;
 pub mod ssh_remote;
 pub mod ssh_files;
 pub mod native_pty;

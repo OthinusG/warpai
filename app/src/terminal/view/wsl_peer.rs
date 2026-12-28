@@ -159,13 +159,32 @@ async fn request(
 impl TerminalView {
     #[cfg(windows)]
     pub(super) fn schedule_wsl_integration(&mut self, command: &str, ctx: &mut ViewContext<Self>) -> bool {
-        if !crate::terminal::warpify::settings::WarpifySettings::is_interactive_wsl_command(command) { return false; }
-        let Some(session) = self.active_block_session_id().and_then(|id| self.sessions_model().as_ref(ctx).get(id)) else { return false; };
+        let record = |view: &mut Self, code: &'static str| {
+            if view.pending_guarded_resume.as_ref().is_some_and(|pending| {
+                pending.stage == GuardedResumeStage::WaitRemote
+            }) {
+                view.guarded_resume_remote_observation = Some(code);
+            }
+        };
+        if !crate::terminal::warpify::settings::WarpifySettings::is_interactive_wsl_command(command) {
+            record(self, "WslNotInteractive");
+            return false;
+        }
+        let Some(session) = self.active_block_session_id().and_then(|id| self.sessions_model().as_ref(ctx).get(id)) else {
+            record(self, "WslNoSession");
+            return false;
+        };
         if session.is_wsl() || session.ssh_arguments().is_some() || session.is_legacy_ssh_session()
-            || matches!(session.session_type(), crate::terminal::model::session::SessionType::WarpifiedRemote { .. }) { return false; }
+            || matches!(session.session_type(), crate::terminal::model::session::SessionType::WarpifiedRemote { .. }) {
+            record(self, "WslInvalidHostSession");
+            return false;
+        }
         let program = command.split_whitespace().next().unwrap();
         if session.alias_value(program).is_some() || session.abbreviation_value(program).is_some()
-            || session.function_names().any(|name| name.eq_ignore_ascii_case(program)) { return false; }
+            || session.function_names().any(|name| name.eq_ignore_ascii_case(program)) {
+            record(self, "WslProgramShadowed");
+            return false;
+        }
         self.wsl_peer.select_configuration(crate::agent_communication::AgentCommunication::as_ref(ctx).wsl.generation);
         let epoch = self.wsl_peer.epoch;
         let block = self.model.lock().block_list().active_block_id().clone();
@@ -173,9 +192,15 @@ impl TerminalView {
             // User input, cancellation or a replaced block invalidates delayed bootstrap.
             if view.wsl_peer.epoch != epoch || view.model.lock().block_list().active_block_id() != &block { return; }
             if view.active_block_session_id().and_then(|id| view.sessions_model().as_ref(ctx).get(id)).is_some_and(|session| session.is_wsl()) { return; }
+            if view.pending_guarded_resume.as_ref().is_some_and(|pending| {
+                pending.stage == GuardedResumeStage::WaitRemote
+            }) {
+                view.guarded_resume_remote_observation = Some("WslTimerTriggered");
+            }
             view.trigger_subshell_bootstrap(None, false, ctx);
         }, |_, _| ());
         self.warpify_state.add_auto_warpify_abort_handle(future);
+        record(self, "WslScheduleAccepted");
         true
     }
 

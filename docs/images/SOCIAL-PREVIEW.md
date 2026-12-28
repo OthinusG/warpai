@@ -3,8 +3,8 @@
 ## Asset and references
 
 - Final asset: [warpai-social-preview.jpg](warpai-social-preview.jpg), 1280 × 640,
-  233,415 bytes, opaque JPEG. Both READMEs use this file.
-- Generated with the built-in imagegen tool on 2026-10-07; exported from its
+  233,757 bytes, opaque JPEG. Both READMEs use this file.
+- Updated with the built-in imagegen tool on 2026-12-19; exported from its
   1774 × 887 PNG with native macOS `sips`, JPEG quality 90, without cropping.
 - Identity reference: [approved Warpai icon](../../app/assets/branding/warpai.png).
 - Style reference: [official Warp repository](https://github.com/warpdotdev/warp),
@@ -22,13 +22,20 @@
 Inspected the exported cover at 1280 × 640 and 640 × 320:
 
 - Layout: left icon and right copy remain inside the safe margin.
-- Identity: black tile, asymmetric white panels, six links, left slots and
+- Identity: navy tile, asymmetric silver folded pages, six links, left slots and
   right terminal glyph remain recognizable; no crop or stretch.
 - Typography: Warpai and both copy lines are spelled correctly and readable.
 - Palette: blue/violet/teal gradient and fine grain follow the reference.
 - Spacing: copy does not overlap the icon or frame; no clipped primary content.
 - Intentional deviation: standalone icon and product copy replace Warp's
   screenshot composition; no simulated application UI is introduced.
+
+## Website assets
+
+For a website refresh, use this JPEG for `assets/images/warpai-social-preview.jpg`
+and the [desktop master](../../app/assets/branding/warpai.png) for
+`assets/images/warpai-icon.png` on `gh-pages`. The latter serves both languages,
+including navigation, the footer and browser tabs.
 
 ## Social preview upload
 
@@ -39,7 +46,7 @@ Open [repository Settings](https://github.com/OthinusG/warpai/settings), find
 GitHub recommends 1280 × 640 and requires a file under 1 MB; this export meets
 both. See [GitHub's official instructions](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/customizing-your-repositorys-social-media-preview).
 
-## Final text-edit prompt
+## Original text-edit prompt
 
 ```text
 Edit this existing Warpai cover, changing ONLY the small supporting line at the bottom of the right text column. Replace "Agent management · Agent-to-agent communication" with EXACTLY "Agent Management · Project Agent Communication". Keep wordmark "Warpai", main two-line headline "The terminal built / around agents.", the approved notebook/terminal black icon with six binding links, its size and placement, blue-violet-teal grainy gradient, geometric framing, margins, colors and typography unchanged. Keep the replacement text on one line in the same location, readable light gray sans serif with sufficient right margin; adjust only this line's font size as needed. No clipping, no additional elements, no visual redesign. Output opaque landscape 2:1, ideally 1280x640 pixels.

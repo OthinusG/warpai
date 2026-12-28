@@ -60,6 +60,7 @@ enum Config {
     #[cfg_attr(not(feature = "local_tty"), allow(dead_code))]
     Wsl {
         distro: String,
+        user: Option<String>,
     },
     #[cfg_attr(any(not(feature = "local_tty"), unix), allow(dead_code))]
     MSYS2(LocalConfig),
@@ -124,7 +125,7 @@ impl AvailableShell {
                 "powershell" | "powershell.exe" => Cow::from("Windows PowerShell"),
                 _ => Cow::from(command),
             },
-            Config::Wsl { distro } => Cow::from(distro),
+            Config::Wsl { distro, .. } => Cow::from(distro),
             Config::Custom(_) => Cow::from("Custom"),
             Config::DockerSandbox { .. } => Cow::from("Docker Sandbox"),
         }
@@ -161,7 +162,7 @@ impl AvailableShell {
 
     pub fn wsl_distro(&self) -> Option<String> {
         match self.state.as_ref() {
-            Config::Wsl { distro } => Some(distro.clone()),
+            Config::Wsl { distro, .. } => Some(distro.clone()),
             _ => None,
         }
     }
@@ -181,7 +182,7 @@ impl AvailableShell {
             Config::KnownLocal(LocalConfig {
                 executable_path, ..
             }) => format!("{} ({})", self.short_name(), executable_path.display()),
-            Config::Wsl { distro } => distro.to_string(),
+            Config::Wsl { distro, .. } => distro.to_string(),
             Config::Custom(LocalConfig { command, .. }) => format!("Custom ({command})"),
             Config::MSYS2(LocalConfig {
                 executable_path, ..
@@ -207,7 +208,7 @@ impl AvailableShell {
                 matches!(self.state.as_ref(), Config::KnownLocal(LocalConfig { executable_path, .. }) if executable_path == Path::new(path))
             }
             NewSessionShell::WSL(distro) => {
-                matches!(self.state.as_ref(), Config::Wsl { distro: d } if d == distro)
+                matches!(self.state.as_ref(), Config::Wsl { distro: d, .. } if d == distro)
             }
             NewSessionShell::Custom(path) => {
                 matches!(self.state.as_ref(), Config::Custom(LocalConfig { executable_path, .. }) if executable_path == Path::new(path))
@@ -257,7 +258,7 @@ impl AvailableShell {
                     None
                 }
             }
-            Config::Wsl { distro } => Some(ShellLaunchData::WSL {
+            Config::Wsl { distro, .. } => Some(ShellLaunchData::WSL {
                 distro: distro.to_string(),
             }),
             Config::MSYS2(local_config) => Some(ShellLaunchData::MSYS2 {
@@ -289,8 +290,8 @@ impl AvailableShell {
         }
     }
 
-    #[cfg(windows)]
-    fn new_msys2(command: String, executable_path: PathBuf, shell_type: ShellType) -> Self {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn new_msys2(command: String, executable_path: PathBuf, shell_type: ShellType) -> Self {
         Self {
             id: Some(format!("msys2:{}", executable_path.display())),
             state: Arc::new(Config::MSYS2(LocalConfig {
@@ -302,10 +303,35 @@ impl AvailableShell {
     }
 
     #[cfg_attr(not(windows), allow(dead_code))]
-    fn new_wsl(distro: String) -> Self {
+    pub(crate) fn new_wsl(distro: String) -> Self {
         Self {
             id: Some(format!("wsl:{distro}")),
-            state: Arc::new(Config::Wsl { distro }),
+            state: Arc::new(Config::Wsl { distro, user: None }),
+        }
+    }
+
+    /// Explicit accounts are local to one restored PTY, never a shell preference.
+    #[cfg(any(windows, test))]
+    pub(crate) fn wsl_for_resume(distro: &str, user: &str) -> Option<Self> {
+        if [distro, user].iter().any(|value| {
+            value.trim().is_empty() || value.len() > 256 || value.starts_with('-')
+                || value.chars().any(|c| c.is_control() || matches!(c, '"' | '\\' | '/' | '$'))
+        }) {
+            return None;
+        }
+        Some(Self {
+            id: None,
+            state: Arc::new(Config::Wsl {
+                distro: distro.to_owned(),
+                user: Some(user.to_owned()),
+            }),
+        })
+    }
+
+    pub(crate) fn wsl_user(&self) -> Option<&str> {
+        match self.state.as_ref() {
+            Config::Wsl { user, .. } => user.as_deref(),
+            _ => None,
         }
     }
 
@@ -346,7 +372,7 @@ impl From<AvailableShell> for NewSessionShell {
             Config::KnownLocal(LocalConfig {
                 executable_path, ..
             }) => NewSessionShell::Executable(executable_path.display().to_string()),
-            Config::Wsl { distro } => NewSessionShell::WSL(distro.clone()),
+            Config::Wsl { distro, .. } => NewSessionShell::WSL(distro.clone()),
             Config::Custom(LocalConfig {
                 executable_path, ..
             }) => NewSessionShell::Custom(executable_path.display().to_string()),
@@ -541,7 +567,7 @@ impl AvailableShells {
         self.shells
             .iter()
             .find(|shell| match (shell.state.as_ref(), config) {
-                (Config::Wsl { distro }, ShellLaunchData::WSL { distro: d }) => distro == d,
+                (Config::Wsl { distro, .. }, ShellLaunchData::WSL { distro: d }) => distro == d,
                 (
                     Config::MSYS2(LocalConfig {
                         executable_path, ..

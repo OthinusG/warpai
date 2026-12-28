@@ -86,8 +86,9 @@ pub enum CustomEvent {
     },
     /// Focus the native window that triggered a notification.
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
-    FocusWindow {
+    NotificationClicked {
         window_id: WindowId,
+        response: crate::notification::NotificationResponse,
     },
     RequestNotificationPermissions(#[derivative(Debug = "ignore")] RequestPermissionsCallback),
     /// Fire a debounced drag-and-drop files event.

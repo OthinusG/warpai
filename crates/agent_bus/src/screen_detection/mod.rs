@@ -25,6 +25,7 @@ use manifest::Manifest;
 use region::Screen;
 
 const MANIFEST_SOURCES: &[(&str, &str)] = &[
+    ("commandcode", include_str!("manifests/commandcode.toml")),
     ("claude", include_str!("manifests/claude.toml")),
     ("cursor", include_str!("manifests/cursor.toml")),
     ("opencode", include_str!("manifests/opencode.toml")),

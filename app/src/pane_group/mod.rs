@@ -3978,6 +3978,29 @@ impl PaneGroup {
         new_pane_id
     }
 
+    /// Creates a split pane for a staged guarded resume with an explicit shell,
+    /// startup directory and process environment.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn add_guarded_resume_pane(
+        &mut self,
+        direction: Direction,
+        base_pane_id: Option<PaneId>,
+        chosen_shell: Option<AvailableShell>,
+        startup_directory: Option<std::path::PathBuf>,
+        env_vars: HashMap<std::ffi::OsString, std::ffi::OsString>,
+        ctx: &mut ViewContext<Self>,
+    ) -> Option<ViewHandle<TerminalView>> {
+        let (pane_data, view) = self.create_terminal_pane_data(
+            startup_directory,
+            env_vars,
+            chosen_shell,
+            None,
+            ctx,
+        );
+        self.add_pane(direction, base_pane_id, Box::new(pane_data), true, ctx)?;
+        Some(view)
+    }
+
     /// Used when splitting panes.
     fn insert_terminal_pane(
         &mut self,

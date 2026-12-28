@@ -1,6 +1,41 @@
 # Project Memory
 
-Updated 2026-11-17. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
+Updated 2026-12-27. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
+
+- WarpUI tint masks sample the red channel. A dark SVG rendered through
+  to_warpui_icon can be nearly transparent even with correct foreground colors.
+  Use full red masks with the tinted renderer and inspect native captures.
+- Check CLI marks in the lower-left toolbar and collaboration panel separately
+  from tab badges. An alternate-screen CLI can supply a different background
+  from the desktop theme. Preview thin marks at 16 px on both surfaces.
+- Probe Pi help before MCP setup. Older versions treat unknown commands as
+  model prompts. Reserve cmd for the system shell on Windows, including remote
+  discovery. OpenCode remote bridge argv must include the installed program.
+- Companion 6.2.0 protocol 1 builds can differ in project resolution support.
+  Verify the build and __resolve-project capability, not just the version.
+  Linux installer and raw review payload evidence is in specs/2.1.2/README.md.
+- Ordinary Windows desktop captures omit the WSL Resume gate. Run with
+  wsl_acceptance separately. For 66feaa477, see specs/2.1.2/CI-66feaa477.md
+  for macOS SSH and Windows WSL observations and validation scope.
+- Guardian Resume diagnostics are per command stage. Windows capture on
+  af8d6cd19 reached WaitRemote with WslNotInteractive before the PowerShell
+  trim fix. Check interactive preexec validation before investigating guest setup.
+- Keep Agent request previews safe for lock screens. A stable mailbox count
+  alone does not prove deduplication because desktop delivery follows new IDs.
+- Warpai 2.2.0 targets opt-in Agent Journal across CLI Agents, with per-turn
+  recording, daily reconciliation and a Markdown folder instead of a panel.
+  Planning only. See specs/2.2.0/PLAN.md.
+- Maximized Code Review occupies the terminal center slot. Appending it
+  after the vertical columns leaves an empty center and clips the review.
+- SSH retention fixtures nested under a checkout need an independent Git repository
+  with a valid HEAD so CLI discovery and Guardian admission agree on the project.
+- Offline task cancellation is a coordination decision. Match the original Agent
+  and run under the Broker lock. A new session cannot acknowledge an old run.
+  Preserve uncertain effects and require separate approval for overlapping work.
+  Project recovery rows do not transfer ownership. See specs/2.1.0/TASK-RECOVERY.md.
+- Windows native-only captures run per language. SSH resume intermittently missed
+  the original PID even on an isolated runner (50523141863, passed on retry).
+  A zero exit code alone does not prove reattachment.
 
 - MCP renames must migrate local/SSH/WSL persisted add/get/remove argv and
   server_name together; QoderCN may return status-zero for not-found. See specs/RELEASE.md.
@@ -26,6 +61,35 @@ Updated 2026-11-17. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
 - Fork LFS quota exhausted: pull `*.pdb` via temporary upstream `lfs.url`, then unset and `git reset`.
 
 ## Published releases and maintenance
+
+- Warpai 2.1.0 uses the approved navy and silver folded-page desktop icon.
+  Companion adds silver connection arrows to the same design. See specs/APP-ICON.md.
+  Bilingual README cover and website asset mapping: docs/images/SOCIAL-PREVIEW.md.
+
+- Guardian CLI and Processes integration: specs/2.1.0/INTEGRATION.md.
+  Local Guardian is opt-in via the native Companion install. Register control
+  before the shell function snapshot. Native local and SSH share the same
+  account route. Never fall back to local when SSH or WSL is unconfirmed.
+  Processes shows live runs and resumes in a new split. CLI management is live-only. Exit receipts have a short internal grace period.
+  Direct Agent commands stay native. Do not rewrite them through the
+  foreground helper. SSH guest MCP and Guardian can have distinct identities
+  for the same process. Managed Linux SSH prehosts Bash/Zsh with a compatible
+  Companion. Elsewhere use warpai shell before launching a native Agent.
+  Processes and exact Agent names span checkouts on the current account
+  and route. Only --project narrows lookup. Preserve project fences for
+  collaboration and reattach via the original session/run IDs.
+  Read-only polls must not prevent idle exit. WarpUI icons use the red
+  channel for opacity on Metal. Black strokes are invisible.
+  Never infer a retention target from the program name.
+  Explicit runs retain by default. Unkeep requires a live writer and applies
+  to the selected run only, fenced by its current attachment generation.
+  See specs/2.1.0/LOCAL-KEEP.md. For generic delegation query warp_agent_list,
+  select an existing idle peer by ID and recheck its run. Never infer a
+  recipient, implicitly create pool tasks or spawn background Agents.
+  Desktop and CLI share one writer per run; ordinary shells keep their lifecycle.
+  Preserve the separate Guardian state and the 2.0.2 account memory library.
+  Project overview sections share full-width rules and a heading inset.
+  Keep Send and History with Agents. Features separators use equal gaps.
 
 - On December 2, 2026, the owner authorized integrating validated Warpai 2.0.0
   and starting the draft workflow. Companion 6.2.0 carries the new memory
@@ -71,6 +135,8 @@ Updated 2026-11-17. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
   protoc 36.2 + SHA-256; Chocolatey NuGet 503/504 blocked builds. See specs/RELEASE.md.
 - macOS DMG creation retries normal detach on temporary busy mounts; never
   convert before successful detach or delete a still-mounted workspace.
+  Explicitly propagate detach failures because cleanup uses an OR list
+  that suppresses shell errexit inside the called function.
   Failure evidence and acceptance: specs/RELEASE.md (2026-11-16).
 - `warpdotdev` mirrors `warpdotdev/warp` `master` fast-forward only; it is reference,
   never merged into `main`. Daily sync: `.github/workflows/sync-warpdotdev.yml` (03:17 UTC).
@@ -352,3 +418,8 @@ Updated 2026-11-17. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
 
 Keep under 200 lines / 12 KB; receipts go in specs. Preserve evidence;
 replace superseded facts.
+
+- For guarded SSH, keep the validated launch arguments in the pane's Sessions
+  model until a native child bootstraps. Rendered command lines and shell
+  preexec hooks can be lost during bootstrap. Guarded WSL launches use the
+  explicit account and pass the Linux project path without WSL path conversion.

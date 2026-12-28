@@ -2,6 +2,8 @@
 """Run file acceptance against an owned loopback SSH server, optionally capturing UI."""
 import argparse
 import getpass
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -57,8 +59,11 @@ def main():
     parser = argparse.ArgumentParser(__doc__)
     parser.add_argument("--capture", type=Path)
     parser.add_argument("--languages", nargs="+", choices=["en", "zh-Hans", "zh-Hant"], default=["en"])
+    parser.add_argument("--guardian", action="store_true", help="Run guarded SSH in a disposable CI account")
     args = parser.parse_args()
     windows = os.name == "nt"
+    if args.guardian and os.environ.get("GITHUB_ACTIONS") != "true":
+        parser.error("Guardian SSH acceptance requires a disposable CI account")
     server = "C:/Windows/System32/OpenSSH/sshd.exe" if windows else (shutil.which("sshd") or "/usr/sbin/sshd")
     if windows:
         os.environ["PATH"] = str(Path(server).parent) + os.pathsep + os.environ.get("PATH", "")
@@ -135,6 +140,18 @@ def main():
                 assert (fixture / "sftp-preview.md").read_bytes() == (root / "preview.md").read_bytes()
                 companion = Path("target/debug/warpai-companion" + (".exe" if windows else "")).resolve()
                 env.update(WARP_TEST_SSH_CONFIG=str(config), WARP_TEST_REMOTE_ROOT=str(root), WARP_TEST_COMPANION_PATH=str(companion))
+                if args.guardian:
+                    if windows:
+                        acceptance = "controlled_windows_ssh_guardian_retains_exact_conpty"
+                    else:
+                        agent = next(path for path in Path("target/debug/deps").glob("managed_agent-*") if path.is_file() and os.access(path, os.X_OK))
+                        env["WARP_TEST_AGENT_FIXTURE"] = str(agent.resolve())
+                        acceptance = "controlled_ssh_guardian_retains_exact_run_across_bridge_exit"
+                    print("Owned SSH fixture stage: guarded reconnect", flush=True)
+                    checked_run(["cargo", "test", "-p", "warp-agent-bus", "--test", "ssh_companion",
+                                 "--locked", "--", "--ignored", "--exact",
+                                 acceptance],
+                                env=env, timeout=180)
                 test = ["cargo", "test", "-p", "warp-agent-bus", "--test", "ssh_companion", "native_ssh_file_tools_", "--locked", "--", "--ignored", "--test-threads=1"]
                 print("Owned SSH fixture stage: direct-tests", flush=True)
                 checked_run(test, env=env, timeout=120)
@@ -151,29 +168,63 @@ def main():
                     env["WARP_TEST_COMPANION_PATH"] = str(installed)
                     print("Owned SSH fixture stage: installed-tests", flush=True)
                     checked_run(test, env=env, timeout=120)
+                    capture_install_backup = {}
+                    capture_installed = capture_manifest = None
+                    if not windows:
+                        capture_home = Path.home()
+                        capture_bin = capture_home / ".config" / "warpai" / "bin"
+                        capture_bin.mkdir(parents=True, exist_ok=True)
+                        capture_installed = capture_bin / companion.name
+                        capture_manifest = capture_bin / "companion-manifest.json"
+                        for path in (capture_installed, capture_manifest):
+                            if path.is_file():
+                                capture_install_backup[path] = path.read_bytes()
+                        shutil.copy2(companion, capture_installed)
+                        capture_installed.chmod(0o700)
+                        capture_manifest.write_text(json.dumps({
+                            "sha256": hashlib.sha256(capture_installed.read_bytes()).hexdigest(),
+                        }) + "\n")
+                        capture_manifest.chmod(0o600)
+                        env["WARP_TEST_REMOTE_HOME"] = str(capture_home)
+                        env["WARP_TEST_COMPANION_PATH"] = str(capture_installed)
+                        probe = lambda *command: subprocess.check_output(
+                            ["ssh", "-F", str(config), "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "warpai-test", *command],
+                            text=True, timeout=15,
+                        ).strip()
+                        env["WARP_TEST_REMOTE_HOSTNAME"] = probe("hostname")
+                        env["WARP_TEST_REMOTE_USER"] = probe("id", "-un")
                     executable = args.capture.resolve()
-                    for language in args.languages:
-                        print("Owned SSH fixture stage: capture", flush=True)
-                        env["WARPAI_CAPTURE_LANGUAGE"] = language
-                        # A fresh master fences channels left by the previous capture process.
-                        with tempfile.TemporaryDirectory(prefix="wssh-", dir=None if windows else "/tmp") as sockets:
-                            master = None
-                            try:
-                                if not windows:
-                                    socket_directory = Path.home() / ".ssh"
-                                    socket_directory.mkdir(mode=0o700, exist_ok=True)
-                                    socket = socket_directory / ("warpai-test-" + uuid.uuid4().hex)
-                                    master = subprocess.Popen(["ssh", "-F", str(config), "-M", "-S", str(socket), "-N", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "warpai-test"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                                    wait_for_master(master, config, socket)
-                                    assert master.poll() is None, "Owned SSH master exited before capture"
-                                    # Match the native shell hook instead of hiding home expansion behind an absolute fixture.
-                                    env["WARP_TEST_SSH_SOCKET"] = "~/.ssh/" + socket.name
-                                checked_run([str(executable)], cwd=executable.parent, env=env, timeout=450)
-                            finally:
-                                if master is not None:
-                                    print(f"Owned SSH master alive after capture: {master.poll() is None}", flush=True)
-                                    master.terminate()
-                                    master.wait(timeout=10)
+                    capture_timeout = 750 if windows and env.get("WARP_TEST_WSL_ROOT") else 450
+                    try:
+                        for language in args.languages:
+                            print("Owned SSH fixture stage: capture", flush=True)
+                            env["WARPAI_CAPTURE_LANGUAGE"] = language
+                            # A fresh master fences channels left by the previous capture process.
+                            with tempfile.TemporaryDirectory(prefix="wssh-", dir=None if windows else "/tmp") as sockets:
+                                master = None
+                                try:
+                                    if not windows:
+                                        socket_directory = Path.home() / ".ssh"
+                                        socket_directory.mkdir(mode=0o700, exist_ok=True)
+                                        socket = socket_directory / ("warpai-test-" + uuid.uuid4().hex)
+                                        master = subprocess.Popen(["ssh", "-F", str(config), "-M", "-S", str(socket), "-N", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "warpai-test"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                        wait_for_master(master, config, socket)
+                                        assert master.poll() is None, "Owned SSH master exited before capture"
+                                        # Match the native shell hook instead of hiding home expansion behind an absolute fixture.
+                                        env["WARP_TEST_SSH_SOCKET"] = "~/.ssh/" + socket.name
+                                    checked_run([str(executable)], cwd=executable.parent, env=env, timeout=capture_timeout)
+                                finally:
+                                    if master is not None:
+                                        print(f"Owned SSH master alive after capture: {master.poll() is None}", flush=True)
+                                        master.terminate()
+                                        master.wait(timeout=10)
+                    finally:
+                        if not windows and capture_installed is not None:
+                            for path, data in capture_install_backup.items():
+                                path.write_bytes(data)
+                            for path in (capture_installed, capture_manifest):
+                                if path.is_file() and path not in capture_install_backup:
+                                    path.unlink()
                 print("Owned native SSH/SFTP file acceptance passed")
             finally:
                 if windows:

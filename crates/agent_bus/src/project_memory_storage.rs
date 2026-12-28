@@ -380,11 +380,17 @@ impl Store {
         Ok(json!({"scope":scope,"key":key,"deleted":true}))
     }
 
-    pub(super) fn project_bootstrap(
+    #[cfg(test)]
+    pub(super) fn project_bootstrap(&self, actor: &Agent, cursor: Option<u64>, limit: Option<u32>) -> Result<Value> {
+        self.bootstrap_with_presence(actor, cursor, limit, None)
+    }
+
+    pub(super) fn bootstrap_with_presence(
         &self,
         actor: &Agent,
         cursor: Option<u64>,
         limit: Option<u32>,
+        online: Option<&[(&str, &str)]>,
     ) -> Result<Value> {
         let limit = Self::page_limit(limit)?;
         let entries = self.memory_entries(&actor.project)?;
@@ -413,7 +419,7 @@ impl Store {
             .collect();
         let tasks = self.task_list(actor, None, Some(&actor.id), None, Some(16), false)?;
         let resources = self.context_list(actor, None, Some(8))?;
-        let supervision = self.supervision_index(actor, None, Some(8))?;
+        let supervision = self.supervision_with_presence(actor, None, Some(8), online)?;
         let threads: Vec<Value> = tasks["tasks"]
             .as_array()
             .into_iter()

@@ -528,6 +528,7 @@ use crate::util::color::darken;
 
 use self::link_detection::HighlightedLinkOption;
 use super::available_shells::AvailableShell;
+use super::guardian_resume::{GuardedResumePlan, ResumeRoute};
 use super::block_list_viewport::FindMatchScrollLocation;
 use super::event::SshLoginStatus;
 use super::find::FindOptions;
@@ -2420,6 +2421,48 @@ struct LocalSessionCanonicalPwdCache {
     canonical: CanonicalizedPath,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GuardedResumeStage {
+    WaitHost,
+    WaitRemote,
+    ChangeDirectory,
+    ResumeSubmitted,
+}
+
+struct PendingGuardedResume {
+    plan: GuardedResumePlan,
+    stage: GuardedResumeStage,
+    command: Option<String>,
+    submitted_block: Option<BlockId>,
+    epoch: u64,
+    timer: Option<SpawnedFutureHandle>,
+}
+
+impl GuardedResumeStage {
+    fn name(self) -> &'static str {
+        match self {
+            Self::WaitHost => "WaitHost",
+            Self::WaitRemote => "WaitRemote",
+            Self::ChangeDirectory => "ChangeDirectory",
+            Self::ResumeSubmitted => "ResumeSubmitted",
+        }
+    }
+}
+
+const GUARDED_RESUME_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn guarded_stage_command_matches(expected: &str, completed: &str) -> bool {
+    let expected = expected.trim();
+    let completed = completed.trim();
+    if expected == completed {
+        return true;
+    }
+    match (shlex::split(expected), shlex::split(completed)) {
+        (Some(expected), Some(completed)) => expected == completed,
+        _ => false,
+    }
+}
+
 pub struct TerminalView {
     #[cfg(all(feature = "local_tty", not(feature = "remote_tty"), not(target_family = "wasm")))]
     wsl_peer: wsl_peer::State,
@@ -2533,6 +2576,11 @@ pub struct TerminalView {
     /// next `AfterBlockCompleted`, at which point `Event::PendingCommandCompleted`
     /// is emitted so subscribers know the command has finished.
     awaiting_pending_command_completion: bool,
+    pending_guarded_resume: Option<PendingGuardedResume>,
+    guarded_resume_last_stage: Option<&'static str>,
+    guarded_resume_failure: Option<&'static str>,
+    guarded_resume_submitted: bool,
+    guarded_resume_remote_observation: Option<&'static str>,
     /// Commands that should run as separate blocks after the active pending
     /// command finishes successfully.
     pending_command_queue: VecDeque<String>,
@@ -4199,6 +4247,11 @@ impl TerminalView {
             bootstrap_start: None,
             is_login_shell_bootstrapped: false,
             awaiting_pending_command_completion: false,
+            pending_guarded_resume: None,
+            guarded_resume_last_stage: None,
+            guarded_resume_failure: None,
+            guarded_resume_submitted: false,
+            guarded_resume_remote_observation: None,
             pending_command_queue: Default::default(),
             enter_agent_view_after_pending_commands: false,
             slow_bootstrap_banner,
@@ -8133,6 +8186,16 @@ impl TerminalView {
         }
 
         self.write_init_subshell_bytes_to_pty(shell_type, ctx);
+        #[cfg(windows)]
+        if self.pending_guarded_resume.as_ref().is_some_and(|pending| {
+            pending.stage == GuardedResumeStage::WaitRemote
+        }) {
+            self.guarded_resume_remote_observation = Some(if shell_type.is_none() {
+                "WslUnknownSent"
+            } else {
+                "WslKnownSent"
+            });
+        }
 
         if !self.env_vars.is_empty() {
             self.start_bootstrap_timer(ENV_VAR_BOOTSTRAP_FAILED_DURATION, ctx);
@@ -10276,6 +10339,9 @@ impl TerminalView {
             // prompt area so it's up to date.
             ctx.notify();
         });
+        if self.pending_guarded_resume.is_some() {
+            self.execute_pending_command((), ctx);
+        }
     }
 
     fn handle_terminal_event(&mut self, event: &ModelEvent, ctx: &mut ViewContext<Self>) {
@@ -10559,6 +10625,34 @@ impl TerminalView {
                 #[cfg(all(windows, feature = "local_tty", not(feature = "remote_tty")))]
                 let automatic_wsl = is_compatible_subshell_command && !command_is_denylisted && !has_ai_metadata
                     && self.schedule_wsl_integration(warpify_command, ctx);
+                #[cfg(all(windows, feature = "local_tty", not(feature = "remote_tty")))]
+                if self.pending_guarded_resume.as_ref().is_some_and(|pending| {
+                    pending.stage == GuardedResumeStage::WaitRemote
+                }) && warpify_command
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|word| word.eq_ignore_ascii_case("wsl") || word.eq_ignore_ascii_case("wsl.exe"))
+                {
+                    let resolved = if !is_compatible_subshell_command {
+                        "WslNotCompatible"
+                    } else if command_is_denylisted {
+                        "WslDenied"
+                    } else if has_ai_metadata {
+                        "WslAiMetadata"
+                    } else if automatic_wsl {
+                        "WslScheduled"
+                    } else {
+                        "WslScheduleRejected"
+                    };
+                    let previous = self.guarded_resume_remote_observation;
+                    if automatic_wsl
+                        || previous.is_none()
+                        || previous == Some("WslScheduleAccepted")
+                        || previous == Some("WslScheduleRejected")
+                    {
+                        self.guarded_resume_remote_observation = Some(resolved);
+                    }
+                }
                 #[cfg(not(all(windows, feature = "local_tty", not(feature = "remote_tty"))))]
                 let automatic_wsl = false;
                 if is_compatible_subshell_command {
@@ -10782,7 +10876,8 @@ impl TerminalView {
 
                 // Emit PendingCommandCompleted when a pending command's block
                 // finishes (e.g. tab config setup commands like `git worktree add`).
-                if self.awaiting_pending_command_completion {
+                let was_awaiting_pending_command = self.awaiting_pending_command_completion;
+                if was_awaiting_pending_command {
                     if let Some(command_succeeded) = pending_command_succeeded {
                         self.awaiting_pending_command_completion = false;
                         if command_succeeded && self.set_next_pending_command_from_queue(ctx) {
@@ -10807,6 +10902,16 @@ impl TerminalView {
                                 );
                             }
                         }
+                    }
+                }
+                if self.pending_guarded_resume.is_some() {
+                    if let BlockType::User(UserBlockCompleted { command, serialized_block, .. }) = &block_type {
+                        self.handle_guarded_resume_pending_result(
+                            pending_command_succeeded,
+                            command,
+                            &serialized_block.id,
+                            ctx,
+                        );
                     }
                 }
 
@@ -11208,6 +11313,12 @@ impl TerminalView {
             }
             ModelEvent::InitSubshell(event) => {
                 let shell_type = event.shell_type;
+                #[cfg(windows)]
+                if self.pending_guarded_resume.as_ref().is_some_and(|pending| {
+                    pending.stage == GuardedResumeStage::WaitRemote
+                }) {
+                    self.guarded_resume_remote_observation = Some("WslSawInitSubshell");
+                }
                 self.trigger_subshell_bootstrap(Some(shell_type), false, ctx);
             }
             ModelEvent::InitSsh(event) => {
@@ -11279,6 +11390,28 @@ impl TerminalView {
                         self.update_long_running_ssh_block_with_lock(|block| block.hide());
                     }
                 }
+                #[cfg(windows)]
+                if self.pending_guarded_resume.as_ref().is_some_and(|pending| {
+                    pending.stage == GuardedResumeStage::WaitRemote
+                }) {
+                    self.guarded_resume_remote_observation = Some("WslSawInitShell");
+                }
+            }
+            ModelEvent::Handler(AnsiHandlerEvent::Precmd) => {
+                if self.pending_guarded_resume.is_some() {
+                    self.execute_pending_command((), ctx);
+                }
+            }
+            ModelEvent::Handler(AnsiHandlerEvent::GuardedTaskAttachment(attached)) => {
+                if *attached
+                    && self.guarded_resume_submitted
+                    && self.pending_guarded_resume.as_ref().is_some_and(|pending| {
+                        pending.stage == GuardedResumeStage::ResumeSubmitted
+                    })
+                {
+                    self.clear_guarded_resume(ctx);
+                }
+                ctx.notify();
             }
             ModelEvent::Handler(_) => {}
             ModelEvent::FinishUpdate(data) => {
@@ -11861,6 +11994,11 @@ impl TerminalView {
         }
 
         // Desktop notifications — only when navigated away and not in-progress.
+        if matches!(status, CLIAgentSessionStatus::Blocked { .. })
+            && self.agent_blocked_notification_handled_by_mailbox(ctx)
+        {
+            return;
+        }
         if !self.is_navigated_away_from_window(ctx)
             || matches!(status, CLIAgentSessionStatus::Starting | CLIAgentSessionStatus::Idle | CLIAgentSessionStatus::InProgress)
             || matches!(status, CLIAgentSessionStatus::Success)
@@ -11869,23 +12007,21 @@ impl TerminalView {
             return;
         }
 
-        let title = session_context
-            .query
-            .as_deref()
-            .filter(|q| !q.is_empty())
-            .or(session_context.summary.as_deref().filter(|s| !s.is_empty()))
-            .unwrap_or(agent.command_prefix())
-            .to_owned();
-        let description = if let CLIAgentSessionStatus::Blocked { message } = status {
-            message.clone().unwrap_or_default()
+        let (trigger, title, description) = if matches!(status, CLIAgentSessionStatus::Blocked { .. }) {
+            (
+                NotificationsTrigger::NeedsAttention,
+                agent.display_name().to_owned(),
+                warpui::localization::text("waiting for input").to_string(),
+            )
         } else {
-            session_context.response.clone().unwrap_or_default()
-        };
-
-        let trigger = if matches!(status, CLIAgentSessionStatus::Blocked { .. }) {
-            NotificationsTrigger::NeedsAttention
-        } else {
-            NotificationsTrigger::AgentTaskCompleted(true)
+            let title = session_context
+                .query
+                .as_deref()
+                .filter(|q| !q.is_empty())
+                .or(session_context.summary.as_deref().filter(|s| !s.is_empty()))
+                .unwrap_or(agent.command_prefix())
+                .to_owned();
+            (NotificationsTrigger::AgentTaskCompleted(true), title, session_context.response.clone().unwrap_or_default())
         };
         self.send_agent_desktop_notification_or_show_banner(
             trigger,
@@ -12087,6 +12223,7 @@ impl TerminalView {
         }
 
         self.refresh_warp_prompt(ctx);
+        self.advance_guarded_resume_for_session(session_id, ctx);
         ctx.emit(Event::SessionBootstrapped);
     }
 
@@ -14245,6 +14382,15 @@ impl TerminalView {
         }
     }
 
+    fn agent_blocked_notification_handled_by_mailbox(&self, ctx: &ViewContext<Self>) -> bool {
+        FeatureFlag::HOANotifications.is_enabled()
+            && *AISettings::as_ref(ctx).show_agent_notifications
+            && matches!(
+                SessionSettings::as_ref(ctx).notifications.value().mode,
+                NotificationsMode::Enabled
+            )
+    }
+
     /// Send a desktop notification that agent mode needs attention or has finished,
     /// otherwise insert a callout banner if notifications are unset.
     /// May become separate triggers if we show sub-tasks in the UI.
@@ -14265,6 +14411,11 @@ impl TerminalView {
         };
         if conversation.is_entirely_passive()
             || !conversation.status().should_trigger_notification()
+        {
+            return;
+        }
+        if conversation.status().is_blocked()
+            && self.agent_blocked_notification_handled_by_mailbox(ctx)
         {
             return;
         }
@@ -14330,6 +14481,12 @@ impl TerminalView {
 
     /// Executes a command that was submitted by the user and not yet sent to the shell.
     pub fn execute_pending_command(&mut self, _: (), ctx: &mut ViewContext<Self>) {
+        if self.pending_guarded_resume.is_some() {
+            self.maybe_advance_guarded_resume(ctx);
+            if !self.guarded_resume_pending_command_ready(ctx) {
+                return;
+            }
+        }
         let had_pending = self.input.read(ctx, |input, _| input.has_pending_command());
         self.input.update(ctx, |input, ctx| {
             input.execute_pending_command(ctx);
@@ -14338,6 +14495,472 @@ impl TerminalView {
         // for the resulting block to complete.
         if had_pending && !self.input.read(ctx, |input, _| input.has_pending_command()) {
             self.awaiting_pending_command_completion = true;
+            if self.pending_guarded_resume.is_some() {
+                self.guarded_resume_submitted = true;
+            }
+        }
+    }
+
+    pub(crate) fn queue_guarded_resume(
+        &mut self,
+        plan: GuardedResumePlan,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if self.pending_guarded_resume.is_some() {
+            return;
+        }
+        self.pending_guarded_resume = Some(PendingGuardedResume {
+            plan,
+            stage: GuardedResumeStage::WaitHost,
+            command: None,
+            submitted_block: None,
+            epoch: 0,
+            timer: None,
+        });
+        self.guarded_resume_last_stage = Some(GuardedResumeStage::WaitHost.name());
+        self.guarded_resume_failure = None;
+        self.guarded_resume_submitted = false;
+        self.guarded_resume_remote_observation = None;
+        self.arm_guarded_resume_timeout(ctx);
+        self.maybe_advance_guarded_resume(ctx);
+        if self.guarded_resume_pending_command_ready(ctx) {
+            self.execute_pending_command((), ctx);
+        }
+        ctx.notify();
+    }
+
+    fn arm_guarded_resume_timeout(&mut self, ctx: &mut ViewContext<Self>) {
+        let epoch = {
+            let Some(pending) = self.pending_guarded_resume.as_mut() else {
+                return;
+            };
+            pending.epoch = pending.epoch.wrapping_add(1);
+            if let Some(timer) = pending.timer.take() {
+                timer.abort();
+            }
+            pending.epoch
+        };
+        let timer = ctx.spawn_abortable(
+            Timer::after(GUARDED_RESUME_TIMEOUT),
+            move |me, _, ctx| {
+                if me
+                    .pending_guarded_resume
+                    .as_ref()
+                    .is_some_and(|pending| pending.epoch == epoch)
+                {
+                    me.fail_guarded_resume("The guarded process could not be restored.", ctx);
+                }
+            },
+            |_, _| {},
+        );
+        if let Some(pending) = self.pending_guarded_resume.as_mut() {
+            pending.timer = Some(timer);
+        }
+    }
+
+    fn clear_guarded_resume(&mut self, ctx: &mut ViewContext<Self>) {
+        if let Some(pending) = self.pending_guarded_resume.take() {
+            if pending.stage == GuardedResumeStage::WaitRemote {
+                self.sessions.update(ctx, |sessions, _| sessions.set_guarded_ssh(None));
+            }
+            if let Some(timer) = pending.timer {
+                timer.abort();
+            }
+        }
+    }
+
+    fn fail_guarded_resume(&mut self, message: &'static str, ctx: &mut ViewContext<Self>) {
+        self.guarded_resume_failure = Some(message);
+        self.clear_guarded_resume(ctx);
+        self.awaiting_pending_command_completion = false;
+        self.input
+            .update(ctx, |input, ctx| input.cancel_pending_command(ctx));
+        ctx.emit(Event::ShowToast {
+            message: message.to_owned(),
+            flavor: ToastFlavor::Error,
+        });
+        ctx.notify();
+    }
+
+    fn maybe_advance_guarded_resume(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(session_id) = self.active_block_session_id() else {
+            return;
+        };
+        self.advance_guarded_resume_for_session(session_id, ctx);
+    }
+
+    fn advance_guarded_resume_for_session(
+        &mut self,
+        session_id: SessionId,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let Some(pending) = self.pending_guarded_resume.as_ref() else {
+            return;
+        };
+        let stage = pending.stage;
+        let plan = pending.plan.clone();
+        let Some(session) = self.sessions.as_ref(ctx).get(session_id) else {
+            return;
+        };
+        match (stage, &plan.route) {
+            (GuardedResumeStage::WaitHost, ResumeRoute::Local) => {
+                if !session.is_local() {
+                    return;
+                }
+                if !session.functions().contains("warpai") {
+                    self.fail_guarded_resume("Warpai control is unavailable in this shell.", ctx);
+                    return;
+                }
+                self.begin_guarded_change_directory(session.shell().shell_type(), ctx);
+            }
+            (GuardedResumeStage::WaitHost, ResumeRoute::Ssh { ssh_arguments, .. }) => {
+                if !(session.is_local() || session.is_wsl() || session.is_msys2())
+                    || session.is_ssh()
+                {
+                    return;
+                }
+                if !session.functions().contains("ssh") {
+                    self.fail_guarded_resume(
+                        "This shell cannot restore an SSH connection.",
+                        ctx,
+                    );
+                    return;
+                }
+                let shell = session.shell().shell_type();
+                let Some(command) =
+                    super::guardian_resume::ssh_command(ssh_arguments.as_slice(), shell)
+                else {
+                    self.fail_guarded_resume(
+                        "The original SSH connection details are unavailable.",
+                        ctx,
+                    );
+                    return;
+                };
+                self.set_guarded_resume_stage(
+                    GuardedResumeStage::WaitRemote,
+                    &command,
+                    ctx,
+                );
+            }
+            (GuardedResumeStage::WaitRemote, ResumeRoute::Ssh {
+                ssh_arguments,
+                hostname,
+                user,
+            }) => {
+                if !session.is_ssh() || session.is_local() {
+                    return;
+                }
+                let host = session.hostname() == hostname.as_str();
+                let user_ok = session.user() == user.as_str();
+                let args = session.ssh_arguments();
+                let args_ok = args.is_some_and(|actual| actual == ssh_arguments.as_slice());
+                if !host || !user_ok || !args_ok {
+                    self.guarded_resume_remote_observation = Some(if args.is_none()
+                        && host
+                        && user_ok
+                    {
+                        if pending.submitted_block.is_none() {
+                            "SshNoDispatch"
+                        } else if session.spawning_session_id().is_none() {
+                            "SshNoParent"
+                        } else {
+                            "SshArgsMissing"
+                        }
+                    } else {
+                        match (host, user_ok, args_ok) {
+                            (false, true, true) => "SshHostMismatch",
+                            (true, false, true) => "SshUserMismatch",
+                            (true, true, false) => "SshArgsMismatch",
+                            (false, false, true) => "SshHostUserMismatch",
+                            (false, true, false) => "SshHostArgsMismatch",
+                            (true, false, false) => "SshUserArgsMismatch",
+                            (false, false, false) => "SshAllMismatch",
+                            (true, true, true) => "SshReady",
+                        }
+                    });
+                    self.fail_guarded_resume(
+                        "The restored SSH session did not match the original route.",
+                        ctx,
+                    );
+                    return;
+                }
+                if !session.functions().contains("warpai") {
+                    self.guarded_resume_remote_observation = Some("SshMissingFunction");
+                    self.fail_guarded_resume(
+                        "Warpai control is unavailable on the remote shell.",
+                        ctx,
+                    );
+                    return;
+                }
+                self.prepare_guarded_remote_directory(session_id, session.shell().shell_type(), ctx);
+            }
+            #[cfg(windows)]
+            (GuardedResumeStage::WaitHost, ResumeRoute::Wsl { distribution, user }) => {
+                if !session.is_wsl() {
+                    if !(session.is_local() || session.is_msys2()) {
+                        self.guarded_resume_remote_observation = Some("WslUnexpectedSession");
+                    }
+                    return;
+                }
+                let distro = session.wsl_distro_name() == Some(distribution.as_str());
+                let user = session.user() == user.as_str();
+                let function = session.functions().contains("warpai");
+                if !distro || !user {
+                    self.guarded_resume_remote_observation = Some(if !distro {
+                        "WslDistroMismatch"
+                    } else {
+                        "WslUserMismatch"
+                    });
+                    self.fail_guarded_resume(
+                        "The restored WSL session did not match the original route.",
+                        ctx,
+                    );
+                    return;
+                }
+                if !function {
+                    self.guarded_resume_remote_observation = Some("WslMissingFunction");
+                    self.fail_guarded_resume(
+                        "Warpai control is unavailable in the WSL shell.",
+                        ctx,
+                    );
+                    return;
+                }
+                self.prepare_guarded_remote_directory(session_id, session.shell().shell_type(), ctx);
+            }
+            (GuardedResumeStage::ChangeDirectory, _) if self.guarded_resume_submitted => {
+                if self.active_block_session_id() != Some(session_id)
+                    || !self.guarded_resume_pending_command_ready(ctx)
+                {
+                    return;
+                }
+                let Some(id) = pending.submitted_block.as_ref() else {
+                    self.guarded_resume_remote_observation = Some("DirectoryNoDispatch");
+                    return;
+                };
+                let model = self.model.lock();
+                let blocks = model.block_list();
+                let prompt = blocks.active_block();
+                if prompt.session_id() != Some(session_id)
+                    || !prompt.has_received_precmd()
+                    || prompt.id() == id
+                {
+                    return;
+                }
+                let Some(completed) = blocks.block_with_id(id) else {
+                    self.guarded_resume_remote_observation = Some("DirectoryBlockMissing");
+                    return;
+                };
+                if completed.session_id() != Some(session_id) || !completed.is_done() {
+                    return;
+                }
+                let success = completed.exit_code().was_successful();
+                let at_root = prompt.pwd() == Some(&plan.root);
+                drop(model);
+                if success && at_root {
+                    self.guarded_resume_remote_observation = Some("DirectoryConfirmed");
+                    self.begin_guarded_resume_command(session.shell().shell_type(), ctx);
+                } else {
+                    self.guarded_resume_remote_observation = Some(if success {
+                        "DirectoryPromptMismatch"
+                    } else {
+                        "DirectoryFailed"
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn prepare_guarded_remote_directory(
+        &mut self,
+        session_id: SessionId,
+        shell: ShellType,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let Some(pending) = self.pending_guarded_resume.as_ref() else {
+            return;
+        };
+        // SessionBootstrapped precedes the first usable remote input prompt.
+        let model = self.model.lock();
+        let block = model.block_list().active_block();
+        if self.active_block_session_id() != Some(session_id)
+            || block.session_id() != Some(session_id)
+            || !block.has_received_precmd()
+        {
+            self.guarded_resume_remote_observation = Some("AwaitRemotePrompt");
+            return;
+        }
+        let at_root = block.pwd() == Some(&pending.plan.root);
+        drop(model);
+        if at_root {
+            self.guarded_resume_remote_observation = Some("VerifiedDirectory");
+            self.begin_guarded_resume_command(shell, ctx);
+        } else {
+            self.guarded_resume_remote_observation = Some("DirectoryQueued");
+            self.begin_guarded_change_directory(shell, ctx);
+        }
+    }
+
+    fn set_guarded_resume_stage(
+        &mut self,
+        stage: GuardedResumeStage,
+        command: &str,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if let Some(pending) = self.pending_guarded_resume.as_mut() {
+            pending.stage = stage;
+            pending.command = Some(command.trim().to_owned());
+            pending.submitted_block = None;
+        }
+        self.guarded_resume_submitted = false;
+        self.guarded_resume_last_stage = Some(stage.name());
+        self.arm_guarded_resume_timeout(ctx);
+        self.input.update(ctx, |input, ctx| {
+            input.cancel_pending_command(ctx);
+            input.replace_buffer_content("", ctx);
+        });
+        self.set_pending_command(command, ctx);
+        if self.guarded_resume_pending_command_ready(ctx) {
+            self.execute_pending_command((), ctx);
+        }
+    }
+
+    fn begin_guarded_change_directory(&mut self, shell: ShellType, ctx: &mut ViewContext<Self>) {
+        let Some(plan) = self.pending_guarded_resume.as_ref().map(|p| p.plan.clone()) else {
+            return;
+        };
+        let Some(command) = super::guardian_resume::cd_command(&plan.root, shell) else {
+            self.fail_guarded_resume("The original project directory is unavailable.", ctx);
+            return;
+        };
+        self.set_guarded_resume_stage(GuardedResumeStage::ChangeDirectory, &command, ctx);
+    }
+
+    fn begin_guarded_resume_command(&mut self, shell: ShellType, ctx: &mut ViewContext<Self>) {
+        let Some(plan) = self.pending_guarded_resume.as_ref().map(|p| p.plan.clone()) else {
+            return;
+        };
+        let command = super::guardian_resume::resume_command(plan.workload_id, shell);
+        self.set_guarded_resume_stage(GuardedResumeStage::ResumeSubmitted, &command, ctx);
+    }
+
+    fn guarded_resume_pending_command_ready(&self, ctx: &ViewContext<Self>) -> bool {
+        let Some(pending) = self.pending_guarded_resume.as_ref() else {
+            return true;
+        };
+        let Some(session) = self
+            .active_block_session_id()
+            .and_then(|id| self.sessions.as_ref(ctx).get(id))
+        else {
+            return false;
+        };
+        match (pending.stage, &pending.plan.route) {
+            (
+                GuardedResumeStage::ChangeDirectory | GuardedResumeStage::ResumeSubmitted,
+                ResumeRoute::Local,
+            ) => session.is_local() && session.functions().contains("warpai"),
+            (GuardedResumeStage::WaitRemote, ResumeRoute::Ssh { .. }) => {
+                (session.is_local() || session.is_wsl() || session.is_msys2())
+                    && !session.is_ssh()
+                    && session.functions().contains("ssh")
+            }
+            (
+                GuardedResumeStage::ChangeDirectory | GuardedResumeStage::ResumeSubmitted,
+                ResumeRoute::Ssh {
+                    ssh_arguments,
+                    hostname,
+                    user,
+                },
+            ) => {
+                session.is_ssh()
+                    && !session.is_local()
+                    && session.hostname() == hostname.as_str()
+                    && session.user() == user.as_str()
+                    && session
+                        .ssh_arguments()
+                        .is_some_and(|actual| actual == ssh_arguments.as_slice())
+                    && session.functions().contains("warpai")
+            }
+            #[cfg(windows)]
+            (
+                GuardedResumeStage::ChangeDirectory | GuardedResumeStage::ResumeSubmitted,
+                ResumeRoute::Wsl { distribution, user },
+            ) => {
+                session.is_wsl()
+                    && session.wsl_distro_name() == Some(distribution.as_str())
+                    && session.user() == user.as_str()
+                    && session.functions().contains("warpai")
+            }
+            _ => false,
+        }
+    }
+
+    fn handle_guarded_resume_pending_result(
+        &mut self,
+        success: Option<bool>,
+        completed_command: &str,
+        block_id: &BlockId,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if !self.guarded_resume_submitted {
+            return;
+        }
+        let Some(pending) = self.pending_guarded_resume.as_ref() else {
+            return;
+        };
+        let Some(expected_command) = pending.command.as_deref() else {
+            return;
+        };
+        let stage = pending.stage;
+        // A wrapped grid can lose command text. Only the submitted block and
+        // a prompt at the resolved root can independently prove a successful cd.
+        if !guarded_stage_command_matches(expected_command, completed_command)
+            && !(stage == GuardedResumeStage::ChangeDirectory
+                && success == Some(true)
+                && pending.submitted_block.as_ref() == Some(block_id)
+                && self.model.lock().block_list().active_block().pwd() == Some(&pending.plan.root))
+        {
+            return;
+        }
+        match stage {
+            GuardedResumeStage::ChangeDirectory => match success {
+                Some(true) => {
+                    let Some(shell) = self.active_session_shell_type(ctx) else {
+                        self.fail_guarded_resume("The restored shell is unavailable.", ctx);
+                        return;
+                    };
+                    self.begin_guarded_resume_command(shell, ctx);
+                }
+                Some(false) => {
+                    self.fail_guarded_resume(
+                        "Could not change to the original project directory.",
+                        ctx,
+                    );
+                }
+                None => {}
+            },
+            GuardedResumeStage::WaitRemote => {
+                if success == Some(false) {
+                    self.fail_guarded_resume(
+                        "The managed shell could not be opened.",
+                        ctx,
+                    );
+                }
+            }
+            GuardedResumeStage::ResumeSubmitted => {
+                if success.is_some() {
+                    let attached = self.model.lock().has_guarded_task_attachment();
+                    self.clear_guarded_resume(ctx);
+                    if !attached && success == Some(false) {
+                        ctx.emit(Event::ShowToast {
+                            message: "The guarded process could not be resumed.".to_owned(),
+                            flavor: ToastFlavor::Error,
+                        });
+                    }
+                    ctx.notify();
+                }
+            }
+            GuardedResumeStage::WaitHost => {}
         }
     }
 
@@ -14392,8 +15015,18 @@ impl TerminalView {
     pub fn is_login_shell_bootstrapped(&self) -> bool {
         self.is_login_shell_bootstrapped
     }
+    pub(crate) fn guarded_resume_diagnostics(&self) -> (Option<&'static str>, Option<&'static str>, bool, Option<&'static str>) {
+        (
+            self.guarded_resume_last_stage,
+            self.guarded_resume_failure,
+            self.guarded_resume_submitted,
+            self.guarded_resume_remote_observation,
+        )
+    }
+
     pub fn has_pending_command_or_awaiting_completion(&self, ctx: &AppContext) -> bool {
-        self.awaiting_pending_command_completion
+        self.pending_guarded_resume.is_some()
+            || self.awaiting_pending_command_completion
             || !self.pending_command_queue.is_empty()
             || self.input.as_ref(ctx).has_pending_command()
     }
@@ -15540,7 +16173,9 @@ impl TerminalView {
             }
 
             let current_shell = model.shell_launch_state().available_shell();
-            let pane_context_menu_items = self.pane_context_menu_items(current_shell, ctx);
+            let guarded_attached = model.has_guarded_task_attachment();
+            let pane_context_menu_items =
+                self.pane_context_menu_items(current_shell, guarded_attached, ctx);
             // Only add the separator if there's something before and after it.
             if !items.is_empty() && !pane_context_menu_items.is_empty() {
                 items.push(MenuItem::Separator);
@@ -15574,6 +16209,16 @@ impl TerminalView {
                 ))
                 .into_item(),
         )
+    }
+
+    fn detach_guarded_task_menu_item(ctx: &AppContext) -> MenuItem<TerminalAction> {
+        MenuItemFields::new(warpui::localization::text("Detach guarded task"))
+            .with_on_select_action(TerminalAction::DetachGuardedTask)
+            .with_key_shortcut_label(keybinding_name_to_display_string(
+                "terminal:detach_guarded_task",
+                ctx,
+            ))
+            .into_item()
     }
 
     fn copy_prompt_menu_items(
@@ -15626,6 +16271,7 @@ impl TerminalView {
     fn pane_context_menu_items(
         &self,
         shell: Option<AvailableShell>,
+        guarded_attached: bool,
         ctx: &mut ViewContext<Self>,
     ) -> Vec<MenuItem<TerminalAction>> {
         let mut items = vec![];
@@ -15661,6 +16307,13 @@ impl TerminalView {
                     ))
                     .into_item(),
             ]);
+        }
+
+        if guarded_attached {
+            if !items.is_empty() {
+                items.push(MenuItem::Separator);
+            }
+            items.push(Self::detach_guarded_task_menu_item(ctx));
         }
 
         let pane_state = self.split_pane_state(ctx);
@@ -15779,6 +16432,9 @@ impl TerminalView {
                         .into_item(),
                 );
             }
+            if self.model.lock().has_guarded_task_attachment() {
+                items.extend([MenuItem::Separator, Self::detach_guarded_task_menu_item(ctx)]);
+            }
             if let Some(edit_menu_item) = edit_menu_item {
                 items.extend([MenuItem::Separator, edit_menu_item]);
             }
@@ -15792,6 +16448,9 @@ impl TerminalView {
             if !current_prompt_menu_items.is_empty() {
                 items.push(MenuItem::Separator);
                 items.extend(current_prompt_menu_items);
+            }
+            if self.model.lock().has_guarded_task_attachment() {
+                items.extend([MenuItem::Separator, Self::detach_guarded_task_menu_item(ctx)]);
             }
             if let Some(edit_menu_item) = edit_menu_item {
                 items.extend([MenuItem::Separator, edit_menu_item]);
@@ -15950,7 +16609,9 @@ impl TerminalView {
         }
         // Section 5: All Pane related
         let current_shell = model.shell_launch_state().available_shell();
-        let pane_context_menu_items = self.pane_context_menu_items(current_shell, ctx);
+        let guarded_attached = model.has_guarded_task_attachment();
+        let pane_context_menu_items =
+            self.pane_context_menu_items(current_shell, guarded_attached, ctx);
         if !pane_context_menu_items.is_empty() {
             items.push(MenuItem::Separator);
             items.extend(pane_context_menu_items);
@@ -16099,7 +16760,9 @@ impl TerminalView {
             menu_items.extend(self.session_sharing_context_menu_items(&model, false));
         }
         let current_shell = model.shell_launch_state().available_shell();
-        let mut pane_context_menu_items = self.pane_context_menu_items(current_shell, ctx);
+        let guarded_attached = model.has_guarded_task_attachment();
+        let mut pane_context_menu_items =
+            self.pane_context_menu_items(current_shell, guarded_attached, ctx);
         if !menu_items.is_empty() && !pane_context_menu_items.is_empty() {
             menu_items.push(MenuItem::Separator);
         }
@@ -19611,6 +20274,24 @@ impl TerminalView {
             self.focus_terminal(ctx);
         }
 
+        if let Some(pending) = self.pending_guarded_resume.as_mut() {
+            let matches = pending.command.as_deref() == Some(event.command.trim());
+            pending.submitted_block = matches.then(|| self.model.lock().block_list().active_block_id().clone());
+            if pending.stage == GuardedResumeStage::ChangeDirectory {
+                self.guarded_resume_remote_observation = Some(if matches {
+                    "DirectoryDispatched"
+                } else {
+                    "DirectoryDispatchMismatch"
+                });
+            }
+            if let (GuardedResumeStage::WaitRemote, ResumeRoute::Ssh { ssh_arguments, .. }) =
+                (pending.stage, &pending.plan.route)
+            {
+                // ssh_command already verified round-trip parsing in the source shell.
+                let launch = matches.then_some((event.session_id, ssh_arguments.as_slice()));
+                self.sessions.update(ctx, |sessions, _| sessions.set_guarded_ssh(launch));
+            }
+        }
         ctx.emit(Event::ExecuteCommand(event.clone()));
 
         if self.block_onboarding_active {
@@ -24233,6 +24914,7 @@ impl TypedActionView for TerminalView {
             | ShowInFileExplorer(_)
             | OpenFileInWarp(_)
             | CtrlD
+            | DetachGuardedTask
             | CtrlC
             | ClearSelectionsWhenShellMode
             | Close
@@ -24586,6 +25268,11 @@ impl TypedActionView for TerminalView {
             KeyDown(chars) => self.keydown_on_terminal(chars, ctx),
             TypedCharacters(chars) => self.typed_characters_on_terminal(chars, ctx),
             CtrlD => self.ctrl_d(ctx),
+            DetachGuardedTask => {
+                if self.model.lock().has_guarded_task_attachment() {
+                    self.write_to_pty(&warp_agent_bus::companion_ctl::DETACH_INPUT[..], ctx);
+                }
+            }
             CtrlC => self.handle_ctrl_c_input_event(0, ctx),
             ClearSelectionsWhenShellMode => self.clear_selections_when_shell_mode(ctx),
             ContextMenu(context_action) => self.context_menu_action(context_action, ctx),
@@ -25997,6 +26684,9 @@ impl View for TerminalView {
 
         if model_lock.is_alt_screen_active() {
             context.set.insert("AltScreen");
+        }
+        if model_lock.has_guarded_task_attachment() {
+            context.set.insert("GuardedTaskAttached");
         }
 
         let active_block = model_lock.block_list().active_block();

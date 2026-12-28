@@ -1,4 +1,54 @@
 {
+  "Keep": ["保活", "保留執行"],
+  "Unkeep": ["取消保活", "取消保留"],
+  "Stops on disconnect": ["断开后将停止", "中斷連線後將停止"],
+  "Retention not confirmed. Keep the original pane open.": ["未确认保活状态，请勿关闭原面板。", "未確認保留狀態，請勿關閉原面板。"],
+  "Kept alive": ["已保活", "已保留執行"],
+  "Manage processes": ["管理进程", "管理程序"],
+  "New process": ["新建进程", "新增程序"],
+  "Command and arguments": ["命令及参数", "指令與參數"],
+  "Run in background": ["后台运行", "背景執行"],
+  "Invalid command or name": ["命令或名称无效", "指令或名稱無效"],
+  "Local account": ["本机账户", "本機帳戶"],
+  "Warpai Processes": ["Warpai 进程", "Warpai 程序"],
+  "No guarded processes": ["没有守护进程", "沒有受守護的程序"],
+  "Unknown process": ["未知进程", "未知程序"],
+  "New task name": ["新任务名称", "新工作名稱"],
+  "Invalid task name": ["任务名称无效", "工作名稱無效"],
+  "Could not open guarded process": ["无法接回守护进程", "無法接回受守護的程序"],
+  "Guarded process command failed": ["守护进程操作失败", "受守護的程序操作失敗"],
+  "Guarded processes unavailable": ["守护进程暂不可用", "受守護的程序暫時無法使用"],
+  "Stop task": ["停止任务", "停止工作"],
+  "Logs": ["日志", "記錄"],
+  "Resume": ["恢复", "繼續"],
+  "Stop": ["停止", "停止"],
+  "Attached": ["已连接", "已連接"],
+  "Detached": ["已分离", "已分離"],
+  "Kept": ["已保活", "已保留"],
+  "Not kept": ["未保活", "未保留"],
+  "Agent alias: {}": ["Agent 别名：{}", "Agent 別名：{}"],
+  "Updating process…": ["正在更新进程…", "正在更新程序…"],
+  "Resuming process…": ["正在接回进程…", "正在接回程序…"],
+  "Loading processes…": ["正在加载进程…", "正在載入程序…"],
+  "Refreshing process state…": ["正在刷新进程状态…", "正在重新整理程序狀態…"],
+  "Process state is unavailable.": ["进程状态不可用。", "程序狀態不可用。"],
+  "Logs are unavailable for this process.": ["此进程无法查看日志。", "此程序無法查看記錄。"],
+  "Guardian is unavailable on this host.": ["此主机上的 Guardian 不可用。", "此主機上的 Guardian 無法使用。"],
+  "This process is outside a managed terminal.": ["此进程不在受管终端内。", "此程序不在受管終端內。"],
+  "More than one process matches.": ["有多个进程匹配。", "有多個程序符合。"],
+  "The process or connection changed.": ["进程或连接已变化。", "程序或連線已變更。"],
+  "Update Companion to manage this process.": ["请更新 Companion 以管理此进程。", "請更新 Companion 以管理此程序。"],
+  "Retention status is unknown. Keep the pane open.": ["保活状态未知，请保持面板打开。", "保留狀態未知，請保持面板開啟。"],
+  "The selected process is no longer valid.": ["所选进程已失效。", "所選程序已失效。"],
+  "Permission denied.": ["权限被拒绝。", "權限遭到拒絕。"],
+  "The host has reached its managed process limit.": ["主机已达到受管进程数量上限。", "主機已達到受管程序數量上限。"],
+  "The process changed before the request completed.": ["请求完成前进程已发生变化。", "請求完成前程序已發生變化。"],
+  "The process request could not be completed.": ["无法完成进程请求。", "無法完成程序請求。"],
+  "Stop was requested, but the process is still running.": ["已请求停止，但进程仍在运行。", "已請求停止，但程序仍在執行。"],
+  "Stop status is unknown. Check the process list before retrying.": ["停止状态未知，请先检查进程列表再重试。", "停止狀態未知，請先檢查程序清單再重試。"],
+  "Stopping…": ["正在停止…", "正在停止…"],
+  "The remote save could not be confirmed. Reconnect and save explicitly to check it.": ["无法确认远程保存结果。请重新连接，然后手动保存以核验结果。", "無法確認遠端儲存結果。請重新連線，然後手動儲存以核驗結果。"],
+  "The remote file changed during the interrupted save. Review it before replacing the draft.": ["远程文件在保存中断期间发生了变化。请先查看远程内容，再决定是否替换草稿。", "遠端檔案在儲存中斷期間發生了變化。請先查看遠端內容，再決定是否取代草稿。"],
   "Archived": ["已归档", "已封存"],
   "Delete this completed task and its evidence permanently. Referenced tasks and unread messages are protected.": ["永久删除此已结束的任务及其证据。被引用的任务和未读消息受到保护。", "永久刪除此已結束的工作及其證據。被引用的工作及未讀訊息受到保護。"],
   "Evidence": ["证据", "證據"],
@@ -331,6 +381,10 @@
   "Uses the current agy login (requires 1.1.11 or newer)": [
     "使用当前的 agy 登录账号（需要 1.1.11 或更新版本）",
     "使用目前的 agy 登入帳號（需要 1.1.11 或更新版本）"
+  ],
+  "Uses the current Hermes CLI provider": [
+    "使用当前 Hermes CLI 配置的服务商",
+    "使用目前 Hermes CLI 設定的服務商"
   ],
   "Uses the current Qoder CLI login on this computer": [
     "使用此电脑上当前登录的 Qoder CLI 账号",
@@ -2888,6 +2942,10 @@
   "Description": [
     "描述",
     "說明"
+  ],
+  "Detach guarded task": [
+    "分离守护任务",
+    "分離守護工作"
   ],
   "Diagnostic": [
     "诊断",
@@ -7384,6 +7442,26 @@
   "Restricted due to payment issue": [
     "因付款问题而受限",
     "因付款問題而受限"
+  ],
+  "Cancel task": [
+    "取消任务",
+    "取消任務"
+  ],
+  "The original session is offline. You can cancel this task directly. Its progress is saved and the process may still be running.": [
+    "原会话已离线，可直接取消任务。已记录的进度会保留，进程可能仍在运行。",
+    "原工作階段已離線，可直接取消任務。已記錄的進度會保留，程序可能仍在執行。"
+  ],
+  "Last saved progress": [
+    "最近保存的进度",
+    "最近儲存的進度"
+  ],
+  "Submitted result": [
+    "已提交的结果",
+    "已提交的結果"
+  ],
+  "Failure reason": [
+    "失败原因",
+    "失敗原因"
   ],
   "Result and review": [
     "结果与审查",

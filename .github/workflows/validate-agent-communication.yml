@@ -35,7 +35,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: agent-communication-${{ github.ref }}-${{ inputs.protocol_only }}-${{ inputs.check_app }}-${{ inputs.capture_ui }}-${{ inputs.native_windows_only }}
+  group: agent-communication-${{ github.ref }}-${{ inputs.protocol_only }}-${{ inputs.check_app }}-${{ inputs.capture_ui }}-${{ inputs.native_windows_only }}-${{ inputs.network_only }}-${{ inputs.windows_only }}-${{ inputs.wsl_acceptance }}
   cancel-in-progress: true
 jobs:
   system-network:
@@ -151,6 +151,10 @@ jobs:
         run: cargo test -p warp-agent-bus --lib representative_history_pages_within_budget_and_preserves_live_work --locked -- --ignored --nocapture
   windows:
     if: ${{ !inputs.network_only && (inputs.native_windows_only || !inputs.protocol_only || inputs.capture_ui || inputs.check_app || inputs.wsl_acceptance) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ${{ fromJSON(inputs.native_windows_only && '["en","zh-Hans","zh-Hant"]' || '["all"]') }}
     runs-on: windows-latest
     env:
       GIT_RELEASE_TAG: v1.6.5
@@ -209,6 +213,7 @@ jobs:
           find target/debug/deps -maxdepth 1 -type f \( -name 'managed_agent-*' -o -name 'readiness-*' \) -delete
           cargo test -p warp-agent-bus --test managed_agent --test readiness --test ssh_companion --no-run --locked
       - name: Upload tested native bridge
+        if: ${{ matrix.language == 'all' || matrix.language == 'en' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Warpai-agent-bridge-Windows-debug
@@ -253,6 +258,7 @@ jobs:
           cargo test -p warpai --lib terminal::view::wsl_peer::tests --locked
           cargo test -p warpai --lib native_bootstrap_reports_remote_shell_pid_on_every_desktop --locked
           cargo test -p warpai --lib remote_powershell_bootstrap --locked
+          cargo test -p warpai --lib parse_guarded_task_attachment_lifetime --locked
           cargo test -p warpai --lib subshell_init_scripts_enable_raw_input_for_injected_bootstrap --locked
           cargo test -p warpai --lib windows_ssh_powershell_seed_is_minified --locked
           cargo test -p warp_terminal remote_powershell_completions_follow_host_os --locked
@@ -266,6 +272,7 @@ jobs:
           cargo test -p warpai --lib release_updates::tests --locked
           cargo test -p warpai --lib agent_usage:: --locked
           cargo test -p warpai --lib terminal::cli_agent_sessions:: --locked
+          cargo test -p warpai --lib --locked -- terminal::cli_agent:: guardian_resume:: guarded_resume_ guarded_ssh_ guarded_wsl_
           cargo test -p warpai --lib native_agent_screen_keeps_cursor_rows --locked
           cargo test -p warpai --lib verified_wsl_setup_invalidates_cached_selection --locked
           cargo test -p warpai --lib expanding_root_never_schedules_ancestor_directories_outside_root --locked
@@ -279,13 +286,23 @@ jobs:
           cargo test -p warpai --lib file_location_respects_remote_path_flavor --locked
       - name: Prepare disposable WSL2
         if: ${{ inputs.wsl_acceptance }}
+        timeout-minutes: 10
         uses: Vampire/setup-wsl@d1da7f2c0322a5ee4f24975344f67fc0f5baf364 # v7.0.0
         with:
           distribution: Ubuntu-22.04
           wsl-version: 2
           set-as-default: 'false'
           wsl-shell-user: root
-          additional-packages: build-essential protobuf-compiler pkg-config libssl-dev zlib1g-dev git git-lfs curl
+      - name: Install WSL build dependencies
+        if: ${{ inputs.wsl_acceptance }}
+        timeout-minutes: 20
+        shell: wsl-bash_Ubuntu-22.04 {0}
+        run: |
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt=(apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=30)
+          "${apt[@]}" -o Acquire::Languages=none -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false update
+          "${apt[@]}" install -y --no-install-recommends build-essential protobuf-compiler pkg-config libssl-dev zlib1g-dev git git-lfs curl
       - name: Build source-matched Linux Companion inside Windows WSL
         if: ${{ inputs.wsl_acceptance }}
         shell: wsl-bash_Ubuntu-22.04 {0}
@@ -299,7 +316,7 @@ jobs:
           WARP_TEST_WSL_ROOT: /home/warpai-test/project spaces 多语言
           WARP_TEST_WSL_COMPANION: /home/warpai-test/.config/warpai/wsl/bin/warpai-wsl-companion
         run: |
-          cargo test -p warp-agent-bus --test wsl_workspace --locked -- --ignored --nocapture
+          cargo test -p warp-agent-bus --test wsl_workspace --locked -- --ignored --nocapture --test-threads=1
           if ($LASTEXITCODE -ne 0) { throw 'Real WSL workspace acceptance failed' }
       - name: Build Windows native review executable
         if: ${{ inputs.capture_ui || inputs.native_windows_only }}
@@ -339,7 +356,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Bundled WSL installation acceptance failed' }
       - name: Capture Windows static collaboration UI
         if: ${{ inputs.capture_ui || inputs.native_windows_only }}
-        timeout-minutes: 30
+        timeout-minutes: 45
         shell: pwsh
         env:
           WARP_COLLABORATION_CAPTURE: ${{ runner.temp }}/collaboration-ui-windows
@@ -353,7 +370,9 @@ jobs:
           }
           $ordinaryMigrationMarker = Join-Path $env:USERPROFILE '.config/warpai/.legacy-migration-complete'
           $ordinaryMigrationExisted = Test-Path -LiteralPath $ordinaryMigrationMarker
-          & python script/verify-ssh-file-tools.py --capture "$PWD/target/debug/warpai.exe" --languages en zh-Hans zh-Hant 1> "$env:RUNNER_TEMP/collaboration-capture.stdout.log" 2> "$env:RUNNER_TEMP/collaboration-capture.stderr.log"
+          $languages = @('en', 'zh-Hans', 'zh-Hant')
+          if ('${{ matrix.language }}' -ne 'all') { $languages = @('${{ matrix.language }}') }
+          & python script/verify-ssh-file-tools.py --capture "$PWD/target/debug/warpai.exe" --languages @languages 1> "$env:RUNNER_TEMP/collaboration-capture.stdout.log" 2> "$env:RUNNER_TEMP/collaboration-capture.stderr.log"
           $captureExitCode = $LASTEXITCODE
           if (!$ordinaryMigrationExisted -and (Test-Path -LiteralPath $ordinaryMigrationMarker)) { throw "Native capture migrated ordinary user data" }
           New-Item -ItemType Directory -Path $env:WARP_COLLABORATION_CAPTURE -Force | Out-Null
@@ -368,20 +387,20 @@ jobs:
           # 256 fixed checkpoints include native memory navigation and restore confirmation.
           $expectedImages = $fixtureCount * 8 + 256
           if ('${{ inputs.wsl_acceptance }}' -eq 'true') { $expectedImages += 9 }
-          $expectedImages *= 3
+          $expectedImages *= $languages.Count
           if ($images.Count -ne $expectedImages -or @($images | Where-Object Length -eq 0).Count -ne 0) { throw "Expected $expectedImages nonempty native PNGs; found $($images.Count)" }
       - name: Upload Windows native UI captures
         if: ${{ always() && (inputs.capture_ui || inputs.native_windows_only) }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: Warpai-collaboration-native-captures-Windows
+          name: Warpai-collaboration-native-captures-Windows${{ inputs.native_windows_only && format('-{0}', matrix.language) || '' }}
           path: |
             ${{ runner.temp }}/collaboration-ui-windows/**/*.png
             ${{ runner.temp }}/collaboration-ui-windows/diagnostic.json
           if-no-files-found: warn
           retention-days: 7
       - name: Save Windows native Rust outputs
-        if: ${{ !cancelled() && steps.native-cache.outcome == 'success' && steps.native-cache.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && (!inputs.wsl_acceptance || (success() && (!inputs.protocol_only || inputs.check_app || inputs.capture_ui || inputs.native_windows_only))) && steps.native-cache.outcome == 'success' && steps.native-cache.outputs.cache-hit != 'true' }}
         timeout-minutes: 15
         continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -474,6 +493,7 @@ jobs:
           cargo test -p warpai --lib terminal::view::wsl_peer::tests --locked
           cargo test -p warpai --lib native_bootstrap_reports_remote_shell_pid_on_every_desktop --locked
           cargo test -p warpai --lib remote_powershell_bootstrap --locked
+          cargo test -p warpai --lib parse_guarded_task_attachment_lifetime --locked
           cargo test -p warpai --lib subshell_init_scripts_enable_raw_input_for_injected_bootstrap --locked
           cargo test -p warpai --lib windows_ssh_powershell_seed_is_minified --locked
           cargo test -p warp_terminal remote_powershell_completions_follow_host_os --locked
@@ -504,6 +524,7 @@ jobs:
           cargo test -p warpai --lib release_updates::tests --locked
           cargo test -p warpai --lib agent_usage:: --locked
           cargo test -p warpai --lib terminal::cli_agent_sessions:: --locked
+          cargo test -p warpai --lib --locked -- terminal::cli_agent:: guardian_resume:: guarded_resume_ guarded_ssh_ guarded_wsl_
           cargo test -p warpai --lib native_agent_screen_keeps_cursor_rows --locked
           cargo test -p warpai --lib verified_wsl_setup_invalidates_cached_selection --locked
           cargo test -p warpai --lib expanding_root_never_schedules_ancestor_directories_outside_root --locked

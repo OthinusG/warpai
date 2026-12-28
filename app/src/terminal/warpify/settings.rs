@@ -374,8 +374,9 @@ impl WarpifySettings {
         false
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     pub(crate) fn is_interactive_wsl_command(command: &str) -> bool {
+        let command = command.trim();
         if command.chars().any(|c| c.is_control() || "$`;|&<>()".contains(c)) { return false; }
         let Some(words) = shlex::split(command) else { return false; };
         if !words.first().is_some_and(|word| word.eq_ignore_ascii_case("wsl") || word.eq_ignore_ascii_case("wsl.exe")) { return false; }

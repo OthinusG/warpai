@@ -1,0 +1,45 @@
+id = "commandcode"
+version = "2026.12.26.1"
+min_engine_version = 1
+updated_at = "2026-12-26T00:00:00Z"
+aliases = ["cmd"]
+
+[[rules]]
+id = "permission_choices"
+state = "waiting"
+priority = 300
+region = "bottom_non_empty_lines(14)"
+visible = true
+any = [
+  { contains = ["yes, don't ask again", "no"] },
+  { contains = ["waiting for your approval"] },
+  { contains = ["waiting for shell command permission"] },
+  { contains = ["waiting for tool permission"] },
+  { contains = ["waiting for file edit permission"] },
+  { contains = ["正在等待文件编辑权限"] },
+  { contains = ["正在等待 shell 命令权限"] },
+  { contains = ["正在等待工具权限"] },
+]
+
+[[rules]]
+id = "spinner_working"
+state = "running"
+priority = 100
+region = "bottom_non_empty_lines(8)"
+visible = true
+any = [
+  { contains = ["esc to interrupt"] },
+  { contains = ["esc 中断"] },
+  { line_regex = ['^\s*[\u2800-\u28FF✳✻✽✢✶✦]\s+\p{Alphabetic}.*(…|\.\.\.)'] },
+]
+
+[[rules]]
+id = "question_reply"
+state = "waiting"
+priority = 320
+region = "bottom_non_empty_lines(10)"
+visible = true
+any = [
+  { contains = ["waiting for your answer"] },
+  { contains = ["正在等待你的回答"] },
+]

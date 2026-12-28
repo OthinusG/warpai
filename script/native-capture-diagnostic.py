@@ -32,26 +32,26 @@ def main() -> None:
     parser.add_argument("--exit-code", type=int, required=True)
     args = parser.parse_args()
     source = Path(__file__).resolve().parents[1] / "app/src/agent_communication/panel.rs"
+    panel_source = source.read_text(encoding="utf-8") + source.with_name("panel_processes.rs").read_text(encoding="utf-8")
     log = "\n".join(log.read_text(errors="replace") for log in args.log)
     for checkpoint in args.output.parent.rglob("checkpoint-assertion.txt"):
         log += "\nNative checkpoint failed: " + checkpoint.read_text(errors="replace")
     panic_records = "\n".join(checkpoint.read_text(errors="replace") for checkpoint in args.output.parent.rglob("checkpoint-panic.txt"))
-    for name in ["checkpoint-panic.txt", "checkpoint-singleton.txt", "checkpoint-agent-projection.txt", "checkpoint-deadline.txt", "checkpoint-tree.txt", "checkpoint-worktree.txt", "checkpoint-worktree-creation.txt", "checkpoint-worktree-error.txt", "checkpoint-private-git.txt", "checkpoint-private-git-runner.txt"]:
+    for name in ["checkpoint-panic.txt", "checkpoint-singleton.txt", "checkpoint-agent-projection.txt", "checkpoint-deadline.txt", "checkpoint-tree.txt", "checkpoint-worktree.txt", "checkpoint-worktree-creation.txt", "checkpoint-worktree-error.txt", "checkpoint-private-git.txt", "checkpoint-private-git-runner.txt", "checkpoint-wsl-phase.txt", "checkpoint-guardian-resume.txt"]:
         for checkpoint in args.output.parent.rglob(name):
             log += "\n" + checkpoint.read_text(errors="replace")
     locations = sorted({location for location in re.findall(r"((?:app|crates)/[A-Za-z0-9_./-]+\.rs:\d+:\d+)", panic_records.replace("\\", "/")) if (source.parents[3] / location.rsplit(":", 2)[0]).is_file()})
     diagnostic = {
         "source": os.environ.get("GITHUB_SHA", "local"),
         "exit_code": args.exit_code,
-        "history_corners": [dict(zip(["top", "bottom", "min", "max", "radius", "top_visible", "bottom_visible"], [float(value) for value in values[:5]] + [value == "true" for value in values[5:]])) for values in dict.fromkeys(re.findall(r"^Native history corners: top=(-?\d{1,8}\.\d{5}), bottom=(-?\d{1,8}\.\d{5}), min=(-?\d{1,8}\.\d{5}), max=(-?\d{1,8}\.\d{5}), radius=(\d{1,5}\.\d{5}), top_visible=(true|false), bottom_visible=(true|false)$", log, re.MULTILINE))][:64],
         "ssh_master_alive": [value == "True" for value in re.findall(r"^Owned SSH master alive after capture: (True|False)$", log, re.MULTILINE)],
         "fixture_stages": re.findall(r"^Owned SSH fixture stage: (prepare|connect|sftp|direct-tests|jump-tests|installed-tests|capture)\r?$", log, re.MULTILINE),
         "fixture_exceptions": sorted(set(re.findall(r"^(?:subprocess\.)?(TimeoutExpired|CalledProcessError|UnicodeDecodeError|UnicodeEncodeError|FileNotFoundError|PermissionError|RuntimeError|AssertionError):", log, re.MULTILINE))),
         "fixture_trace_lines": [int(line) for line in re.findall(r'File "[^"\n]*[\\/]verify-ssh-file-tools\.py", line (\d{1,4}),', log)],
         "fixture_test_failures": failed_fixture_tests((source.parents[3] / "crates/agent_bus/tests/ssh_companion.rs").read_text(encoding="utf-8"), log),
         "fixture_panic_locations": sorted(set(re.findall(r"(crates/agent_bus/tests/ssh_companion\.rs:\d{1,5}:\d{1,4})", log.replace("\\", "/")))),
-        "failed_steps": failed_steps(source.read_text(encoding="utf-8"), log),
-        "failed_assertions": failed_assertions(source.read_text(encoding="utf-8"), log),
+        "failed_steps": failed_steps(panel_source, log),
+        "failed_assertions": failed_assertions(panel_source, log),
         "connection_errors": sorted(set(re.findall(r"Native SSH file failure: (InvalidProfile|SshUnavailable|SshAuthenticationUnavailable|ConnectionLost|IncompatibleVersion|StaleAttachment|CompanionUnavailable|FeatureUnavailable|InvalidInput|Conflict|CapacityExceeded|PermissionDenied|NotFound)\b", log))),
         "remote_trees": [dict(zip(["active", "current", "selected", "attached", "error", "roots", "entries"], [value == "true" for value in values[:5]] + [int(value) for value in values[5:]])) for values in re.findall(r"Native SSH tree: active=(true|false), current=(true|false), selected=(true|false), attached=(true|false), error=(true|false), roots=(\d{1,6}), entries=(\d{1,6})\b", log)],
         "worktree_states": [dict(zip(["connected", "form", "joined", "team", "main", "submitting", "query_error", "git_rev_parse", "git_registry"], [value == "true" for value in values[:6]] + [int(value) for value in values[6:]])) for values in re.findall(r"Native Worktree: connected=(true|false), form=(true|false), joined=(true|false), team=(true|false), main=(true|false), submitting=(true|false), query_error=(\d{1,2}), git_rev_parse=(-?\d{1,3}), git_registry=(-?\d{1,3})\b", log)],
@@ -64,6 +64,26 @@ def main() -> None:
         "singleton_references": [dict(model=model, present=present == "true", matching=matching == "true") for model, present, matching in re.findall(r"^Native unavailable singleton: ([A-Za-z_][A-Za-z0-9_]*::[A-Za-z0-9_:<>, &\[\]();]{1,1000}) present=(true|false) matching=(true|false)$", log, re.MULTILINE)],
         "agent_projection": [dict(zip(["connected", "remote", "project_uuid", "fixture", "online", "renamed", "run_uuid"], [value == "true" for value in values])) for values in re.findall(r"Native Agent projection: connected=(true|false), remote=(true|false), project_uuid=(true|false), fixture=(true|false), online=(true|false), renamed=(true|false), run_uuid=(true|false)\b", log)],
         "deadline_exceeded": bool(re.search(r"Native collaboration capture exceeded its \d+-second deadline", log)),
+        "wsl_phases": sorted(set(re.findall(
+            r"^Native WSL capture phase: (start-terminal|configure-guest|seed-guest-session|wait-for-guest-selection|open-guest-explorer|check-local-collaboration|return-to-guest-pane|start-guarded-process|resume-guarded-process|check-guest-settings)$",
+            log, re.MULTILINE,
+        ))),
+        "resume_exit": [dict(code=int(code), category=category) for code, category in re.findall(
+            r"^Native resume exit: code=(-?\d{1,10}), category=(permission|connection|guardian|session|terminal|ssh|other)$",
+            log, re.MULTILINE,
+        )],
+        "guardian_resume": [dict(
+            scope=scope, attempt=int(attempt),
+            **dict(zip(("split", "focus", "source", "pending", "attached", "pid", "writer_busy"),
+                       (value == "true" for value in flags))),
+        ) for scope, attempt, *flags in re.findall(
+            r"^Native guardian resume: scope=(SSH|WSL), attempt=([12]), split=(true|false), focus=(true|false), source=(true|false), pending=(true|false), attached=(true|false), pid=(true|false), writer_busy=(true|false)$",
+            log, re.MULTILINE,
+        )],
+        "guardian_resume_detail": [dict(stage=stage, failure=failure, submitted=submitted == "true", observation=observation) for stage, failure, submitted, observation in re.findall(
+            r"^Native guardian resume detail: stage=([A-Za-z]+) failure=([^\r\n]*?) submitted=(true|false) observation=([A-Za-z]+)$",
+            log, re.MULTILINE,
+        )],
         "remote_editors": [dict(zip(["source", "cache", "loaded"], [value == "true" for value in values])) for values in re.findall(r"Remote editor diagnostic: source=(true|false), cache=(true|false), loaded=(true|false)", log)],
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)

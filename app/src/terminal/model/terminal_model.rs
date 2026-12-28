@@ -462,6 +462,8 @@ pub struct TerminalModel {
     pub blocklist_has_been_cleared: bool,
 
     alt_screen_active: bool,
+    guarded_task_attached: bool,
+    guarded_task_id: Option<String>,
 
     /// Stack of saved window titles. When a title is popped from this stack, the `title` for the
     /// term is set.
@@ -511,6 +513,7 @@ pub struct TerminalModel {
     /// This is used to construct a final, populated `SessionInfo` after the session is
     /// bootstrapped.
     pending_session_info: Option<SessionInfo>,
+    pending_spawning_command: Option<String>,
 
     /// If true, the terminal was bootstrapping but received a ^D from the user. We cannot stop the
     /// shell from sending us bootstrapping messages, but we can ignore them. This value is always
@@ -1130,6 +1133,8 @@ impl TerminalModel {
             block_list,
             blocklist_has_been_cleared: false,
             alt_screen_active: false,
+            guarded_task_attached: false,
+            guarded_task_id: None,
             title_stack: Vec::new(),
             title: None,
             agent_progress: None,
@@ -1141,6 +1146,7 @@ impl TerminalModel {
             pending_shell_launch_data: None,
             active_shell_launch_data: None,
             pending_session_info: None,
+            pending_spawning_command: None,
             ignore_bootstrapping_messages: false,
             session_startup_path,
             is_receiving_in_band_command_output: IsReceivingInBandCommandOutput::No,
@@ -1935,6 +1941,14 @@ impl TerminalModel {
         self.alt_screen_active
     }
 
+    pub(crate) fn has_guarded_task_attachment(&self) -> bool {
+        self.guarded_task_attached
+    }
+
+    pub(crate) fn guarded_workload_id(&self) -> Option<&str> {
+        self.guarded_task_id.as_deref()
+    }
+
     pub fn set_pending_shell_launch_data(&mut self, shell_launch_data: ShellLaunchData) {
         self.active_shell_launch_data = Some(shell_launch_data.clone());
         self.pending_shell_launch_data = Some(shell_launch_data);
@@ -2453,9 +2467,24 @@ pub enum HandlerEvent {
     },
     EndTmuxControlMode,
     RunTmuxCommand(TmuxCommand),
+    GuardedTaskAttachment(bool),
 }
 
 impl ansi::Handler for TerminalModel {
+    fn guarded_task_attachment(&mut self, attached: bool) {
+        if !attached {
+            self.guarded_task_id = None;
+        }
+        if self.guarded_task_attached != attached {
+            self.guarded_task_attached = attached;
+            self.emit_handler_event(HandlerEvent::GuardedTaskAttachment(attached));
+        }
+    }
+
+    fn guarded_task_id(&mut self, id: &str) {
+        self.guarded_task_id = Some(id.to_owned());
+    }
+
     fn set_title(&mut self, title: Option<String>) {
         if title.is_none() { self.agent_progress = None; }
         // Don't set the tab title if the title event is for a running in-band command.
@@ -2821,6 +2850,8 @@ impl ansi::Handler for TerminalModel {
     }
 
     fn command_finished(&mut self, data: CommandFinishedValue) {
+        self.guarded_task_attached = false;
+        self.guarded_task_id = None;
         // If we ssh from a doesn't-understand-bracketed-paste shell into one
         // that enables it, then get disconnected, we'll be stuck in a state
         // of bracketed paste being enabled, but the local shell doesn't know
@@ -2878,6 +2909,8 @@ impl ansi::Handler for TerminalModel {
     }
 
     fn precmd(&mut self, data: PrecmdValue) {
+        self.guarded_task_attached = false;
+        self.guarded_task_id = None;
         self.ignore_bootstrapping_messages = false;
         let session_id = data.session_id;
         let mut env_vars = HashMap::new();
@@ -2895,6 +2928,8 @@ impl ansi::Handler for TerminalModel {
     }
 
     fn preexec(&mut self, data: PreexecValue) {
+        self.guarded_task_attached = false;
+        self.guarded_task_id = None;
         delegate!(self.preexec(data));
         self.emit_handler_event(HandlerEvent::Preexec);
     }
@@ -2929,7 +2964,12 @@ impl ansi::Handler for TerminalModel {
             .subshell_info
             .as_ref()
             .map(|subshell_info| subshell_info.spawning_command.clone())
-            .unwrap_or(self.block_list.active_block().command_to_string());
+            .or_else(|| {
+                self.pending_spawning_command
+                    .take()
+                    .filter(|command| !command.trim().is_empty())
+            })
+            .unwrap_or_else(|| self.block_list.active_block().command_to_string());
 
         self.emit_handler_event(HandlerEvent::Bootstrapped(BootstrappedEvent {
             spawning_command,
@@ -2987,6 +3027,7 @@ impl ansi::Handler for TerminalModel {
             let shell_type = ShellType::from_name(&data.shell)
                 .unwrap_or_else(|| panic!("invalid shell name: {}", data.shell));
 
+            let spawning_command = self.block_list().active_block().command_to_string();
             let pending_session_info = SessionInfo::create_pending(
                 shell_type,
                 data,
@@ -3000,6 +3041,7 @@ impl ansi::Handler for TerminalModel {
                 self.block_list().active_block().session_id(),
             );
             self.pending_session_info = Some(pending_session_info.clone());
+            self.pending_spawning_command = Some(spawning_command);
 
             if self.block_list().is_bootstrapped() {
                 self.block_list_mut().reinit_shell();

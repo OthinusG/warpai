@@ -1347,9 +1347,12 @@ impl AgentInputFooter {
                     .brand_color()
                     .map(|c| c.on_background(background_color, MinimumAllowedContrast::NonText))
                     .unwrap_or_else(|| appearance.theme().foreground().into_solid());
+                let fill = crate::terminal::cli_agent::standalone_icon_fill(
+                    icon, background_color, Fill::Solid(icon_color),
+                );
                 left_buttons.add_child(
                     Container::new(
-                        ConstrainedBox::new(icon.to_warpui_icon(Fill::Solid(icon_color)).finish())
+                        ConstrainedBox::new(icon.to_warpui_icon(fill).finish())
                             .with_width(cli_icon_size)
                             .with_height(cli_icon_size)
                             .finish(),

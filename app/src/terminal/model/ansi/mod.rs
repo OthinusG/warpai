@@ -1193,6 +1193,30 @@ where
 
             // Received a Warp OSC used for shell hooks.
             WARP_OSC_MARKER => {
+                match params {
+                    [_, b"g", b"1"] => {
+                        self.handler.guarded_task_attachment(true);
+                        return;
+                    }
+                    [_, b"g", b"0"] => {
+                        self.handler.guarded_task_attachment(false);
+                        return;
+                    }
+                    [_, b"w", id] => {
+                        if let Ok(id) = std::str::from_utf8(id) {
+                            if !id.is_empty()
+                                && id.len() <= 64
+                                && id
+                                    .bytes()
+                                    .all(|byte| byte.is_ascii_hexdigit() || byte == b'-')
+                            {
+                                self.handler.guarded_task_id(id);
+                            }
+                        }
+                        return;
+                    }
+                    _ => (),
+                }
                 let Some(json_marker_char) = params
                     .get(1)
                     .map(|json_marker_bytes| String::from_utf8_lossy(json_marker_bytes))

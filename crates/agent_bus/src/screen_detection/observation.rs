@@ -6,6 +6,7 @@ use std::{sync::OnceLock, time::Duration};
 
 pub(super) fn canonical_program(program: &str) -> &str {
     match program {
+        "cmd" if !cfg!(windows) => "commandcode",
         "agy" => "antigravity",
         "agent" | "cursor-agent" => "cursor",
         "hermes-agent" => "hermes",
@@ -125,6 +126,7 @@ fn title_state(agent: &str, title: &str) -> Option<Activity> {
         }
     }
     let names: &[&str] = match agent {
+        "commandcode" => &["command code", "commandcode"],
         "cursor" => &["cursor", "agent", "cursor-agent"],
         "antigravity" => &["antigravity", "agy"],
         "omp" => &["oh my pi", "omp"],
@@ -214,6 +216,7 @@ mod tests {
         let mut checked = 0;
         for row in aliases.captures_iter(source) {
             for alias in row[1].split(',').filter_map(|part| part.trim().strip_prefix('"').and_then(|part| part.strip_suffix('"'))) {
+                if cfg!(windows) && alias == "cmd" { continue; }
                 assert!(super::super::has_manifest(alias), "missing native rules for {alias}");
                 assert_eq!(activity(alias, "Unrecognized current UI", "", Duration::from_secs(2)), Some(Activity::Idle), "{alias}");
                 assert_eq!(activity(alias, "Unrecognized current UI", "", Duration::ZERO), None, "input/output must settle: {alias}");
@@ -233,6 +236,18 @@ mod tests {
             ("agy", "↑/↓ Navigate · tab Amend · ctrl+g edit/expand command\nesc to cancel", "", Activity::WaitingApproval),
             ("agy", "──────── esc to cancel", "", Activity::Working),
             ("agy", "────────\n>\n────────\n? for shortcuts", "", Activity::Idle),
+            ("commandcode", "⠋ Thinking…", "", Activity::Working),
+            ("commandcode", "Yes, don't ask again for git\nNo", "", Activity::WaitingApproval),
+            ("commandcode", "Waiting for your answer…", "", Activity::WaitingInput),
+            ("commandcode", "正在等待工具权限……", "", Activity::WaitingApproval),
+            ("commandcode", "esc to interrupt • 4s", "", Activity::Working),
+            ("pi", "⠋ Working", "", Activity::Working),
+            ("pi", "Allow once\nAlways allow\nDeny", "", Activity::WaitingApproval),
+            ("pi", "Type your answer · Enter to submit", "", Activity::WaitingInput),
+            ("opencode", "△ Permission required", "", Activity::WaitingApproval),
+            ("opencode", "↑↓ select · enter submit · esc dismiss", "", Activity::WaitingInput),
+            ("hermes-agent", "Hermes needs your input · Enter send", "", Activity::WaitingInput),
+            ("hermes", "Dangerous command · Enter confirm", "", Activity::WaitingApproval),
             ("qoder", "permission required", "◇ Qoder CLI", Activity::WaitingApproval),
             ("qodercn", "⠋ Thinking (esc to cancel, 2s)", "", Activity::Working),
             ("qoder-cn", "⠋ Thinking (esc to cancel, 2s)", "", Activity::Working),

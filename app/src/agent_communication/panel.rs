@@ -10,6 +10,8 @@ mod usage;
 mod handoff;
 #[path = "panel_memory.rs"]
 mod memory;
+#[path = "panel_processes.rs"]
+mod processes;
 use serde::Deserialize;
 use std::{
     borrow::Cow,
@@ -27,9 +29,9 @@ use warpui::r#async::Timer;
 use warpui::{
     accessibility::{AccessibilityContent, ActionAccessibilityContent, WarpA11yRole},
     elements::{
-        Border, ClippedScrollStateHandle, ClippedScrollable, Container, DispatchEventResult, Element,
-        EventHandler, Expanded, Fill, Flex, MouseStateHandle, Padding, ParentElement, ScrollbarWidth,
-        Shrinkable, Wrap,
+        ClippedScrollStateHandle, ClippedScrollable, ConstrainedBox, Container, DispatchEventResult,
+        Element, EventHandler, Expanded, Fill, Flex, MouseStateHandle, Padding, ParentElement, Rect,
+        ScrollbarWidth, Shrinkable, Wrap,
     },
     fonts::Weight,
     ui_components::{
@@ -50,6 +52,13 @@ const SECTION_ICON_WIDTH: f32 = 16.;
 const MEMORY_ENTRY_POSITION: &str = "collaboration-memory-entry";
 #[cfg(debug_assertions)]
 const AGENTS_SECTION_POSITION: &str = "collaboration-agents-section";
+
+#[cfg(debug_assertions)]
+const TASKS_SECTION_POSITION: &str = "collaboration-tasks-section";
+#[cfg(debug_assertions)]
+const MEMORY_SECTION_POSITION: &str = "collaboration-memory-section";
+#[cfg(debug_assertions)]
+const AGENT_ACTIONS_POSITION: &str = "collaboration-agent-actions";
 
 fn task_state_label(state: &str, archived: bool, language: warpui::localization::Language) -> String {
     let state = warpui::localization::text_in(language, state);
@@ -79,6 +88,7 @@ fn heading_icon(text: &str, language: warpui::localization::Language) -> Option<
         text == *source || text == warpui::localization::text_in(language, source));
     match () {
         _ if matches(&["Agents", "Coordinator", "Agents Collaboration Mode"]) => Some(Icon::Users),
+        _ if matches(&["Warpai Processes"]) => Some(Icon::GuardedProcesses),
         _ if matches(&["Memory"]) => Some(Icon::BookOpen),
         _ if matches(&["Worktrees", "Worktree collaboration"]) => Some(Icon::GitBranch),
         _ if matches(&["History"]) => Some(Icon::History),
@@ -88,6 +98,17 @@ fn heading_icon(text: &str, language: warpui::localization::Language) -> Option<
         _ if matches(&["Project", "SSH project", "WSL project"]) => Some(Icon::Folder),
         _ => None,
     }
+}
+
+fn panel_agent_icon(
+    icon: crate::ui_components::icons::Icon,
+    appearance: &Appearance,
+) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    let fill = crate::terminal::cli_agent::standalone_icon_fill(
+        icon, theme.surface_1().into_solid(), theme.foreground(),
+    );
+    icon.to_warpui_icon(fill).finish()
 }
 
 fn heading(appearance: &Appearance, text: impl Into<Cow<'static, str>>) -> Box<dyn Element> {
@@ -111,9 +132,19 @@ fn heading(appearance: &Appearance, text: impl Into<Cow<'static, str>>) -> Box<d
 }
 
 fn section(appearance: &Appearance, content: Box<dyn Element>) -> Box<dyn Element> {
-    Container::new(content)
-        .with_padding(Padding::uniform(GAP_SECTION))
-        .with_border(Border::bottom(1.).with_border_fill(appearance.theme().outline()))
+    Flex::column()
+        .with_child(content)
+        .with_child(
+            Container::new(
+                ConstrainedBox::new(
+                    Rect::new().with_background(appearance.theme().outline()).finish(),
+                )
+                .with_height(1.)
+                .finish(),
+            )
+            .with_margin_top(GAP_SECTION)
+            .finish(),
+        )
         .finish()
 }
 
@@ -183,6 +214,8 @@ struct Section {
 struct PanelAgent {
     agent: Agent,
     #[serde(default)]
+    kept: bool,
+    #[serde(default)]
     run: Option<String>,
     online: bool,
     activity: Option<warp_agent_bus::readiness::Activity>,
@@ -209,6 +242,8 @@ struct PanelAgent {
 #[derive(Deserialize)]
 struct PanelTask {
     #[serde(default)]
+    assignee_online: Option<bool>,
+    #[serde(default)]
     integration: Option<WorktreeIntegration>,
     id: String,
     #[serde(default)]
@@ -223,12 +258,22 @@ struct PanelTask {
 struct WorktreeIntegration { commit: Option<String> }
 #[derive(Deserialize)]
 struct TaskRuntime {
+    #[serde(default)]
+    last_report: Option<TaskReport>,
+    #[serde(default)]
+    offline_cancel: bool,
     online: bool,
     interrupted: bool,
     #[serde(default)]
     delivery_phase: Option<String>,
     #[serde(default)]
     delivery_retained: Option<bool>,
+}
+#[derive(Deserialize)]
+struct TaskReport {
+    revision: u32,
+    kind: String,
+    text: String,
 }
 #[derive(Default, Deserialize)]
 struct AttentionPage {
@@ -500,10 +545,12 @@ pub(crate) struct CollaborationPanel {
     last_received: Option<Instant>,
     remote_buttons: [MouseStateHandle; 3],
     remote_connection: Option<SshConnection>,
+    processes: processes::Processes,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) enum Action {
+    GuardedProcess(processes::ProcessAction),
     CopyAgentName(String),
     UsageSettings,
     Memory(memory::MemoryAction),
@@ -632,6 +679,7 @@ impl CollaborationPanel {
             last_received: None,
             remote_buttons: Default::default(),
             remote_connection: None,
+            processes: Default::default(),
         }
     }
 
@@ -789,6 +837,9 @@ impl CollaborationPanel {
         }
         self.visible = visible;
         self.memory = None;
+        if !visible {
+            self.processes.reset();
+        }
         self.generation += 1;
         self.connected = false;
         if visible && !self.preview {
@@ -812,6 +863,7 @@ impl CollaborationPanel {
             let selected = self.selected_ssh(ctx);
             self.remote = selected.as_ref().map(|(profile, _)| profile.clone());
             self.remote_connection = selected.map(|(_, connection)| connection);
+            self.refresh_processes(ctx);
         }
         let enabled = self.communication_enabled(ctx);
         let context = enabled.then(|| self.current_context(ctx)).flatten();
@@ -1267,6 +1319,21 @@ impl CollaborationPanel {
         }
         if let Some(task) = &snapshot.task {
             fixture.state = "task detail".into();
+            if let Some(runtime) = &snapshot.task_runtime {
+                if let Some(report) = runtime.last_report.as_ref().filter(|report|
+                    report.revision != task.revision || task.result.is_none()
+                ) {
+                    let label = match report.kind.as_str() {
+                        "task_submitted" => "Submitted result",
+                        "task_failed" => "Failure reason",
+                        _ => "Last saved progress",
+                    };
+                    fixture.sections.push(Section {
+                        title: label.into(),
+                        rows: vec![format!("v{} · {}", report.revision, report.text)],
+                    });
+                }
+            }
             fixture.sections.extend(self.handoff_sections(task));
             fixture.sections.extend([
                 Section {
@@ -1292,9 +1359,11 @@ impl CollaborationPanel {
                                 ],
                             )
                         },
-                        task.wait_reason.clone().unwrap_or_else(|| {
-                            warpui::localization::text("No recorded dependency or delivery blocker.").into()
-                        }),
+                        if snapshot.task_runtime.as_ref().is_some_and(|runtime| runtime.offline_cancel) {
+                            warpui::localization::text("The original session is offline. You can cancel this task directly. Its progress is saved and the process may still be running.").into()
+                        } else {
+                            task.wait_reason.clone().unwrap_or_else(|| warpui::localization::text("No recorded dependency or delivery blocker.").into())
+                        },
                         snapshot
                             .task_runtime
                             .as_ref()
@@ -1470,6 +1539,7 @@ impl CollaborationPanel {
                     .agents
                     .iter()
                     .filter(|row| row.online)
+                    .chain(self.processes.local_agents.iter())
                     .map(|row| {
                         let activity = row
                             .activity
@@ -1487,13 +1557,14 @@ impl CollaborationPanel {
                                 warp_agent_bus::readiness::Activity::Error => warpui::localization::text("error"),
                             })
                             .unwrap_or(warpui::localization::text("unknown activity"));
-                        format!("{} · {}{}", row.agent.name,
+                        format!("{} · {}{}{}", row.agent.name,
+                            if row.kept { format!("{} · ", warpui::localization::text("Kept alive")) } else { String::new() },
                             if self.remote.is_some() && !self.connected { warpui::localization::text("disconnected") } else { activity },
                             if row.blocked { warpui::localization::text(" · approval required") } else if row.paused { warpui::localization::text(" · paused") } else { "" })
                     })
                     .collect(),
             });
-            if snapshot.agents.is_empty() {
+            if self.processes.local_agents.is_empty() && !snapshot.agents.iter().any(|agent| agent.online) {
                 fixture.sections.push(Section { title: "No participating agents".into(), rows: vec![if self.remote.is_some() { warpui::localization::text("Start an Agent in this remote project.") } else { warpui::localization::text("Start an Agent in this project.") }.into()] });
             }
         }
@@ -1549,6 +1620,10 @@ impl TypedActionView for CollaborationPanel {
     type Action = Action;
     fn handle_action(&mut self, action: &Action, ctx: &mut ViewContext<Self>) {
         match action {
+            Action::GuardedProcess(action) => {
+                self.process_action(action, ctx);
+                return;
+            }
             Action::CopyAgentName(name) => {
                 ctx.clipboard().write(warpui::clipboard::ClipboardContent::plain_text(name.clone()));
                 return;
@@ -1975,7 +2050,7 @@ impl TypedActionView for CollaborationPanel {
                         .and_then(|snapshot| snapshot.agent_cursor.clone())
                 }
                 Action::FirstAgents => self.query.agent_after = None,
-                Action::NextFixture | Action::PreviousFixture | Action::UsageSettings | Action::RefreshUsage | Action::CopyAgentName(_) => {}
+                Action::NextFixture | Action::PreviousFixture | Action::UsageSettings | Action::RefreshUsage | Action::CopyAgentName(_) | Action::GuardedProcess(_) => {}
                 Action::Scroll(delta) => {
                     self.scroll.scroll_by((*delta).into_pixels());
                     ctx.notify();
@@ -2060,6 +2135,9 @@ impl View for CollaborationPanel {
     }
     fn render(&self, app: &AppContext) -> Box<dyn Element> {
         let appearance = Appearance::as_ref(app);
+        if self.processes.is_open() {
+            return self.processes.render(appearance);
+        }
         let builder = appearance.ui_builder();
         let theme = appearance.theme();
         if let Some(memory) = &self.memory {
@@ -2076,6 +2154,11 @@ impl View for CollaborationPanel {
             .as_ref()
             .is_some_and(|form| matches!(form.kind, controls::Kind::Send));
         let mut header = Flex::column().with_spacing(GAP_ROW);
+        if !self.preview {
+            if let Some(entry) = self.processes.entry(appearance) {
+                header.add_child(entry);
+            }
+        }
         header.add_child(heading(appearance, warpui::localization::text("Agents Collaboration Mode")));
         if !self.preview {
             let mut modes = Flex::row().with_spacing(GAP_ROW);
@@ -2137,6 +2220,49 @@ impl View for CollaborationPanel {
             header.add_child(connection_controls.finish());
         }
         let mut body = Flex::column().with_spacing(GAP_SECTION);
+        let project_overview = !self.preview
+            && !self.worktree_mode
+            && self.form.is_none()
+            && !self.query.history
+            && !self.show_messages
+            && !self.show_spaces
+            && self.query.selected_task.is_none()
+            && live.sections.iter().any(|section| section.title == "Agents");
+        let render_agent_actions = || {
+            let mut actions = Flex::column().with_spacing(GAP_TIGHT);
+            if let Some(snapshot) = &self.snapshot {
+                for row in &snapshot.agents {
+                    if self.remote.is_none()
+                        && row.online
+                        && super::VIEWS
+                            .get()
+                            .and_then(|views| views.lock().ok())
+                            .is_some_and(|views| {
+                                views
+                                    .values()
+                                    .any(|(terminal, _)| terminal == &row.agent.terminal)
+                            })
+                    {
+                        let id = row.agent.id.clone();
+                        actions.add_child(
+                            builder
+                                .button(ButtonVariant::Text, self.focus_buttons[&id].clone())
+                                .with_text_label(format!(
+                                    "Focus {}",
+                                    row.agent.name
+                                ))
+                                .build()
+                                .on_click(move |ctx, _, _| {
+                                    ctx.dispatch_typed_action(Action::FocusAgent(id.clone()))
+                                })
+                                .finish(),
+                        );
+                    }
+                }
+            }
+            actions.add_child(self.render_controls(app));
+            actions.finish()
+        };
         let render_section = |section: &Section| {
             let mut column = Flex::column().with_spacing(GAP_TIGHT);
             column.add_child(heading(appearance, warpui::localization::text(&section.title).to_owned()));
@@ -2145,17 +2271,29 @@ impl View for CollaborationPanel {
                 column.add_child(if section.title == "History" {
                     self::section(appearance, record)
                 } else if section.title == "Agents" {
-                    let agent = self.snapshot.as_ref().and_then(|s| s.agents.iter().filter(|a| a.online).nth(index));
+                    let agent = self.snapshot.as_ref().and_then(|s| s.agents.iter().filter(|a| a.online).chain(self.processes.local_agents.iter()).nth(index));
                     let icon = agent
                         .map(|a| crate::agent_usage::agent_icon(&a.agent.program))
                         .unwrap_or(crate::ui_components::icons::Icon::Terminal);
                     let record = agent.map(|agent| self.copyable_agent_name(&agent.agent, row.clone(), app))
                         .unwrap_or(record);
                     Container::new(
-                        Flex::row().with_spacing(GAP_ROW).with_child(warpui::elements::ConstrainedBox::new(icon.to_warpui_icon(theme.foreground()).finish()).with_width(SECTION_ICON_WIDTH).with_height(SECTION_ICON_WIDTH).finish())
+                        Flex::row().with_spacing(GAP_ROW).with_child(warpui::elements::ConstrainedBox::new(panel_agent_icon(icon, appearance)).with_width(SECTION_ICON_WIDTH).with_height(SECTION_ICON_WIDTH).finish())
                             .with_child(Shrinkable::new(1., record).finish()).finish(),
                     ).with_padding_left(SECTION_ICON_WIDTH + GAP_ROW).finish()
                 } else { record });
+            }
+            if project_overview && section.title == "Agents" {
+                if let Some(empty) = fixture.sections.iter().find(|section| section.title == "No participating agents") {
+                    column.add_child(heading(appearance, warpui::localization::text(&empty.title).to_owned()));
+                    for row in &empty.rows {
+                        column.add_child(detail(appearance, row.clone()));
+                    }
+                }
+                let actions = render_agent_actions();
+                #[cfg(debug_assertions)]
+                let actions = warpui::elements::SavePosition::new(actions, AGENT_ACTIONS_POSITION).finish();
+                column.add_child(actions);
             }
             let rendered = self::section(appearance, column.finish());
             #[cfg(debug_assertions)]
@@ -2172,10 +2310,7 @@ impl View for CollaborationPanel {
         let leading_status = !self.worktree_mode && !self.preview && self.remote.is_some() && self.form.is_none();
         if leading_status {
             for section in fixture.sections.iter().filter(|section| {
-                matches!(
-                    section.title.as_str(),
-                    "SSH project" | "Agents" | "No participating agents"
-                )
+                section.title == "SSH project"
             }) {
                 body.add_child(render_section(section));
             }
@@ -2443,13 +2578,14 @@ impl View for CollaborationPanel {
                             }
                         }
                     }
-                    body.add_child(heading(appearance, warpui::localization::text("Tasks")));
+                    let mut tasks = Flex::column().with_spacing(GAP_TIGHT);
+                    tasks.add_child(heading(appearance, warpui::localization::text("Tasks")));
                     if snapshot.tasks.is_empty() {
-                        body.add_child(note(appearance, warpui::localization::text("No tasks on this page.")));
+                        tasks.add_child(note(appearance, warpui::localization::text("No tasks on this page.")));
                     }
                     for task in &snapshot.tasks {
                         let id = task.id.clone();
-                        body.add_child(
+                        tasks.add_child(
                             builder
                                 .button(ButtonVariant::Text, self.task_buttons[&task.id].clone())
                                 .with_custom_label(
@@ -2469,19 +2605,22 @@ impl View for CollaborationPanel {
                                 })
                                 .finish(),
                         );
-                        body.add_child(
+                        tasks.add_child(
                             builder
                                 .span(format!(
-                                    "{} · {}",
+                                    "{} · {}{}",
                                     warpui::localization::text(&task.state),
-                                    snapshot.participant_label(&task.assignee)
+                                    snapshot.participant_label(&task.assignee),
+                                    if task.assignee_online == Some(false) {
+                                        format!(" · {}", warpui::localization::text("offline"))
+                                    } else { String::new() }
                                 ))
                                 .with_soft_wrap()
                                 .build()
                                 .finish(),
                         );
                         if self.worktree_mode && task.state == "accepted" {
-                            body.add_child(note(appearance, match &task.integration {
+                            tasks.add_child(note(appearance, match &task.integration {
                                 Some(integration) => match &integration.commit {
                                     Some(commit) => {
                                         let __warpai_locale_argument_0 = &(commit.chars().take(8).collect::<String>());
@@ -2547,8 +2686,12 @@ impl View for CollaborationPanel {
                         }
                     }
                     if let Some(buttons) = button_row(buttons) {
-                        body.add_child(buttons);
+                        tasks.add_child(buttons);
                     }
+                    let tasks = section(appearance, tasks.finish());
+                    #[cfg(debug_assertions)]
+                    let tasks = warpui::elements::SavePosition::new(tasks, TASKS_SECTION_POSITION).finish();
+                    body.add_child(tasks);
                     if self.form.is_none() {
                         let button = builder
                             .button(ButtonVariant::Secondary, self.memory_button.clone())
@@ -2559,18 +2702,17 @@ impl View for CollaborationPanel {
                         }).finish();
                         #[cfg(debug_assertions)]
                         let entry = warpui::elements::SavePosition::new(entry, MEMORY_ENTRY_POSITION).finish();
-                        body.add_child(section(
+                        let memory = section(
                             appearance,
                             Flex::column()
                                 .with_spacing(GAP_TIGHT)
                                 .with_child(heading(appearance, warpui::localization::text("Memory")))
-                                .with_child(
-                                    Container::new(Flex::row().with_child(entry).finish())
-                                        .with_padding_left(SECTION_ICON_WIDTH + GAP_ROW)
-                                        .finish(),
-                                )
+                                .with_child(entry)
                                 .finish(),
-                        ));
+                        );
+                        #[cfg(debug_assertions)]
+                        let memory = warpui::elements::SavePosition::new(memory, MEMORY_SECTION_POSITION).finish();
+                        body.add_child(memory);
                     }
                 }
                 if !hide_navigation {
@@ -2599,15 +2741,13 @@ impl View for CollaborationPanel {
             {
                 continue;
             }
-            if section.rows.is_empty() {
+            if project_overview && section.title == "No participating agents" {
                 continue;
             }
-            if leading_status
-                && matches!(
-                    section.title.as_str(),
-                    "SSH project" | "Worktree collaboration" | "Agents" | "No participating agents"
-                )
-            {
+            if section.rows.is_empty() && !(project_overview && section.title == "Agents") {
+                continue;
+            }
+            if leading_status && section.title == "SSH project" {
                 continue;
             }
             body.add_child(render_section(section));
@@ -2806,38 +2946,8 @@ impl View for CollaborationPanel {
                 }
             }
         }
-        if !self.preview && self.form.is_none() && self.snapshot.is_some() {
-            if let Some(snapshot) = &self.snapshot {
-                for row in &snapshot.agents {
-                    if self.remote.is_none()
-                        && row.online
-                        && super::VIEWS
-                            .get()
-                            .and_then(|views| views.lock().ok())
-                            .is_some_and(|views| {
-                                views
-                                    .values()
-                                    .any(|(terminal, _)| terminal == &row.agent.terminal)
-                            })
-                    {
-                        let id = row.agent.id.clone();
-                        body.add_child(
-                            builder
-                                .button(ButtonVariant::Text, self.focus_buttons[&id].clone())
-                                .with_text_label(format!(
-                                    "Focus {}",
-                                    row.agent.name.chars().take(12).collect::<String>()
-                                ))
-                                .build()
-                                .on_click(move |ctx, _, _| {
-                                    ctx.dispatch_typed_action(Action::FocusAgent(id.clone()))
-                                })
-                                .finish(),
-                        );
-                    }
-                }
-            }
-            body.add_child(self.render_controls(app));
+        if !project_overview && !self.preview && self.form.is_none() && self.snapshot.is_some() {
+            body.add_child(render_agent_actions());
         }
         let scroll = ClippedScrollable::vertical(
             self.scroll.clone(),
@@ -2878,6 +2988,28 @@ impl View for CollaborationPanel {
         })
         .finish()
     }
+}
+
+#[cfg(debug_assertions)]
+fn overview_sections_aligned(app: &warpui::App, window: warpui::WindowId) -> bool {
+    app.read(|ctx| {
+        let bounds = |id| ctx.element_position_by_id_at_last_frame(window, id);
+        let (Some(tasks), Some(memory), Some(agents), Some(actions)) = (
+            bounds(TASKS_SECTION_POSITION),
+            bounds(MEMORY_SECTION_POSITION),
+            bounds(AGENTS_SECTION_POSITION),
+            bounds(AGENT_ACTIONS_POSITION),
+        ) else {
+            return false;
+        };
+        [tasks, memory].iter().all(|section| {
+            (section.min_x() - agents.min_x()).abs() < 1.
+                && (section.max_x() - agents.max_x()).abs() < 1.
+        }) && tasks.max_y() <= memory.min_y()
+            && memory.max_y() <= agents.min_y()
+            && actions.min_y() > agents.min_y()
+            && actions.max_y() < agents.max_y()
+    })
 }
 
 #[cfg(debug_assertions)]
@@ -3164,7 +3296,11 @@ impl CollaborationPanel {
                             .to_vec(),
                             columns: 120,
                             rows: 24,
-                            agent_program: Some("fixture".into()), working_directory: None,
+                            agent_program: Some("fixture".into()),
+                            working_directory: None,
+                            guarded: false,
+                            label: None,
+                            session_kind: None,
                         })
                         .await
                         .expect("Real managed native Agent");
@@ -3187,6 +3323,17 @@ impl CollaborationPanel {
 }
 
 /// Exercises fixed fixtures and deterministic local operations in an isolated debug profile.
+#[cfg(debug_assertions)]
+#[cfg(windows)]
+fn wsl_capture_phase(phase: &str) {
+    if let Some(directory) = std::env::var_os(warpui::integration::ARTIFACTS_DIR_ENV_VAR) {
+        let _ = std::fs::write(
+            std::path::PathBuf::from(directory).join("checkpoint-wsl-phase.txt"),
+            format!("Native WSL capture phase: {phase}"),
+        );
+    }
+}
+
 #[cfg(debug_assertions)]
 pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Result<()> {
     use crate::{
@@ -3257,13 +3404,20 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
         "../../../specs/agent-communication-v2/panel-fixtures.json"
     ))?;
     // Cover startup stalls too; the driver's watchdog starts only after initialization.
+    // WSL runs another workspace and guarded terminal round trip in the same process.
+    let capture_seconds = if cfg!(windows) && std::env::var_os("WARP_TEST_WSL_ROOT").is_some() {
+        720
+    } else {
+        420
+    };
     let deadline_directory = directory.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(420));
+        std::thread::sleep(std::time::Duration::from_secs(capture_seconds));
         // Windows GUI processes may not retain redirected stderr.
+        let message = format!("Native collaboration capture exceeded its {capture_seconds}-second deadline");
         let _ = std::fs::write(deadline_directory.join("checkpoint-deadline.txt"),
-            "Native collaboration capture exceeded its 420-second deadline");
-        eprintln!("Native collaboration capture exceeded its 420-second deadline");
+            &message);
+        eprintln!("{message}");
         std::process::exit(1);
     });
     let output = directory.clone();
@@ -4006,6 +4160,8 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
                     });
                     ctx.notify();
                 });
+            }).add_named_assertion("overview aligns section edges and keeps Agent actions inside Agents", |app, window| {
+                warpui::async_assert!(overview_sections_aligned(app, window))
             }).with_take_screenshot("live-memory-entry.png"));
         let project_keys = ["capture-project-a", "capture-project-b"];
         let global_keys = ["capture-global-a", "capture-global-b"];
@@ -5766,6 +5922,9 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
                             && checkpoint_draft(app, window) == "unsent collaboration draft"
                     )
                 })
+                .add_named_assertion("SSH overview keeps the same section alignment and Agent actions", |app, window| {
+                    warpui::async_assert!(overview_sections_aligned(app, window))
+                })
                 .with_take_screenshot("live-ssh-agent.png"),
         )
         .with_step(
@@ -6049,8 +6208,10 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
                             session_id: 987654321_u64.into(),
                             shell: "bash".into(),
                             is_subshell: true,
-                            user: "fixture".into(),
-                            hostname: "warpai-test".into(),
+                            user: std::env::var("WARP_TEST_REMOTE_USER")
+                                .unwrap_or_else(|_| "fixture".into()),
+                            hostname: std::env::var("WARP_TEST_REMOTE_HOSTNAME")
+                                .unwrap_or_else(|_| "warpai-test".into()),
                             ..Default::default()
                         });
                         model.event_proxy = original_listener;
@@ -6075,8 +6236,13 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
                     });
                 },
             ).add_named_assertion("terminal confirms owned SSH cwd", |app, window| {
-                warpui::async_assert!(app.update(|ctx| crate::remote_server::selected_session::selected_ssh(ctx, window)
-                    .is_some_and(|(profile, _)| profile.target == "warpai-test" && profile.remote_root == std::env::var("WARP_TEST_REMOTE_ROOT").unwrap())))
+                warpui::async_assert!(app.update(|ctx| {
+                    let target = std::env::var("WARP_TEST_REMOTE_HOSTNAME")
+                        .unwrap_or_else(|_| "warpai-test".into());
+                    crate::remote_server::selected_session::selected_ssh(ctx, window)
+                        .is_some_and(|(profile, _)| profile.target == target
+                            && profile.remote_root == std::env::var("WARP_TEST_REMOTE_ROOT").unwrap())
+                }))
             }),
         )
         .with_step(
@@ -6405,6 +6571,11 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
             .add_named_assertion("SSH tools recover without reconnecting the terminal", |app, window| {
                 warpui::async_assert!(app.read(|ctx| crate::remote_server::selected_session::selected_ssh(ctx, window).is_some()))
             }))
+        .with_steps(if cfg!(windows) {
+            Vec::new()
+        } else {
+            processes::guarded_resume_steps(false)
+        })
         .with_step(
             TestStep::new("exit owned SSH restores terminal-driven local cwd")
                 .with_action(|app, window, data| {
@@ -6949,7 +7120,39 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
     #[cfg(windows)]
     if std::env::var_os("WARP_TEST_WSL_ROOT").is_some() {
         filenames.extend(["live-wsl-file-explorer.png", "live-wsl-code-editor.png", "live-wsl-collaboration.png", "live-wsl-markdown-preview.png", "live-wsl-file-review.png", "live-wsl-native-pane-switch.png", "settings-wsl-communication.png", "fixture-wsl-installation-running.png", "fixture-wsl-installation-failed.png"].map(str::to_owned));
-        driver = driver.with_step(TestStep::new("select confirmed owned WSL environment").with_action(|app, window, _| {
+        let guest_source_directory = worktree_fixture.clone();
+        driver = driver.with_step(TestStep::new("start an isolated Windows terminal for WSL")
+            .set_timeout(std::time::Duration::from_secs(30))
+            .with_action(move |app, window, data| {
+                wsl_capture_phase("start-terminal");
+                let root = app.root_view::<RootView>(window).unwrap();
+                let workspace = root.read(app, |root, _| root.workspace_view().unwrap().clone());
+                workspace.update(app, |workspace, ctx| workspace.add_tab_with_pane_layout(
+                    crate::pane_group::PanesLayout::SingleTerminal(Box::new(crate::pane_group::NewTerminalOptions {
+                        initial_directory: Some(guest_source_directory.clone()),
+                        hide_homepage: true,
+                        ..Default::default()
+                    })),
+                    std::sync::Arc::new(std::collections::HashMap::new()), None, ctx,
+                ));
+                let group = workspace.read(app, |workspace, _| workspace.active_tab_pane_group().clone());
+                let terminal = group.read(app, |group, ctx| group.active_session_view(ctx).unwrap());
+                data.insert("owned-wsl-source-terminal", terminal.id());
+            })
+            .add_named_assertion_with_data_from_prior_step("isolated Windows terminal is ready", |app, window, data| {
+                let id = *data.get::<_, warpui::EntityId>("owned-wsl-source-terminal").unwrap();
+                warpui::async_assert!(app.read(|ctx| ctx.view_with_id::<crate::terminal::TerminalView>(window, id)
+                    .is_some_and(|terminal| {
+                        let terminal = terminal.as_ref(ctx);
+                        let model = terminal.model.lock();
+                        let blocks = model.block_list();
+                        terminal.is_login_shell_bootstrapped()
+                            && blocks.is_bootstrapping_precmd_done()
+                            && blocks.active_block().prompt_and_command_grid().grid_handler().reset_grid_ready()
+                    })))
+            }))
+        .with_step(TestStep::new("select confirmed owned WSL environment").with_action(|app, window, data| {
+            wsl_capture_phase("configure-guest");
             std::env::set_var("WARP_TEST_REMOTE_ROOT", std::env::var("WARP_TEST_WSL_ROOT").unwrap());
             app.update(|ctx| super::AgentCommunication::handle(ctx).update(ctx, |model, ctx| {
                 model.wsl.preferences.enabled = true;
@@ -6958,7 +7161,8 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
                 model.wsl.preferences.user = Some(std::env::var("WARP_TEST_WSL_USER").unwrap());
                 ctx.notify();
             }));
-            let terminal = app.views_of_type::<crate::terminal::TerminalView>(window).unwrap()[0].clone();
+            let id = *data.get::<_, warpui::EntityId>("owned-wsl-source-terminal").unwrap();
+            let terminal = app.read(|ctx| ctx.view_with_id::<crate::terminal::TerminalView>(window, id)).unwrap();
             let root = app.root_view::<RootView>(window).unwrap();
             let workspace = root.read(app, |root, _| root.workspace_view().unwrap().clone());
             workspace.update(app, |workspace, ctx| {
@@ -6968,10 +7172,9 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
                     terminal.update(app, |terminal, _| {
                         use crate::terminal::model::ansi::{Handler, InitShellValue, BootstrappedValue, PreexecValue, PrecmdValue};
                         let command = format!("wsl --distribution {}", std::env::var("WARP_TEST_WSL_DISTRIBUTION").unwrap());
+                        wsl_capture_phase("seed-guest-session");
                         let mut model = terminal.model.lock();
                         model.block_list_mut().active_block_mut().start();
-                        // A fresh Windows prompt expects its shell's Reset Grid OSC before input.
-                        model.on_reset_grid();
                         for character in command.chars() {
                             model.block_list_mut().input(character);
                         }
@@ -7014,6 +7217,7 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
                             ..Default::default()
                         });
                     });
+            wsl_capture_phase("wait-for-guest-selection");
         }).add_named_assertion("confirmed WSL selection carries guest user", |app, window| {
             warpui::async_assert!(app.update(|ctx| crate::remote_server::selected_session::selected_ssh(ctx, window)
                 .is_some_and(|(profile, connection)| profile.remote_root == std::env::var("WARP_TEST_WSL_ROOT").unwrap()
@@ -7021,6 +7225,7 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
         }))
         // Guest probe and subsequent RPCs can exceed the default 10-second UI step budget.
         .with_step(TestStep::new("open existing Explorer on WSL").set_post_step_pause(std::time::Duration::from_secs(5)).set_timeout(std::time::Duration::from_secs(60)).with_action(|app, window, _| {
+            wsl_capture_phase("open-guest-explorer");
             let panel = app.views_of_type::<LeftPanelView>(window).unwrap()[0].clone();
             panel.update(app, |panel, ctx| panel.handle_action_with_force_open(&LeftPanelAction::ProjectExplorer, false, ctx));
             let tree = panel.read(app, |panel, ctx| panel.active_file_tree_view(ctx)).unwrap();
@@ -7174,6 +7379,7 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
             warpui::async_assert!(native_tree && native_review)
         }).set_post_step_pause(std::time::Duration::from_secs(5)).with_take_screenshot("live-wsl-native-pane-switch.png"))
         .with_step(TestStep::new("local communication after WSL focus").with_action(|app, window, _| {
+            wsl_capture_phase("check-local-collaboration");
             let panel = app.views_of_type::<LeftPanelView>(window).unwrap()[0].clone();
             panel.update(app, |panel, ctx| panel.handle_action_with_force_open(&LeftPanelAction::Collaboration, false, ctx));
         }).add_named_assertion("communication uses native project", |app, window| {
@@ -7182,6 +7388,7 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
                 && panel.remote_connection.is_none() && panel.snapshot.is_some()))
         }))
         .with_step(TestStep::new("return to original WSL pane without replacing its previews").with_action(|app, window, data| {
+            wsl_capture_phase("return-to-guest-pane");
             let terminal = *data.get::<_, warpui::EntityId>("mixed-wsl-terminal").unwrap();
             let root = app.root_view::<RootView>(window).unwrap();
             let workspace = root.read(app, |root, _| root.workspace_view().unwrap().clone());
@@ -7194,7 +7401,9 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
                 .is_some_and(|views| views.iter().any(|view| view.read(app, |view, ctx| view.wsl_checkpoint_ready(ctx))));
             warpui::async_assert!(guest && preview)
         }))
+        .with_steps(processes::guarded_resume_steps(true))
         .with_step(TestStep::new("show current-account WSL MCP settings").set_timeout(std::time::Duration::from_secs(60)).with_action(|app, window, _| {
+            wsl_capture_phase("check-guest-settings");
             app.update(|ctx| super::AgentCommunication::handle(ctx).update(ctx, |model, ctx| {
                 model.refresh_wsl_targets(ctx);
                 model.maintain_wsl(false, ctx);
@@ -7265,6 +7474,17 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
                 });
             }
             if let Some(assertion) = data.get("failed_assertion_name") {
+                for name in [
+                    "confirmed guardian exposes the named process",
+                    "the same PID is attached only in a new split",
+                    "guarded process view returns to its shell",
+                    "source terminal focus and visible panes are restored",
+                    "isolated Windows terminal is ready",
+                ] {
+                    if assertion == name {
+                        let _ = std::fs::write(directory.join("checkpoint-assertion.txt"), name);
+                    }
+                }
                 if assertion == "native run and isolated scope" {
                     eprintln!("Native checkpoint failed: native run and isolated scope");
                     let _ = std::fs::write(directory.join("checkpoint-assertion.txt"), assertion);
@@ -7356,6 +7576,7 @@ mod tests {
         use crate::ui_components::icons::Icon;
         use warpui::localization::{text_in, Language};
         for language in Language::ALL {
+            assert!(matches!(super::heading_icon(text_in(language, "Warpai Processes"), language), Some(Icon::GuardedProcesses)));
             assert!(matches!(super::heading_icon(text_in(language, "Agents"), language), Some(Icon::Users)));
             assert!(matches!(super::heading_icon(text_in(language, "Memory"), language), Some(Icon::BookOpen)));
             assert!(matches!(super::heading_icon(text_in(language, "Project"), language), Some(Icon::Folder)));

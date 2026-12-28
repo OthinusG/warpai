@@ -137,6 +137,7 @@ fn rich_input_submit_strategy(agent: CLIAgent) -> RichInputSubmitStrategy {
         | CLIAgent::Vibe
         | CLIAgent::Antigravity
         | CLIAgent::DeepSeekHarness
+        | CLIAgent::CommandCode
         | CLIAgent::Qoder
         | CLIAgent::QoderCN
         | CLIAgent::Trae

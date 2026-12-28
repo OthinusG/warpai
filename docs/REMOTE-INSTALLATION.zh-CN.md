@@ -97,3 +97,25 @@ Warpai for Windows 内置专用的 WSL Companion 载荷。打开 WSL 终端后�
 进入 Linux 项目目录后，文件浏览、编辑、预览、Review 与 Agent 协同均跟随
 已确认的 WSL 项目。发行版、用户及 Windows 本地项目之间保持隔离。
 完整安装、MCP 配置与排错步骤见 [WSL 安装指南](WSL-INSTALLATION.zh-CN.md)。
+
+## 让 SSH 任务在断开后继续运行
+
+在 Warpai 内已集成的 Bash、Zsh 或 PowerShell 中，运行
+`warpai run 程序 参数 --name task1` 开启守护任务。按 Ctrl+B 再按小写 q 即可分离，
+在 Warpai 的「设置 > 快捷键」中可修改「分离守护任务」。
+关闭 Warpai 后任务仍会运行。重新连接后，在 **Warpai Processes** 中使用
+Keep、Unkeep、Resume、Rename 与 Stop 操作管理任务，也可使用 `warpai list`、
+`warpai resume task1` 和 `warpai stop task1`。已确认退出的任务会从实时列表移除。
+Unkeep 需要写入方仍处于连接状态；已分离且保留的任务须先 Resume。Stop 会区分
+已请求与已观察退出，并保留无关工作。
+
+受支持的本地 shell 中直接输入的前台命令同样作为受管任务显示在
+**Warpai Processes** 中，可使用 Keep、Unkeep 与 Resume。**Agents** 负责协作、
+Send to Agent 与 History；保留控制不依赖 Agent 注册。普通命令沿用原有生命周期，
+shell 后台任务不会被接管，远端主机重启会结束本地任务。
+启动时加 `--background` 可直接返回 shell。输出可隔离时可用 `warpai logs task1`
+查看保留的输出，用 `warpai rename task1 task2` 修改显示名称。
+`warpai list --json` 返回机器可读的当前任务列表。遇到重名时，通过 `--id`
+使用 `warpai list` 或 **Warpai Processes** 中的任务 ID。
+
+命令随匹配版本的 Companion 提供，仅在当前已集成的 Warpai shell 中注册。

@@ -143,6 +143,7 @@ zbus.workspace = true
 virtual-fs.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
+chrono.workspace = true
 dwrote = { git = "https://github.com/warpdotdev/dwrote-rs", rev = "a71ce6c0136f7d0954a9a8b181b5b2d8ace5eb9c", default-features = false }
 winreg.workspace = true
 windows = { workspace = true, features = [

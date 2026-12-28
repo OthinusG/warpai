@@ -3441,6 +3441,9 @@ impl Workspace {
         event: &AgentManagementEvent,
         ctx: &mut ViewContext<Self>,
     ) {
+        if let AgentManagementEvent::NotificationAdded { id } = event {
+            self.maybe_send_system_notification_for_agent_item(*id, ctx);
+        }
         // Only process events for the active window.
         if ctx
             .windows()
@@ -3494,6 +3497,65 @@ impl Workspace {
                 ctx.notify();
             }
         }
+    }
+
+    fn maybe_send_system_notification_for_agent_item(
+        &mut self,
+        id: crate::ai::agent_management::notifications::NotificationId,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let notifications = AgentNotificationsModel::as_ref(ctx).notifications();
+        let Some(item) = notifications.get_by_id(id) else {
+            return;
+        };
+        let Some((title, message)) = item.desktop_request_preview() else {
+            return;
+        };
+        let terminal_view_id = item.terminal_view_id;
+        let settings = SessionSettings::as_ref(ctx).notifications.value().clone();
+        if settings.mode != NotificationsMode::Enabled || !settings.is_needs_attention_enabled {
+            return;
+        }
+        let Some((pane_group_id, pane_id)) = self.tabs.iter().find_map(|tab| {
+            let pane_group = tab.pane_group.as_ref(ctx);
+            pane_group
+                .find_pane_id_for_terminal_view(terminal_view_id, ctx)
+                .map(|pane_id| (tab.pane_group.id(), pane_id))
+        }) else {
+            return;
+        };
+        let data = serde_json::to_string(&NotificationContext::BlockOrigin {
+            window_id: ctx.window_id(),
+            pane_group_id,
+            pane_id,
+        })
+        .ok();
+        let play_sound = settings.play_notification_sound;
+        ctx.send_desktop_notification(
+            UserNotification::new_with_sound(title, message, data, play_sound),
+            |workspace, error, ctx| match error {
+                NotificationSendError::PermissionsDenied
+                | NotificationSendError::PermissionsNotYetGranted => {
+                    workspace.toast_stack.update(ctx, |toast_stack, ctx| {
+                        toast_stack.add_persistent_toast(
+                            DismissibleToast::error(
+                                warpui::localization::text(
+                                    "Warpai doesn't have permission to send desktop notifications.",
+                                )
+                                .to_string(),
+                            ),
+                            ctx,
+                        );
+                    });
+                }
+                NotificationSendError::Other { error_message } => {
+                    log::error!(
+                        "Unknown error when sending agent desktop notification: {error_message}"
+                    );
+                }
+                _ => {}
+            },
+        );
     }
 
     /// Handles updating the tab status when an agent task status changes.
@@ -20472,59 +20534,39 @@ impl Workspace {
             None => active_content,
         };
 
-        let vertical_tabs_active =
-            FeatureFlag::VerticalTabs.is_enabled() && *TabSettings::as_ref(app).use_vertical_tabs;
         let pane_group = self.active_tab_pane_group().as_ref(app);
-        let is_right_open = pane_group.right_panel_open;
-        let is_right_maximized = is_right_open && pane_group.is_right_panel_maximized;
-
+        let config = &TabSettings::as_ref(app).header_toolbar_chip_selection;
+        let vertical_tabs = uses_vertical_tabs(app);
         let mut main_content = Flex::row();
+        let mut prev_panel_added = false;
 
-        // In horizontal tabs mode, config-driven panels render inside this row
-        // alongside the terminal area.
-        // In vertical tabs mode, panels are rendered in render_panels instead.
-        if !vertical_tabs_active {
-            let config = TabSettings::as_ref(app)
-                .header_toolbar_chip_selection
-                .clone();
-            let mut prev_panel_added = false;
+        // Vertical columns are rendered outside this row, around the same center slot.
+        if !vertical_tabs {
             for item in config.left_items() {
                 Self::add_panel_with_separator(
                     &mut main_content,
                     &mut prev_panel_added,
-                    self.render_config_panel(&item, pane_group, &config, app),
+                    self.render_config_panel(&item, pane_group, config, app),
                     app,
                 );
             }
+        }
 
-            if !is_right_maximized {
-                if prev_panel_added {
-                    main_content.add_child(Self::render_panel_separator(app));
-                }
-                main_content =
-                    main_content.with_child(Shrinkable::new(1.0, terminal_content).finish());
-                prev_panel_added = true;
-            }
+        let center = match self.render_config_panel_maximized(pane_group, app) {
+            Some(review) => Expanded::new(1., review).finish(),
+            None => Shrinkable::new(1., terminal_content).finish(),
+        };
+        Self::add_panel_with_separator(&mut main_content, &mut prev_panel_added, Some(center), app);
 
+        if !vertical_tabs {
             for item in config.right_items() {
                 Self::add_panel_with_separator(
                     &mut main_content,
                     &mut prev_panel_added,
-                    self.render_config_panel(&item, pane_group, &config, app),
+                    self.render_config_panel(&item, pane_group, config, app),
                     app,
                 );
             }
-
-            if is_right_maximized {
-                Self::add_panel_with_separator(
-                    &mut main_content,
-                    &mut prev_panel_added,
-                    self.render_config_panel_maximized(pane_group, &config, app),
-                    app,
-                );
-            }
-        } else if !is_right_maximized {
-            main_content = main_content.with_child(Shrinkable::new(1.0, terminal_content).finish());
         }
 
         let clickable_element = EventHandler::new(main_content.finish())
@@ -21254,11 +21296,6 @@ impl Workspace {
         if let Some(right) = right {
             row.add_child(right);
         }
-        let pane_group = self.active_tab_pane_group().as_ref(app);
-        let config = &TabSettings::as_ref(app).header_toolbar_chip_selection;
-        if let Some(review) = self.render_config_panel_maximized(pane_group, config, app) {
-            row.add_child(review);
-        }
         if self.current_workspace_state.is_resource_center_open {
             row.add_child(self.render_panel(
                 app,
@@ -21401,7 +21438,6 @@ impl Workspace {
     fn render_config_panel_maximized(
         &self,
         pane_group: &PaneGroup,
-        _config: &HeaderToolbarChipSelection,
         app: &AppContext,
     ) -> Option<Box<dyn Element>> {
         if !pane_group.right_panel_open || !pane_group.is_right_panel_maximized {
@@ -21411,7 +21447,7 @@ impl Workspace {
             return None;
         }
         Some(Self::outline_application_panel(
-            Shrinkable::new(1.0, ChildView::new(&self.right_panel_view).finish()).finish(),
+            ChildView::new(&self.right_panel_view).finish(),
             app,
         ))
     }

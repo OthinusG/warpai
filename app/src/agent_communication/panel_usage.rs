@@ -2,7 +2,7 @@
 use warp_core::ui::corner_radii;
 use super::*;
 use crate::agent_usage::{agent_icon, AgentUsage};
-use warpui::elements::{ConstrainedBox, CornerRadius, Percentage, Radius, Rect, Stack};
+use warpui::elements::{Border, ConstrainedBox, CornerRadius, Percentage, Radius, Rect, Stack};
 
 impl CollaborationPanel {
     pub(super) fn render_usage(&self, app: &AppContext) -> Box<dyn Element> {
@@ -138,9 +138,7 @@ impl CollaborationPanel {
                 .with_spacing(GAP_ROW)
                 .with_child(
                     warpui::elements::ConstrainedBox::new(
-                        agent_icon(account.provider.program())
-                            .to_warpui_icon(theme.foreground())
-                            .finish(),
+                        panel_agent_icon(agent_icon(account.provider.program()), appearance),
                     )
                     .with_width(16.)
                     .with_height(16.)

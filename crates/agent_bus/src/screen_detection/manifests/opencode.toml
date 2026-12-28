@@ -36,3 +36,13 @@ priority = 100
 region = "whole_recent"
 visible = true
 regex = ['(■|⬝){4,}']
+
+[[rules]]
+id = "question_reply"
+state = "waiting"
+priority = 310
+region = "bottom_non_empty_lines(10)"
+visible = true
+contains = ["enter submit", "esc dismiss"]
+any = [{ contains = ["↑↓ select"] }, { contains = ["⇆ tab"] }]
+not = [{ contains = ["permission required"] }]

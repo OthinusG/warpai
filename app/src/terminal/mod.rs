@@ -32,6 +32,7 @@ pub mod block_list_viewport;
 pub mod blockgrid_element;
 mod blockgrid_renderer;
 mod bootstrap;
+pub(crate) use bootstrap::verified_control;
 #[cfg(feature = "warp_platform")]
 mod buy_credits_banner;
 pub mod color;
@@ -44,6 +45,7 @@ pub mod event_listener;
 pub mod find;
 pub(crate) mod focus_env;
 pub mod general_settings;
+pub(crate) mod guardian_resume;
 pub mod grid_renderer;
 pub mod grid_size_util;
 pub mod history;

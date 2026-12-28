@@ -119,6 +119,9 @@ pub struct Sessions {
     /// The set of known sessions, keyed by the session's unique ID.
     sessions: HashMap<SessionId, Arc<Session>>,
 
+    // One launch in this pane. Never reconstruct a guarded route from the rendered grid.
+    guarded_ssh: Option<(SessionId, SshArguments)>,
+
     /// The sending side of a channel used by in-band command executors.
     executor_command_tx: Sender<ExecutorCommandEvent>,
 
@@ -231,6 +234,7 @@ impl Sessions {
         Self {
             pending_session_start_times: Default::default(),
             sessions: Default::default(),
+            guarded_ssh: None,
             executor_command_tx,
             in_band_command_output_tx_map: Default::default(),
             executor_for_all_sessions: None,
@@ -256,6 +260,7 @@ impl Sessions {
         Self {
             pending_session_start_times: Default::default(),
             sessions: Default::default(),
+            guarded_ssh: None,
             executor_command_tx,
             in_band_command_output_tx_map: Default::default(),
             executor_for_all_sessions: None,
@@ -324,6 +329,27 @@ impl Sessions {
         self.remote_server_setup_states.get(&session_id)
     }
 
+    pub(crate) fn set_guarded_ssh(&mut self, launch: Option<(SessionId, &[String])>) {
+        self.guarded_ssh = launch.map(|(id, args)| (id, SshArguments(args.to_vec())));
+    }
+
+    fn bind_guarded_ssh(&mut self, session: &mut Session) {
+        let Some((source, arguments)) = self.guarded_ssh.take() else {
+            return;
+        };
+        // Only a native handshake from the dispatching shell may consume this
+        // route. A conflicting parsed route must reach the normal mismatch check.
+        if session.is_legacy_ssh_session()
+            && session.spawning_session_id() == Some(source)
+            && session.ssh_arguments.is_none()
+            && self.sessions.get(&source).is_some_and(|parent| {
+                !parent.is_ssh() && (parent.is_local() || parent.is_msys2() || parent.is_wsl())
+            })
+        {
+            session.ssh_arguments = Some(arguments);
+        }
+    }
+
     pub fn register_pending_session(
         &mut self,
         session_info: &SessionInfo,
@@ -384,6 +410,7 @@ impl Sessions {
             .spawning_session_id
             .and_then(|id| self.sessions.get(&id));
         session.inherit_ssh_arguments(&spawning_command, parent.map(AsRef::as_ref));
+        self.bind_guarded_ssh(&mut session);
 
         log::info!("Shell is bootstrapped with session_id {:?}", session.id());
         log::debug!("Session details: {session:?}");
@@ -637,6 +664,7 @@ impl SessionInfo {
         // to determine if this is a local or remote session.
         let session_type = Self::determine_session_type(
             &init_shell_value,
+            launch_data.as_ref(),
             is_warpified_ssh_session
                 || matches!(&is_legacy_ssh_session, IsLegacySSHSession::Yes { .. }),
         );
@@ -678,14 +706,44 @@ impl SessionInfo {
     }
 
     #[cfg(not(feature = "remote_tty"))]
+    fn local_hostname_matches(local: &str, remote: &str) -> bool {
+        if local == remote {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            let local = local.trim_end_matches('.');
+            let remote = remote.trim_end_matches('.');
+            if local.eq_ignore_ascii_case(remote) {
+                return true;
+            }
+            let local_short = local.split('.').next().unwrap_or(local);
+            let remote_short = remote.split('.').next().unwrap_or(remote);
+            return local_short.eq_ignore_ascii_case(remote_short);
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
     fn determine_session_type(
         init_shell_value: &InitShellValue,
+        launch_data: Option<&ShellLaunchData>,
         is_warpified_ssh_session: bool,
     ) -> BootstrapSessionType {
+        if !is_warpified_ssh_session
+            && matches!(
+                launch_data,
+                Some(ShellLaunchData::Executable { .. } | ShellLaunchData::MSYS2 { .. })
+            )
+        {
+            return BootstrapSessionType::Local;
+        }
         match get_local_hostname() {
             Ok(local_hostname) => {
                 // Ensures subshells are treated as local
-                if local_hostname == init_shell_value.hostname &&
+                if Self::local_hostname_matches(&local_hostname, &init_shell_value.hostname) &&
                 // Ensures `ssh localhost` is treated as remote
                 !is_warpified_ssh_session
                 {
@@ -704,6 +762,7 @@ impl SessionInfo {
     #[cfg(feature = "remote_tty")]
     fn determine_session_type(
         _init_shell_value: &InitShellValue,
+        _launch_data: Option<&ShellLaunchData>,
         _is_warpified_ssh_session: bool,
     ) -> BootstrapSessionType {
         // When the `remote_tty` feature is enabled--the session is always considered remote.
@@ -1147,6 +1206,10 @@ impl Session {
 
     pub fn subshell_info(&self) -> &Option<SubshellInitializationInfo> {
         &self.info.subshell_info
+    }
+
+    pub fn spawning_session_id(&self) -> Option<SessionId> {
+        self.info.spawning_session_id
     }
 
     /// Replaces the command executor for this session. Used after a remote

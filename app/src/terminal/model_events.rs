@@ -202,6 +202,9 @@ impl ModelEventDispatcher {
             Event::Handler(HandlerEvent::RunTmuxCommand(command)) => {
                 ModelEvent::Handler(AnsiHandlerEvent::RunTmuxCommand(command))
             }
+            Event::Handler(HandlerEvent::GuardedTaskAttachment(attached)) => {
+                ModelEvent::Handler(AnsiHandlerEvent::GuardedTaskAttachment(attached))
+            }
             Event::CompletionsFinished(res) => ModelEvent::CompletionsFinished(res),
             Event::MouseCursorDirty => ModelEvent::MouseCursorDirty,
             Event::Title(title) => ModelEvent::Title(title),
@@ -524,6 +527,7 @@ pub enum AnsiHandlerEvent {
     },
     EndTmuxControlMode,
     RunTmuxCommand(TmuxCommand),
+    GuardedTaskAttachment(bool),
 }
 
 impl Entity for ModelEventDispatcher {

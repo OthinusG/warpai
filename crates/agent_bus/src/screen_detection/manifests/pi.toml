@@ -26,3 +26,22 @@ any = [
   { line_regex = ['^── [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Working ─+$'] },
   { line_regex = ['^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Working$'] },
 ]
+
+[[rules]]
+id = "question_reply"
+state = "waiting"
+priority = 320
+region = "bottom_non_empty_lines(10)"
+visible = true
+any = [
+  { contains = ["type your answer", "enter to submit"] },
+  { contains = ["enter to select", "esc to cancel", "↑↓"] },
+]
+
+[[rules]]
+id = "permission_choices"
+state = "waiting"
+priority = 350
+region = "bottom_non_empty_lines(12)"
+visible = true
+contains = ["allow once", "deny"]

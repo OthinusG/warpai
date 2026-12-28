@@ -2,7 +2,7 @@ use anyhow::{bail, Result};
 use rmcp::ServiceExt;
 use warp_agent_bus::mcp::{Bridge, INSTRUCTIONS};
 
-#[tokio::main]
+#[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     match std::env::args().nth(1).as_deref() {
         Some("mcp") => {

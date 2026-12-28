@@ -18,17 +18,20 @@ set -euo pipefail
 windows_repository=$1
 source_revision=$2
 cd /home/warpai-test/warpai-source
+python3 script/test-warpai-shell-control.py
 curl --fail --location --proto '=https' --tlsv1.2 --max-time 120 https://sh.rustup.rs -o /home/warpai-test/rustup-install.sh
 bash /home/warpai-test/rustup-install.sh -y --profile minimal --default-toolchain 1.92.0
 source /home/warpai-test/.cargo/env
 cargo build -p warp-agent-bus --bin warpai-companion --locked
 test "$(target/debug/warpai-companion --version)" = 'warpai-companion 6.2.0 protocol 1'
+install -d -m 700 "$HOME/.config" "$HOME/.config/warpai"
+install -D -m 755 target/debug/warpai-companion "$HOME/.config/warpai/bin/warpai-companion"
 cargo build --release -p warp-agent-bus --bin warpai-wsl-companion --features wsl_companion --locked
 python3 script/companion/package-wsl.py target/release/warpai-wsl-companion "$windows_repository/target/wsl-bundle/wsl-companion.tar.gz" "$source_revision"
 payload_directory=$(mktemp -d)
 trap 'rm -rf "$payload_directory"' EXIT
 tar -xzf "$windows_repository/target/wsl-bundle/wsl-companion.tar.gz" -C "$payload_directory"
-sh "$payload_directory/install-unix.sh"
+(umask 002; sh "$payload_directory/install-unix.sh")
 # Debug test executables must use the same pinned Git as the installed guest, not Ubuntu's old Git.
 runtime_directory=$(python3 -c 'import json; print(json.load(open("/home/warpai-test/.config/warpai/wsl/bin/companion-manifest.json"))["runtime_directory"])')
 export PATH="/home/warpai-test/.config/warpai/wsl/bin/$runtime_directory/git/bin:$PATH"
@@ -67,6 +70,7 @@ test "$(/home/warpai-test/.config/warpai/wsl/bin/warpai-wsl-companion --version)
 install -m 755 /home/warpai-test/warpai-source/script/test-wsl-native-agent.py /home/warpai-test/native-agent-fixture.py
 GUEST
 install -D -m 755 /home/warpai-test/warpai-source/target/debug/warpai-wsl-companion /home/warpai-other/.config/warpai/wsl/bin/warpai-wsl-companion
+install -D -m 755 /home/warpai-test/warpai-source/target/debug/warpai-companion /home/warpai-other/.config/warpai/bin/warpai-companion
 install -d -o warpai-other -g warpai-other -m 700 /home/warpai-other/project
 chown -R warpai-other:warpai-other /home/warpai-other/.config
 chmod 700 /home/warpai-other/.config /home/warpai-other/.config/warpai
