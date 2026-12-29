@@ -2271,11 +2271,18 @@ impl Terminals {
             }
             _ => return Err(Error::ManagedInvalidInput),
         }
-        session.state(
+        let mut reply = session.state(
             fence,
             (action == TerminalAction::TerminalRead).then_some(request.output_offset),
             receipt,
-        )
+        )?;
+        #[cfg(target_os = "linux")]
+        if action == TerminalAction::TerminalDetach && session.hosted_shell() && reply.retained == Some(true) {
+            reply.detached_shell_directory = guests::native_directory(session.pty.session_leader())
+                .ok()
+                .and_then(|path| path.into_os_string().into_string().ok());
+        }
+        Ok(reply)
     }
 
     /// Account-owned stop of guarded runs; the requesting socket never owns the batch.
@@ -3720,6 +3727,7 @@ impl Session {
             accepted_resize_sequence: self.last_resize.map_or(0, |(sequence, _)| sequence),
             input_failed: self.failed.load(Ordering::Acquire),
             output_closed: output.closed,
+            detached_shell_directory: None,
             guarded: Some(guarded),
             label: self.label.clone(),
             attachment_generation,

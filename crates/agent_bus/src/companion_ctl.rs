@@ -1557,16 +1557,20 @@ async fn attach_loop(client: &mut HostClient, state: &mut TerminalState, resume:
         result = attach_inner(client, state, resume, &mut alternate, bootstrap) => Ok(result),
     };
     // Finish releasing the writer before the desktop sees the detach marker.
-    let exit = match result {
+    let (exit, _restart_directory) = match result {
         Ok(result) => {
-            detach(client, state).await;
-            result.unwrap_or_else(|code| code)
+            let detached = detach(client, state).await;
+            match result {
+                Ok(None) if !resume => (EXIT_OK, detached.and_then(|reply| reply.detached_shell_directory)),
+                Ok(None) => (EXIT_OK, None),
+                Ok(Some(code)) | Err(code) => (code, None),
+            }
         }
         Err(signal) => {
             // The in-flight managed frame may be incomplete. Closing the
             // transport detaches without sending another frame on that stream.
             client.disconnect();
-            128 + signal
+            (128 + signal, None)
         }
     };
     if alternate {
@@ -1579,6 +1583,20 @@ async fn attach_loop(client: &mut HostClient, state: &mut TerminalState, resume:
         let _ = stdout.flush().await;
     }
     drop(raw);
+    #[cfg(target_os = "linux")]
+    if let Some(directory) = _restart_directory {
+        use std::os::unix::process::CommandExt;
+        if !Path::new(&directory).is_absolute() || validate_path(&directory).is_err() {
+            return EXIT_DOMAIN;
+        }
+        // Reuse the original bootstrap with a fresh PTY after releasing the kept writer.
+        std::process::Command::new("/proc/self/exe")
+            .args(std::env::args_os().skip(1))
+            .current_dir(directory)
+            .exec();
+        eprintln!("Could not reopen the remote shell in its previous directory.");
+        return EXIT_DOMAIN;
+    }
     exit
 }
 
@@ -1646,7 +1664,7 @@ async fn attach_inner(
     resume: bool,
     alternate: &mut bool,
     host_bridge: bool,
-) -> Result<i32, i32> {
+) -> Result<Option<i32>, i32> {
     use crate::screen_detection::native::NativeScreen;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut stdin = tokio::io::stdin();
@@ -1821,7 +1839,7 @@ async fn attach_inner(
             && state.output_closed
             && offset == state.output_end
         {
-            return Ok(state.exit_code.unwrap_or(EXIT_OK).clamp(0, 255));
+            return Ok(Some(state.exit_code.unwrap_or(EXIT_OK).clamp(0, 255)));
         }
         let wait = if offset < state.output_end { Duration::ZERO } else { Duration::from_millis(idle_ms) };
         tokio::select! {
@@ -1844,7 +1862,7 @@ async fn attach_inner(
                 };
                 if send.is_empty() {
                     if detach_now {
-                        return Ok(EXIT_OK);
+                        return Ok((count == 0).then_some(EXIT_OK));
                     }
                     continue;
                 }
@@ -1872,7 +1890,7 @@ async fn attach_inner(
                     }
                 }
                 if detach_now {
-                    return Ok(EXIT_OK);
+                    return Ok((count == 0).then_some(EXIT_OK));
                 }
             }
             _ = tokio::time::sleep(wait) => ()
@@ -1921,8 +1939,8 @@ fn filter_detach_signal(bytes: &[u8], matched: &mut usize) -> (Vec<u8>, bool) {
     (send, false)
 }
 
-async fn detach(client: &mut HostClient, state: &TerminalState) {
-    if client
+async fn detach(client: &mut HostClient, state: &TerminalState) -> Option<TerminalState> {
+    match client
         .terminal_control(TerminalControl {
             fence: client.fence().cloned(),
             session_id: state.session_id.clone(),
@@ -1933,9 +1951,12 @@ async fn detach(client: &mut HostClient, state: &TerminalState) {
             ..Default::default()
         })
         .await
-        .is_err()
     {
-        client.disconnect();
+        Ok(reply) => Some(reply),
+        Err(_) => {
+            client.disconnect();
+            None
+        }
     }
 }
 

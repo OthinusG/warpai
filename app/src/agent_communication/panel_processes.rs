@@ -104,35 +104,23 @@ fn failure_message(failure: ControlFailure) -> &'static str {
 }
 
 fn row_title(row: &GuardedProcess) -> String {
-    row.name
-        .as_deref()
-        .or(row.program.as_deref())
+    [row.name.as_deref(), row.agent_alias.as_deref(), row.program.as_deref()]
+        .into_iter()
+        .flatten()
         .map(str::trim)
-        .filter(|name| !name.is_empty())
+        .find(|name| !name.is_empty())
         .map(str::to_owned)
         .unwrap_or_else(|| row.id.chars().take(8).collect())
 }
 
 fn row_subtitle(row: &GuardedProcess, title: &str) -> Option<String> {
-    let mut parts = Vec::new();
-    if let Some(program) = row
-        .program
-        .as_deref()
-        .filter(|program| !program.is_empty() && *program != title)
-    {
-        parts.push(program.to_owned());
-    }
-    if let Some(alias) = row.agent_alias.as_deref().filter(|alias| {
-        !alias.is_empty()
-            && *alias != title
-            && Some(*alias) != row.program.as_deref()
-    }) {
-        parts.push(warpui::localization::format_text(
+    if let Some(alias) = row.agent_alias.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return (alias != title).then(|| warpui::localization::format_text(
             "Agent alias: {}",
             &[("0", alias)],
         ));
     }
-    (!parts.is_empty()).then(|| parts.join(" · "))
+    row.program.as_deref().filter(|p| !p.is_empty() && *p != title).map(str::to_owned)
 }
 
 #[derive(Clone, PartialEq)]
@@ -2398,11 +2386,15 @@ mod process_tests {
         assert_eq!(row_title(&row), "renamed");
         assert_eq!(row_subtitle(&row, "renamed"), Some("sleep".into()));
         row.agent_alias = Some("renamed".into());
-        assert_eq!(row_subtitle(&row, "renamed"), Some("sleep".into()));
+        assert_eq!(row_subtitle(&row, "renamed"), None);
         row.agent_alias = Some("qoder-cn-5d530360".into());
         assert!(row_subtitle(&row, "renamed")
             .unwrap()
             .contains("qoder-cn-5d530360"));
+        row.name = None;
+        row.program = Some("node".into());
+        assert_eq!(row_title(&row), "qoder-cn-5d530360");
+        assert_eq!(row_subtitle(&row, &row_title(&row)), None);
         row.program = Some("renamed".into());
         row.agent_alias = None;
         assert_eq!(row_subtitle(&row, "renamed"), None);

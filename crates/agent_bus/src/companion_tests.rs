@@ -1610,6 +1610,37 @@ fn disconnected_idle_hosted_shell_retires_after_grace() {
     wait_inactive_host(&mut companion, "writer disconnect");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn retained_host_detach_returns_shell_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("nested project");
+    std::fs::create_dir(&project).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let (mut companion, fence, account) = guarded_workload_companion(root.path(), state.path());
+    let host = launch_hosted_shell_for_retirement(
+        &mut companion,
+        &fence,
+        root.path(),
+        "echo $$ > hostpid; cd 'nested project' || exit; set -m; /bin/sleep 30; exit",
+    );
+    let rows = wait_rows(&mut companion, &account, &fence.project_id, "hosted job", |rows| {
+        rows.len() == 1
+    });
+    result(companion.handle(request(managed_request::Operation::AgentRetention(
+        workload_retention_request(&fence, &rows[0], Some(true)),
+    ))));
+    let detached = terminal_call(
+        &mut companion,
+        terminal_control(
+            &fence, &host.session_id, &host.run_id, TerminalAction::TerminalDetach,
+            &host.attachment_id, host.attachment_generation,
+        ),
+    ).unwrap();
+    assert_eq!(detached.detached_shell_directory.as_deref(), project.canonicalize().unwrap().to_str());
+    assert_eq!(detached.retained, Some(true));
+}
+
 #[cfg(unix)]
 #[test]
 fn disconnected_unretained_hosted_workload_stops_and_retires_host() {

@@ -430,6 +430,7 @@ message TerminalState {
   optional string workload_id = 22;
   uint64 workload_generation = 23;
   optional bool retained = 24;
+  optional string detached_shell_directory = 25;
 }
 // Queue acceptance is not native write completion, Agent acknowledgement or task
 // execution. A receipt is a selector, never an authority credential.

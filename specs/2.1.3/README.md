@@ -1,0 +1,12 @@
+# Process display and remote detach
+
+Prefer an explicit rename, then the Agent alias, then the program or short ID.
+Hide runtime names for Agents. Test renamed and plain jobs.
+
+On Linux SSH and WSL, only an authorized detach response for a retained hosted
+workload may include optional TerminalState field 25 (detached_shell_directory).
+Read the PTY leader's cwd. After explicit detach, release the writer and restore
+the terminal before restarting the hosted shell there. Never interpolate paths
+into commands. Preserve exit, EOF, nested resume and legacy peer behavior.
+Verify with a disposable SSH PTY, retained workload identity, directory checks,
+and the Companion and desktop CI suites including WSL.
