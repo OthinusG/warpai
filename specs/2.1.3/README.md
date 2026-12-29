@@ -10,3 +10,9 @@ the terminal before restarting the hosted shell there. Never interpolate paths
 into commands. Preserve exit, EOF, nested resume and legacy peer behavior.
 Verify with a disposable SSH PTY, retained workload identity, directory checks,
 and the Companion and desktop CI suites including WSL.
+
+## Windows verification plan
+
+Run 52451678273 exposed a Unix-only executable in the shell inheritance test.
+Use an installed native shell on each runner, keep the launch-data equality
+assertion and rerun both workflows with native capture and WSL enabled.

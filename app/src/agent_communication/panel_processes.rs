@@ -2242,12 +2242,11 @@ mod process_tests {
     #[test]
     fn resume_shell_preserves_inherited_shell_launch_data() {
         use crate::terminal::model::session::Session;
-        use crate::terminal::shell::ShellType;
+        use crate::terminal::local_tty::shell::supported_shell_path_and_type;
         use crate::terminal::ShellLaunchData;
-        let launch = ShellLaunchData::Executable {
-            executable_path: "/bin/zsh".into(),
-            shell_type: ShellType::Zsh,
-        };
+        let shell = if cfg!(windows) { "powershell.exe" } else { "/bin/bash" };
+        let (executable_path, shell_type) = supported_shell_path_and_type(shell).expect("native shell");
+        let launch = ShellLaunchData::Executable { executable_path, shell_type };
         let session = Session::test().with_shell_launch_data(launch.clone());
         let inherited = resume_shell(Some(&session)).expect("inherited shell");
         assert_eq!(inherited.get_valid_shell_path_and_type(), Some(launch));
