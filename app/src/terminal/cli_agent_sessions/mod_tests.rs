@@ -483,7 +483,7 @@ fn journal_registry_coverage() {
     use super::journal::{tests::pair, Completed, Journal};
     use crate::ai::blocklist::block::secret_redaction::find_secrets_in_text;
 
-    let audit = include_str!("../../../../specs/2.2.0/COVERAGE.md");
+    let audit = include_str!("../../../../specs/journal/COVERAGE.md");
     for agent in enum_iterator::all::<CLIAgent>() {
         assert!(audit.contains(&format!("| {agent:?} |")), "{agent:?}");
         let provider = agent.command_prefix();

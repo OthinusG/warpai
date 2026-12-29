@@ -25,7 +25,7 @@ Updated 2026-12-27. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
 - Warpai 2.2.0 targets opt-in Agent Journal across CLI Agents, with per-turn
   recording, daily reconciliation and a Markdown folder instead of a panel.
   The offline projection is test-only. OSC notifications do not authenticate
-  a run or stable turn ID. See specs/2.2.0/COVERAGE.md for activation gates.
+  a run or stable turn ID. See specs/journal/COVERAGE.md for activation gates.
 - Maximized Code Review occupies the terminal center slot. Appending it
   after the vertical columns leaves an empty center and clips the review.
 - SSH retention fixtures nested under a checkout need an independent Git repository
