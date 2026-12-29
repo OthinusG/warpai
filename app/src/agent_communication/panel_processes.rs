@@ -104,7 +104,9 @@ fn failure_message(failure: ControlFailure) -> &'static str {
 }
 
 fn row_title(row: &GuardedProcess) -> String {
-    [row.name.as_deref(), row.agent_alias.as_deref(), row.program.as_deref()]
+    // Older Companions also populate name with the program when no label was set.
+    let label = row.name.as_deref().filter(|name| Some(*name) != row.program.as_deref());
+    [label, row.agent_alias.as_deref(), row.program.as_deref()]
         .into_iter()
         .flatten()
         .map(str::trim)
@@ -2391,7 +2393,7 @@ mod process_tests {
         assert!(row_subtitle(&row, "renamed")
             .unwrap()
             .contains("qoder-cn-5d530360"));
-        row.name = None;
+        row.name = Some("node".into());
         row.program = Some("node".into());
         assert_eq!(row_title(&row), "qoder-cn-5d530360");
         assert_eq!(row_subtitle(&row, &row_title(&row)), None);
