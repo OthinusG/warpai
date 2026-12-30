@@ -6,8 +6,8 @@ section: Using Warpai
 doc_id: using-terminal
 prev_url: /docs/using.html
 prev_title: User Guide Overview
-next_url: /docs/using-warpai-agents.html
-next_title: Multi-Agent Workflows
+next_url: /docs/warpai-cli.html
+next_title: Warpai CLI
 ---
 
 This guide walks you through daily, hands-on usage of Warpai’s core terminal capabilities and integrated developer tools. It focuses strictly on **how to use** each feature: what to click, which keys to press, and how to navigate efficiently.

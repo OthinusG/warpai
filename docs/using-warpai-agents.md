@@ -4,10 +4,10 @@ title: "Deep Dive: Multi-Agent Workflows"
 description: "Explore Warpai's dual coordination architecture: isolated Git Worktree mode for parallel feature development and omnidirectional Project mode for cross-domain teams, featuring dynamic Commander/Worker roles, inter-agent messaging, native status sensing, and 6+ real-world non-coding scenarios."
 section: Using Warpai
 doc_id: using-warpai-agents
-prev_url: /docs/using-terminal.html
-prev_title: Terminal & Command Blocks
+prev_url: /docs/warpai-cli.html
+prev_title: Warpai CLI
 next_url: /docs/cli-agents.html
-next_title: 20+ CLI Agents Guide
+next_title: CLI Agents Guide
 ---
 
 ## Continuous supervision and recovery

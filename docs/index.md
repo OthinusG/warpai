@@ -95,6 +95,11 @@ on-demand evidence reads. Start with the
       <td>Master command blocks, smart autocompletion, vertical tabs, project explorer, Vim editor, and Git diff review.</td>
     </tr>
     <tr>
+      <td></td>
+      <td><a href="{{ '/docs/warpai-cli.html' | relative_url }}">Warpai CLI</a></td>
+      <td>Start, retain, detach and resume local, SSH and WSL tasks with Guardian.</td>
+    </tr>
+    <tr>
       <td><strong>Remote Access</strong></td>
       <td><a href="{{ '/docs/ssh-installation.html' | relative_url }}">OpenSSH Server Installation &amp; Setup</a></td>
       <td>Install OpenSSH Server on Linux, macOS, and Windows, switch the Windows SSH shell to PowerShell, install Companion, and configure remote MCP.</td>
@@ -106,8 +111,8 @@ on-demand evidence reads. Start with the
     </tr>
     <tr>
       <td><strong>Ecosystem</strong></td>
-      <td><a href="{{ '/docs/cli-agents.html' | relative_url }}">20+ CLI Agents Guide</a></td>
-      <td>End-to-end installation and authentication guide for Claude, Codex, Gemini, Antigravity, Cursor, and 15+ more.</td>
+      <td><a href="{{ '/docs/cli-agents.html' | relative_url }}">CLI Agents Guide</a></td>
+      <td>Find launch commands, installation instructions and MCP requirements for all 21 CLI Agents recognized by Warpai.</td>
     </tr>
     <tr>
       <td></td>

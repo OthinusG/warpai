@@ -37,6 +37,8 @@ For an executable named `ci`, choose the command that matches the task’s state
 
 While attached, use `warpai unkeep <ID>` to restore stop-on-disconnect. To end one task, use `warpai stop --id <ID>`. Local process management requires the native Companion. A task cannot be resumed after it exits or its host reboots.
 
+Read the [Warpai CLI guide]({{ '/docs/warpai-cli.html' | relative_url }}).
+
 ## Leave a remote task running
 
 In a managed Linux SSH or WSL session, find a task by its Agent name in **Processes**. Choose **Keep**, then **Detach** or **Ctrl+B Q**. The task keeps running while you use a fresh shell in the same remote directory. Choose **Resume** to reconnect.

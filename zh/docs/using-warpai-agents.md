@@ -5,10 +5,10 @@ title: 多 Agent 协同工作流
 description: "深入剖析 Warpai 双协同架构：面向 Git 仓库的 Worktree 并行编码模式与面向泛领域的 Project 全向协同模式，涵盖 Commander/Worker 角色互换、跨 Agent 消息流转、人机状态感知与 6+ 大非 Coding 实战场景指南。"
 section: 使用指南
 doc_id: using-warpai-agents
-prev_url: /docs/using-terminal.html
-prev_title: 终端与命令块深入
+prev_url: /docs/warpai-cli.html
+prev_title: Warpai CLI
 next_url: /docs/cli-agents.html
-next_title: 20+ 款 CLI Agent 配置指南
+next_title: CLI Agent 配置指南
 ---
 
 ## 持续督办与恢复

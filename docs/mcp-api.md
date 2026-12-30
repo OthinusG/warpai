@@ -5,7 +5,7 @@ description: "Complete technical reference for the 38+ local MCP tools (warpai-l
 section: Agent Ecosystem
 doc_id: mcp-api
 prev_url: /docs/cli-agents.html
-prev_title: 20+ CLI Agents Guide
+prev_title: CLI Agents Guide
 next_url: /docs/config.html
 next_title: Configuration & Themes
 ---

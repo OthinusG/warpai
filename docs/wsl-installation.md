@@ -7,7 +7,7 @@ doc_id: wsl-installation
 prev_url: /docs/ssh-installation.html
 prev_title: OpenSSH Server Installation & Setup
 next_url: /docs/cli-agents.html
-next_title: 20+ CLI Agents Guide
+next_title: CLI Agents Guide
 ---
 
 
@@ -17,7 +17,7 @@ This guide covers Warpai 2.1.3 with WSL 2 on Windows: enabling the required Wind
 Related documentation:
 - [OpenSSH Server Installation & Setup]({{ '/docs/ssh-installation.html' | relative_url }})
 - [Remote Components and Protocol Reference](https://github.com/OthinusG/warpai/blob/main/docs/REMOTE-INSTALLATION.md)
-- [20+ CLI Agents Guide]({{ '/docs/cli-agents.html' | relative_url }})
+- [CLI Agents Guide]({{ '/docs/cli-agents.html' | relative_url }})
 
 ---
 

@@ -94,6 +94,11 @@ Warpai 将独立的 CLI Agent 会话提升为第一公民工作单元。针对�
       <td>命令块交互、智能命令补全、垂直标签页、内置轻量 Vim 编辑器与实时 Markdown 预览。</td>
     </tr>
     <tr>
+      <td></td>
+      <td><a href="{{ '/zh/docs/warpai-cli.html' | relative_url }}">Warpai CLI</a></td>
+      <td>使用 Guardian 启动、保留、分离和接回本机、SSH 与 WSL 任务。</td>
+    </tr>
+    <tr>
       <td><strong>远程接入</strong></td>
       <td><a href="{{ '/zh/docs/ssh-installation.html' | relative_url }}">OpenSSH Server 安装与配置</a></td>
       <td>在 Linux、macOS 和 Windows 上安装并启用 OpenSSH Server，将 Windows SSH 登录 Shell 切换为 PowerShell，安装 Companion 并配置远端 MCP。</td>
@@ -105,8 +110,8 @@ Warpai 将独立的 CLI Agent 会话提升为第一公民工作单元。针对�
     </tr>
     <tr>
       <td><strong>Agent 生态</strong></td>
-      <td><a href="{{ '/zh/docs/cli-agents.html' | relative_url }}">20+ 款 CLI Agent 配置</a></td>
-      <td>Claude Code、Codex、Gemini、Antigravity、Cursor 等 20+ 款 Agent CLI 的安装与认证完整手册。</td>
+      <td><a href="{{ '/zh/docs/cli-agents.html' | relative_url }}">CLI Agent 配置指南</a></td>
+      <td>查看 Warpai 识别的 21 种 CLI Agent、启动命令、安装入口和 MCP 协作条件。</td>
     </tr>
     <tr>
       <td></td>

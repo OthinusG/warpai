@@ -8,7 +8,7 @@ doc_id: wsl-installation
 prev_url: /docs/ssh-installation.html
 prev_title: OpenSSH Server 安装与配置
 next_url: /docs/cli-agents.html
-next_title: 20+ 款 CLI Agent 配置
+next_title: CLI Agent 配置指南
 ---
 
 
@@ -18,7 +18,7 @@ next_title: 20+ 款 CLI Agent 配置
 相关文档：
 - [OpenSSH Server 安装与配置]({{ '/zh/docs/ssh-installation.html' | relative_url }})
 - [远端组件与协议参考](https://github.com/OthinusG/warpai/blob/main/docs/REMOTE-INSTALLATION.zh-CN.md)
-- [20+ 款 CLI Agent 配置]({{ '/zh/docs/cli-agents.html' | relative_url }})
+- [CLI Agent 配置指南]({{ '/zh/docs/cli-agents.html' | relative_url }})
 
 ---
 

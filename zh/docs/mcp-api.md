@@ -6,7 +6,7 @@ description: "Warpai 内置的 38+ 项本地 MCP 协议工具（warpai-local-com
 section: Agent 生态
 doc_id: mcp-api
 prev_url: /docs/cli-agents.html
-prev_title: 20+ 款 CLI Agent 配置指南
+prev_title: CLI Agent 配置指南
 next_url: /docs/config.html
 next_title: 配置项与外观主题
 ---

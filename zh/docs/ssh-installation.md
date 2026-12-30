@@ -18,7 +18,7 @@ next_title: Windows WSL 安装与配置
 相关文档：
 - [Windows WSL 安装与配置]({{ '/zh/docs/wsl-installation.html' | relative_url }})
 - [远端组件与协议参考](https://github.com/OthinusG/warpai/blob/main/docs/REMOTE-INSTALLATION.zh-CN.md)
-- [20+ 款 CLI Agent 配置]({{ '/zh/docs/cli-agents.html' | relative_url }})
+- [CLI Agent 配置指南]({{ '/zh/docs/cli-agents.html' | relative_url }})
 
 ---
 

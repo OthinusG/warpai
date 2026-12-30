@@ -38,6 +38,8 @@ Warpai CLI 负责启动、查询和接回任务。Guardian 是随 Companion 提�
 
 接回后，用 `warpai unkeep <ID>` 恢复断线即停止的行为。要结束指定任务，使用 `warpai stop --id <ID>`。本地使用这套命令需要安装本机 Companion。主机重启或进程退出后，无法接回该进程。
 
+查看 [Warpai CLI 完整指南]({{ '/zh/docs/warpai-cli.html' | relative_url }})。
+
 ## 离开远程会话，保留运行中的任务
 
 在受管的 Linux SSH 或 WSL 会话中，进程面板按 Agent 代号显示任务。选择 **Keep** 后，点击 **Detach** 或按 **Ctrl+B Q**，任务会继续运行，你可以在原来的远程目录里执行其他命令。选择 **Resume** 即可回到该任务。

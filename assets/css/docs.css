@@ -394,6 +394,25 @@
   border-radius: 6px;
 }
 
+.agent-setup {
+  scroll-margin-top: calc(var(--docs-header-height) + 16px);
+}
+
+.agent-directory code {
+  white-space: nowrap;
+}
+
+@media (max-width: 600px) {
+  .docs-article .agent-directory :is(th, td) {
+    padding: 10px 8px;
+  }
+
+  /* Each setup section repeats the launch example. */
+  .agent-directory :is(th, td):nth-child(2) {
+    display: none;
+  }
+}
+
 .docs-article table {
   width: 100%;
   border-collapse: collapse;

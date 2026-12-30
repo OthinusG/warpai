@@ -187,3 +187,11 @@
   Linux Companion for remote hosts. Landing pages and install guides now describe
   macOS/Windows desktop downloads and Linux remote Companion separately.
   - Pushed commits directly to `origin/main` (`5d604fe5`) and merged cleanly to `origin/milestone/1.7.0`.
+
+## CLI documentation
+
+- Keep Warpai CLI process management in /docs/warpai-cli.html and its Chinese
+  counterpart. Use the homepage card and the documentation sidebar as entry points.
+- Both Agent guides use _data/cli_agents.yml. Compare recognized names and aliases
+  with CLIAgent::command_prefixes on main, including the Windows cmd exception.
+  Verify the rendered lists, links, navigation and narrow layouts in both languages.

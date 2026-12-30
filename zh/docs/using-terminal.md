@@ -7,8 +7,8 @@ section: 使用指南
 doc_id: using-terminal
 prev_url: /docs/using.html
 prev_title: 使用指南总览
-next_url: /docs/using-warpai-agents.html
-next_title: 多 Agent 协同工作流
+next_url: /docs/warpai-cli.html
+next_title: Warpai CLI
 ---
 
 本指南深入演示 Warpai 核心终端能力与集成开发者工具的日常实操技巧，聚焦**具体如何操作**：点击哪个按钮、按下哪些快捷键、以及如何最高效地流转。

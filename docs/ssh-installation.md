@@ -17,7 +17,7 @@ This guide covers the complete SSH remote setup for Warpai 2.1.3: installing and
 Related documentation:
 - [Windows WSL Installation & Setup]({{ '/docs/wsl-installation.html' | relative_url }})
 - [Remote Components and Protocol Reference](https://github.com/OthinusG/warpai/blob/main/docs/REMOTE-INSTALLATION.md)
-- [20+ CLI Agents Guide]({{ '/docs/cli-agents.html' | relative_url }})
+- [CLI Agents Guide]({{ '/docs/cli-agents.html' | relative_url }})
 
 ---
 

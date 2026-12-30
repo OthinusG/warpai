@@ -1,0 +1,27 @@
+{% assign language = page.lang | default: 'en' %}
+<div class="table-wrapper">
+<table class="agent-directory">
+  <thead>
+    <tr>
+      <th scope="col">Agent</th>
+      <th scope="col">{% if language == 'zh' %}启动示例{% else %}Launch example{% endif %}</th>
+      <th scope="col">{% if language == 'zh' %}识别的命令名{% else %}Recognized executables{% endif %}</th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for agent in site.data.cli_agents %}
+    <tr>
+      <td><a href="#{{ agent.commands.first }}">{{ agent.name }}</a></td>
+      <td><code>{{ agent.launch }}</code></td>
+      <td>{% for command in agent.commands %}<code>{{ command }}</code>{% if command == 'cmd' %} ({% if language == 'zh' %}仅非 Windows{% else %}non-Windows only{% endif %}){% endif %}{% unless forloop.last %}, {% endunless %}{% endfor %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+
+{% for agent in site.data.cli_agents %}
+<h3 class="agent-setup" id="{{ agent.commands.first }}">{{ agent.name }}</h3>
+<p><a href="{{ agent.url | escape }}">{% if language == 'zh' %}{{ agent.name }} 安装与配置{% else %}{{ agent.name }} installation and setup{% endif %}</a> · {% if language == 'zh' %}启动{% else %}Launch{% endif %} <code>{{ agent.launch }}</code></p>
+{{ agent[language] | markdownify }}
+{% endfor %}
