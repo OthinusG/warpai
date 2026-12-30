@@ -2,18 +2,18 @@
 layout: docs
 lang: zh
 title: 安装指南
-description: "Warpai 2.0.2 在 macOS、Windows 与 Linux 桌面端的安装说明，以及 Linux 远程伴侣和安全性信任操作。"
+description: "Warpai 2.1.3 在 macOS、Windows 与 Linux 桌面端的安装说明，以及 Linux 远程伴侣和安全性信任操作。"
 section: 快速入门
 doc_id: install
-prev_url: /docs/
-prev_title: 文档概览
+prev_url: /docs/about.html
+prev_title: 关于 Warpai
 next_url: /docs/quick-start.html
 next_title: 快速上手 (5分钟)
 ---
 
 
 
-Warpai 2.0.2 是一款原生桌面应用程序，支持 **macOS（Apple 芯片）**、**Windows（x64）** 与 **Linux**。Linux 桌面端提供 x64 和 ARM64 安装包。连接 SSH 远端 **Linux**、**macOS**、**Windows** 主机及 Windows **WSL 2**，请使用独立的 **Warpai Companion**。
+Warpai 2.1.3 是一款原生桌面应用程序，支持 **macOS（Apple 芯片）**、**Windows（x64）** 与 **Linux**。Linux 桌面端提供 x64 和 ARM64 安装包。连接 SSH 远端 **Linux**、**macOS**、**Windows** 主机及 Windows **WSL 2**，请使用独立的 **Warpai Companion**。
 
 ---
 
@@ -27,7 +27,7 @@ Warpai 2.0.2 是一款原生桌面应用程序，支持 **macOS（Apple 芯片�
   brew install --cask OthinusG/tap/warpai
   ```
 - **安装包直链**：
-  - [下载 Warpai 2.0.2 macOS 版 (DMG)](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-macos-arm64.dmg)
+  - [下载 Warpai 2.1.3 macOS 版 (DMG)](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-macos-arm64.dmg)
 
 #### 安装步骤：
 1. 双击打开下载的 `.dmg` 磁盘镜像文件。
@@ -62,10 +62,10 @@ Warpai 2.0.2 是一款原生桌面应用程序，支持 **macOS（Apple 芯片�
 
 - **系统要求**：Windows 10 (1903 及更高版本) 或 Windows 11；64 位 x86 处理器架构。
 - **安装包直链**：
-  - [下载 Warpai 2.0.2 Windows 安装包 (.exe)](https://github.com/OthinusG/warpai/releases/download/v2.0.2/WarpaiSetup-2.0.2-windows-x64.exe)
+  - [下载 Warpai 2.1.3 Windows 安装包 (.exe)](https://github.com/OthinusG/warpai/releases/download/v2.1.3/WarpaiSetup-2.1.3-windows-x64.exe)
 
 #### 安装步骤：
-1. 双击运行 `WarpaiSetup-2.0.2-windows-x64.exe`。
+1. 双击运行 `WarpaiSetup-2.1.3-windows-x64.exe`。
 2. 若 Windows Defender SmartScreen 弹出拦截窗 <em>“Windows 已保护你的电脑”</em>，请点击 <strong>“更多信息”</strong>，随后点击 <strong>“仍要运行”</strong>。
 3. 按照安装向导完成安装，桌面快捷方式与开始菜单将自动生成。
 
@@ -91,24 +91,24 @@ Warpai 2.0.2 是一款原生桌面应用程序，支持 **macOS（Apple 芯片�
 - **系统要求**：64 位 x86 或 ARM 处理器，glibc 2.31 或更高版本。
 - 以下命令以 x64 文件名为例；ARM64 系统请将文件名中的 `x64` 替换为 `arm64`。
 - **Ubuntu / Debian（.deb）**：
-  - [x64 安装包](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-x64.deb) · [ARM64 安装包](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-arm64.deb)
+  - [x64 安装包](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-x64.deb) · [ARM64 安装包](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-arm64.deb)
   ```bash
-  sudo apt install ./Warpai-2.0.2-linux-x64.deb
+  sudo apt install ./Warpai-2.1.3-linux-x64.deb
   ```
 - **Fedora / RHEL（.rpm）**：
-  - [x64 安装包](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-x64.rpm) · [ARM64 安装包](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-arm64.rpm)
+  - [x64 安装包](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-x64.rpm) · [ARM64 安装包](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-arm64.rpm)
   ```bash
-  sudo dnf install ./Warpai-2.0.2-linux-x64.rpm
+  sudo dnf install ./Warpai-2.1.3-linux-x64.rpm
   ```
 - **Arch Linux（.pkg.tar.zst）**：
-  - [x64 安装包](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-x64.pkg.tar.zst) · [ARM64 安装包](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-arm64.pkg.tar.zst)
+  - [x64 安装包](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-x64.pkg.tar.zst) · [ARM64 安装包](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-arm64.pkg.tar.zst)
   ```bash
-  sudo pacman -U ./Warpai-2.0.2-linux-x64.pkg.tar.zst
+  sudo pacman -U ./Warpai-2.1.3-linux-x64.pkg.tar.zst
   ```
-- **AppImage**：[x64](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-x64.AppImage) · [ARM64](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-arm64.AppImage)
+- **AppImage**：[x64](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-x64.AppImage) · [ARM64](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-arm64.AppImage)
   ```bash
-  chmod +x Warpai-2.0.2-linux-x64.AppImage
-  ./Warpai-2.0.2-linux-x64.AppImage
+  chmod +x Warpai-2.1.3-linux-x64.AppImage
+  ./Warpai-2.1.3-linux-x64.AppImage
   ```
 
 请按处理器架构选择对应安装包。发布页同时提供校验和文件。
@@ -123,7 +123,7 @@ Warpai 支持在不污染和改动远程服务器环境的前提下，无缝漫�
 
 ### 架构特色：
 - **自带私有 Git 运行时**：Companion 自带精简版内部 Git 实现，远端宿主机**无需**预装 Git、Node.js、Python、tmux 或 socat。
-- **按需唤醒，零常驻损耗**：当终端连接时自动拉起，连接断开后空闲 60 秒自动退出，不消耗远端系统常驻内存。
+- **保留远程任务**：在受管的 Linux SSH 或 WSL 会话中，使用 **Keep** 保留任务，再用 **Detach** 回到远程工作目录。选择 **Resume** 可重新连接。目录恢复需要 Warpai 2.1.3 配套的 Companion 6.2.0 和 Guardian。重启 Guardian 前，请先完成保留中的任务。
 
 <div class="table-wrapper">
 <table>
@@ -137,17 +137,17 @@ Warpai 支持在不污染和改动远程服务器环境的前提下，无缝漫�
   <tbody>
     <tr>
       <td><strong>Linux x64</strong> (Ubuntu 20.04+, Debian, RHEL)</td>
-      <td><a href="https://github.com/OthinusG/warpai/releases/download/v2.0.2/WarpaiCompanion-6.2.0-linux-x64.run">WarpaiCompanion-6.2.0-linux-x64.run</a></td>
+      <td><a href="https://github.com/OthinusG/warpai/releases/download/v2.1.3/WarpaiCompanion-6.2.0-linux-x64.run">WarpaiCompanion-6.2.0-linux-x64.run</a></td>
       <td><code>chmod +x WarpaiCompanion-*.run &amp;&amp; ./WarpaiCompanion-*.run</code></td>
     </tr>
     <tr>
       <td><strong>macOS Apple 芯片</strong></td>
-      <td><a href="https://github.com/OthinusG/warpai/releases/download/v2.0.2/WarpaiCompanion-6.2.0-macos-arm64.dmg">WarpaiCompanion-6.2.0-macos-arm64.dmg</a></td>
+      <td><a href="https://github.com/OthinusG/warpai/releases/download/v2.1.3/WarpaiCompanion-6.2.0-macos-arm64.dmg">WarpaiCompanion-6.2.0-macos-arm64.dmg</a></td>
       <td>将 <code>warpai-companion</code> 二进制复制到 <code>~/.config/warpai/bin/</code></td>
     </tr>
     <tr>
       <td><strong>Windows x64</strong></td>
-      <td><a href="https://github.com/OthinusG/warpai/releases/download/v2.0.2/WarpaiCompanion-6.2.0-windows-x64-setup.exe">WarpaiCompanion-6.2.0-windows-x64-setup.exe</a></td>
+      <td><a href="https://github.com/OthinusG/warpai/releases/download/v2.1.3/WarpaiCompanion-6.2.0-windows-x64-setup.exe">WarpaiCompanion-6.2.0-windows-x64-setup.exe</a></td>
       <td>在远端 Windows 机器上双击运行安装向导。</td>
     </tr>
   </tbody>

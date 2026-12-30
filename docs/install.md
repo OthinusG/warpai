@@ -1,18 +1,18 @@
 ---
 layout: docs
 title: Installation & Setup
-description: "Step-by-step installation for Warpai 2.0.2 on macOS, Windows, and Linux desktops, plus Linux Companion and security verification."
+description: "Step-by-step installation for Warpai 2.1.3 on macOS, Windows, and Linux desktops, plus Linux Companion and security verification."
 section: Getting Started
 doc_id: install
-prev_url: /docs/
-prev_title: Documentation Overview
+prev_url: /docs/about.html
+prev_title: About Warpai
 next_url: /docs/quick-start.html
 next_title: Quick Start (5 Min)
 ---
 
 
 
-Warpai 2.0.2 is a native desktop application for **macOS**, **Windows**, and **Linux**. Linux desktop packages are available for x64 and ARM64. For remote **Linux**, **macOS**, and **Windows** hosts and Windows **WSL 2**, use the standalone **Warpai Companion**.
+Warpai 2.1.3 is a native desktop application for **macOS**, **Windows**, and **Linux**. Linux desktop packages are available for x64 and ARM64. For remote **Linux**, **macOS**, and **Windows** hosts and Windows **WSL 2**, use the standalone **Warpai Companion**.
 
 ---
 
@@ -26,7 +26,7 @@ Warpai 2.0.2 is a native desktop application for **macOS**, **Windows**, and **L
   brew install --cask OthinusG/tap/warpai
   ```
 - **Direct Download**:
-  - [Download Warpai 2.0.2 for Apple Silicon (DMG)](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-macos-arm64.dmg)
+  - [Download Warpai 2.1.3 for Apple Silicon (DMG)](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-macos-arm64.dmg)
 
 #### Installation Steps:
 1. Open the downloaded `.dmg` disk image.
@@ -61,10 +61,10 @@ Warpai 2.0.2 is a native desktop application for **macOS**, **Windows**, and **L
 
 - **System Requirements**: Windows 10 (version 1903+) or Windows 11; 64-bit x86 architecture.
 - **Direct Download**:
-  - [Download Warpai 2.0.2 Windows Installer (.exe)](https://github.com/OthinusG/warpai/releases/download/v2.0.2/WarpaiSetup-2.0.2-windows-x64.exe)
+  - [Download Warpai 2.1.3 Windows Installer (.exe)](https://github.com/OthinusG/warpai/releases/download/v2.1.3/WarpaiSetup-2.1.3-windows-x64.exe)
 
 #### Installation Steps:
-1. Double-click `WarpaiSetup-2.0.2-windows-x64.exe`.
+1. Double-click `WarpaiSetup-2.1.3-windows-x64.exe`.
 2. If Windows Defender SmartScreen displays *"Windows protected your PC"*, click **More info** followed by **Run anyway**.
 3. Follow the wizard. A desktop shortcut and Start Menu entry will be created.
 
@@ -90,24 +90,24 @@ Warpai 2.0.2 is a native desktop application for **macOS**, **Windows**, and **L
 - **System requirements**: 64-bit x86 or ARM processor and glibc 2.31 or newer.
 - The commands below use x64 filenames; replace `x64` with `arm64` on ARM64 systems.
 - **Ubuntu / Debian (.deb)**:
-  - [x64 package](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-x64.deb) · [ARM64 package](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-arm64.deb)
+  - [x64 package](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-x64.deb) · [ARM64 package](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-arm64.deb)
   ```bash
-  sudo apt install ./Warpai-2.0.2-linux-x64.deb
+  sudo apt install ./Warpai-2.1.3-linux-x64.deb
   ```
 - **Fedora / RHEL (.rpm)**:
-  - [x64 package](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-x64.rpm) · [ARM64 package](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-arm64.rpm)
+  - [x64 package](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-x64.rpm) · [ARM64 package](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-arm64.rpm)
   ```bash
-  sudo dnf install ./Warpai-2.0.2-linux-x64.rpm
+  sudo dnf install ./Warpai-2.1.3-linux-x64.rpm
   ```
 - **Arch Linux (.pkg.tar.zst)**:
-  - [x64 package](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-x64.pkg.tar.zst) · [ARM64 package](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-arm64.pkg.tar.zst)
+  - [x64 package](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-x64.pkg.tar.zst) · [ARM64 package](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-arm64.pkg.tar.zst)
   ```bash
-  sudo pacman -U ./Warpai-2.0.2-linux-x64.pkg.tar.zst
+  sudo pacman -U ./Warpai-2.1.3-linux-x64.pkg.tar.zst
   ```
-- **AppImage**: [x64](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-x64.AppImage) · [ARM64](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-arm64.AppImage)
+- **AppImage**: [x64](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-x64.AppImage) · [ARM64](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-arm64.AppImage)
   ```bash
-  chmod +x Warpai-2.0.2-linux-x64.AppImage
-  ./Warpai-2.0.2-linux-x64.AppImage
+  chmod +x Warpai-2.1.3-linux-x64.AppImage
+  ./Warpai-2.1.3-linux-x64.AppImage
   ```
 
 Use the package matching your processor architecture. Release checksums are published alongside the installers.
@@ -122,7 +122,7 @@ For complete host setup, see [OpenSSH Server Installation & Setup]({{ '/docs/ssh
 
 ### Architecture Highlights:
 - **Private Bundled Git**: Companion embeds its own private Git runtime. Your remote server **does not require** Git, Node.js, Python, tmux, or socat to be pre-installed.
-- **Zero Background Resource Waste**: Companion starts on demand upon terminal connection and automatically terminates after 60 seconds of idle time.
+- **Remote tasks**. In a managed Linux SSH or WSL session, choose **Keep** and **Detach** to return to the remote working directory. Use **Resume** to reconnect. Directory restoration requires Companion 6.2.0 and Guardian packaged with Warpai 2.1.3. Finish retained tasks before restarting Guardian.
 
 <div class="table-wrapper">
 <table>
@@ -136,17 +136,17 @@ For complete host setup, see [OpenSSH Server Installation & Setup]({{ '/docs/ssh
   <tbody>
     <tr>
       <td><strong>Linux x64</strong> (Ubuntu 20.04+, Debian, RHEL)</td>
-      <td><a href="https://github.com/OthinusG/warpai/releases/download/v2.0.2/WarpaiCompanion-6.2.0-linux-x64.run">WarpaiCompanion-6.2.0-linux-x64.run</a></td>
+      <td><a href="https://github.com/OthinusG/warpai/releases/download/v2.1.3/WarpaiCompanion-6.2.0-linux-x64.run">WarpaiCompanion-6.2.0-linux-x64.run</a></td>
       <td><code>chmod +x WarpaiCompanion-*.run &amp;&amp; ./WarpaiCompanion-*.run</code></td>
     </tr>
     <tr>
       <td><strong>macOS Apple Silicon</strong></td>
-      <td><a href="https://github.com/OthinusG/warpai/releases/download/v2.0.2/WarpaiCompanion-6.2.0-macos-arm64.dmg">WarpaiCompanion-6.2.0-macos-arm64.dmg</a></td>
+      <td><a href="https://github.com/OthinusG/warpai/releases/download/v2.1.3/WarpaiCompanion-6.2.0-macos-arm64.dmg">WarpaiCompanion-6.2.0-macos-arm64.dmg</a></td>
       <td>Copy <code>warpai-companion</code> to <code>~/.config/warpai/bin/</code></td>
     </tr>
     <tr>
       <td><strong>Windows x64</strong></td>
-      <td><a href="https://github.com/OthinusG/warpai/releases/download/v2.0.2/WarpaiCompanion-6.2.0-windows-x64-setup.exe">WarpaiCompanion-6.2.0-windows-x64-setup.exe</a></td>
+      <td><a href="https://github.com/OthinusG/warpai/releases/download/v2.1.3/WarpaiCompanion-6.2.0-windows-x64-setup.exe">WarpaiCompanion-6.2.0-windows-x64-setup.exe</a></td>
       <td>Run setup installer on remote host.</td>
     </tr>
   </tbody>

@@ -90,7 +90,7 @@ Warpai 是一款专为自主 Coding Agent 协作打造的本地优先、零隐�
     <tr>
       <td><strong>7. 上游原版 Warp 终端</strong></td>
       <td>原版 Warp</td>
-      <td>彻底剥离全部 51+ 个云端 AI 文件、Sentry 遥测与强制邮箱登录墙（AGPL-3.0 开源），新增 20+ 款 CLI 智能体感知与双协作模式。</td>
+      <td>Warpai 基于 Warp 的开源终端，采用 AGPL-3.0 许可。无需登录 Warpai 账号，支持本地 CLI Agent、项目协作和独立工作树。</td>
     </tr>
   </tbody>
 </table>
@@ -413,7 +413,7 @@ Warpai 是一款专为自主 Coding Agent 协作打造的本地优先、零隐�
   <tbody>
     <tr>
       <td><strong>隐私合规与账号门槛</strong></td>
-      <td><strong>100% 纯净剔除 · 0 KB 遥测 · 零登录墙</strong>：彻底移除全部 51+ 个云端 AI 文件与打点上报代码。AGPL-3.0 协议全开源。</td>
+      <td>Warpai 基于 Warp 的开源终端，采用 AGPL-3.0 许可。无需登录 Warpai 账号，支持本地 CLI Agent、项目协作和独立工作树。</td>
       <td><strong>强制云端登录墙</strong>：必须注册邮箱账号登录，常驻后台遥测与命令用量数据上报。</td>
     </tr>
     <tr>

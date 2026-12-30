@@ -94,7 +94,7 @@ To understand Warpai's positioning in the modern developer ecosystem, the table 
     <tr>
       <td><strong>7. Upstream Warp Terminal</strong></td>
       <td>Upstream Warp</td>
-      <td>Stripped all 51+ cloud AI files, telemetry collectors, and email login walls (AGPL-3.0); added 20+ open CLI agents and dual Worktree/Project modes.</td>
+      <td>Warpai is an AGPL-3.0 terminal based on Warp. Work with CLI agents in a shared project or separate worktrees without a Warpai account.</td>
     </tr>
   </tbody>
 </table>
@@ -417,7 +417,7 @@ To understand Warpai's positioning in the modern developer ecosystem, the table 
   <tbody>
     <tr>
       <td><strong>Telemetry &amp; Account Requirements</strong></td>
-      <td><strong>100% Stripped · 0 KB Telemetry · Zero Login Wall</strong>: Stripped all 51+ cloud AI files, Sentry tracking, and login gates. 100% open source AGPL-3.0.</td>
+      <td>Warpai is an AGPL-3.0 terminal based on Warp. Work with CLI agents in a shared project or separate worktrees without a Warpai account.</td>
       <td><strong>Mandatory Cloud Gate</strong>: Mandatory email login wall; continuous telemetry transmission and analytics tracking.</td>
     </tr>
     <tr>

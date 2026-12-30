@@ -2,16 +2,16 @@
 layout: default
 lang: en
 title: "Warpai: The terminal built for agents"
-description: "The local-first terminal for multi-agent teams, with isolated Git worktrees, Project mode, and shared Memory across sessions in Warpai 2.0."
+description: "The local-first terminal for multi-agent teams, with isolated Git worktrees, Project mode, and shared Memory across sessions."
 ---
 
 <header class="hd-hero">
-  <a class="seed-ribbon" href="https://github.com/OthinusG/warpai/releases/tag/v2.0.2">Warpai 2.0.2 is out · macOS, Windows &amp; Linux Desktop <span aria-hidden="true">↗</span></a>
+  <a class="seed-ribbon" href="https://github.com/OthinusG/warpai/releases/tag/v2.1.3">Warpai 2.1.3 · macOS, Windows &amp; Linux Desktop <span aria-hidden="true">↗</span></a>
 
   <div class="in">
     <div class="hd-eyebrow"><s></s>the agent-native terminal</div>
     <h1>The terminal built for agents. <em>Native, local-first, multi-agent.</em></h1>
-    <p class="lede">A native terminal workbench for multi-agent teams. Run each Agent in its own terminal session, with isolated Git worktrees for parallel coding and Project mode for peer-to-peer collaboration. In Warpai 2.0, shared Memory carries decisions and preferences across sessions. Local-first, with zero telemetry and guarded PTY delivery.</p>
+    <p class="lede">Run each Agent in its own terminal pane. Share a project to investigate a problem together, or use separate Git worktrees for parallel changes. Shared Memory keeps decisions and test commands available across sessions.</p>
     <div class="go">
       <a class="btn-download-hero" href="{{ '/docs/install.html' | relative_url }}">
         <span>Download Warpai</span>
@@ -31,7 +31,7 @@ description: "The local-first terminal for multi-agent teams, with isolated Git 
 
 <div class="strip">
   <a class="stat" href="https://github.com/OthinusG/warpai" target="_blank" rel="noreferrer" data-count>
-    <b id="n-stars" data-stars>1</b>
+    <b id="n-stars" data-stars>{{ site.github_stars }}</b>
     <span>
       <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.6l2.9 5.9 6.5.95-4.7 4.6 1.1 6.45L12 17.45 6.2 20.5l1.1-6.45-4.7-4.6 6.5-.95z"/></svg>
       github stars <i class="live"></i>
@@ -720,7 +720,7 @@ description: "The local-first terminal for multi-agent teams, with isolated Git 
     <div class="n"><span>01</span></div>
     <div class="cap-in">
       <h3>Always native. Zero telemetry.&nbsp;<b class="arw">&#8594;</b></h3>
-      <p>Warpai is not an Electron web wrap or a cloud rental. It is 100% native Rust, Metal, and DirectX GPU-accelerated. We completely stripped all 51+ cloud AI files, Sentry tracking, and mandatory login walls. You own your terminal, your keys, and your data.</p>
+      <p>Warpai renders your terminal with GPU acceleration and stores settings locally. Open a shell without signing in to Warpai. The terminal collects no telemetry.</p>
     </div>
     <div class="ev" aria-hidden="true">
       <div class="ev-row"><span>warpai-core</span><b><i class="beat"></i>local-first</b></div>
@@ -728,11 +728,11 @@ description: "The local-first terminal for multi-agent teams, with isolated Git 
     </div>
   </a>
 
-  <a class="cap" href="{{ '/docs/concepts.html' | relative_url }}">
+  <a class="cap" href="{{ '/docs/about.html' | relative_url }}">
     <div class="n"><span>02</span></div>
     <div class="cap-in">
-      <h3>VT100 screen observer &amp; guarded PTY delivery.&nbsp;<b class="arw">&#8594;</b></h3>
-      <p>In-memory VT100 observer tracks Working, WaitingApproval, and Idle states across all terminal panes. When an agent pauses for approval, status badges update instantly with desktop alerts—no pane hunting. Guarded PTY delivery holds keystrokes until agent CLIs reach a true prompt, preventing garbled input and clobbered executions.</p>
+      <h3>About Warpai&nbsp;<b class="arw">&#8594;</b></h3>
+      <p>Warpai is a local-first terminal. Ask Codex to implement a change and Claude Code to review it, then run tests and inspect the diff in the same window.</p>
     </div>
     <div class="ev" aria-hidden="true">
       <div class="ev-row"><span>feat/agent-bus</span><b><i class="b"></i>waiting approval</b></div>
@@ -758,7 +758,7 @@ description: "The local-first terminal for multi-agent teams, with isolated Git 
     <div class="n"><span>04</span></div>
     <div class="cap-in">
       <h3>Runs what you already run.&nbsp;<b class="arw">&#8594;</b></h3>
-      <p>Claude Code, Codex, Gemini, Antigravity, Cursor, Trae, Pi, Goose, Grok, Amp, Auggie, Droid, and more. Warpai doesn't wrap them in proprietary APIs or dumb webviews; it owns their real terminal processes with custom VT100 manifests and native split panes.</p>
+      <p>Run Claude Code, Codex, Gemini CLI and other tools in native terminal panes. Keep your preferred CLI settings and model accounts, and see which Agent needs your approval.</p>
     </div>
     <div class="ev">
       <div class="herd">

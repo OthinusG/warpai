@@ -1127,6 +1127,7 @@ body.site .foot .ico:hover {
   body.site .strip .stat:nth-child(2n) { border-right: 0; }
   body.site .caps > .cap { grid-template-columns: 54px minmax(0, 1fr); gap: 0 18px; }
   body.site .caps .n > span:first-child { font-size: 30px; }
+  body.site .cloud-teaser { flex-direction: column; align-items: flex-start; }
   body.site .caps .ev { grid-column: 2; margin-top: 20px; }
   body.site .fig { padding: 26px var(--gut) 30px; }
   body.site .plate { aspect-ratio: auto; }
@@ -1146,13 +1147,13 @@ body.site .foot .ico:hover {
 }
 
 @media (max-width: 430px) {
+  body.site .hd-nav { gap: 6px; }
   body.site .hd-cmd code { padding: 12px 14px; font-size: 12px; }
   body.site .hd-cmd button { padding: 12px 13px; }
 }
 
 @media (max-width: 380px) {
   :root { --gut: 16px; }
-  body.site .hd-nav { gap: 10px; }
   body.site .hd-nav .ico.wide { width: 30px; gap: 0; padding: 0; }
   body.site .hd-nav .ico.wide b { display: none; }
   body.site .hd-cmd { flex-wrap: wrap; }

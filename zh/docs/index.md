@@ -5,8 +5,8 @@ title: 文档概览
 description: "Warpai 官方文档概览：专为自主编码 Agent 打造的本地优先、GPU 加速多 Agent 原生终端。"
 section: 快速入门
 doc_id: overview
-next_url: /docs/install.html
-next_title: 安装指南
+next_url: /docs/about.html
+next_title: 关于 Warpai
 ---
 
 欢迎查阅 **Warpai** 官方技术文档 —— 专为多 Agent 深度协同打造的本地优先、高隐私原生终端工作空间。
@@ -38,6 +38,11 @@ Warpai 将独立的 CLI Agent 会话提升为第一公民工作单元。针对�
     </tr>
   </thead>
   <tbody>
+    <tr>
+      <td><strong>产品介绍</strong></td>
+      <td><a href="{{ '/zh/docs/about.html' | relative_url }}">关于 Warpai</a></td>
+      <td>认识终端、Agent 协作与远程会话。</td>
+    </tr>
     <tr>
       <td><strong>快速入门</strong></td>
       <td><a href="{{ '/zh/docs/install.html' | relative_url }}">安装指南</a></td>

@@ -4,8 +4,8 @@ title: Documentation Overview
 description: "Warpai documentation overview: the agent-native, local-first GPU terminal built for autonomous coding agents."
 section: Getting Started
 doc_id: overview
-next_url: /docs/install.html
-next_title: Installation & Setup
+next_url: /docs/about.html
+next_title: About Warpai
 ---
 
 Welcome to the official documentation for **Warpai** — the local-first, privacy-focused modern terminal built around autonomous multi-agent teams.
@@ -39,6 +39,11 @@ on-demand evidence reads. Start with the
     </tr>
   </thead>
   <tbody>
+    <tr>
+      <td><strong>Introduction</strong></td>
+      <td><a href="{{ '/docs/about.html' | relative_url }}">About Warpai</a></td>
+      <td>Explore the terminal, Agent collaboration and remote sessions.</td>
+    </tr>
     <tr>
       <td><strong>Get Started</strong></td>
       <td><a href="{{ '/docs/install.html' | relative_url }}">Installation Guide</a></td>

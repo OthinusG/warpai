@@ -7,14 +7,14 @@ section: Using Warpai
 doc_id: memory
 ---
 
-Warpai 2.0 gives participating Agents a shared place to keep decisions, findings, and preferences. Save a test command during one session, then ask another Agent in the same project to look it up. Agents can search summaries and open the entries they need.
+Warpai gives participating Agents a shared place to keep decisions, findings, and preferences. Save a test command during one session, then ask another Agent in the same project to look it up. Agents can search summaries and open the entries they need.
 
 ## Choose a scope
 
 - **Short-term memory** (`project`) is shared with participating Agents in the selected project, including its registered Git worktrees. Save project conventions, verification commands, and decisions.
 - **Long-term memory** (`global`) is shared with participating Agents across projects under the current account on the current host. Save reusable writing preferences, review checklists, and working conventions.
 
-Both scopes persist across sessions without an expiry date. Desktop, SSH, and WSL use separate libraries. For SSH and direct WSL, use a Companion that supports Warpai 2.0 Memory management.
+Both scopes persist across sessions without an expiry date. Desktop, SSH, and WSL use separate libraries. For SSH and direct WSL, use a Companion that supports Warpai Memory management.
 
 ## Manage notes in the app
 

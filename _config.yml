@@ -1,6 +1,7 @@
 title: Warpai
-description: A native GPU-accelerated terminal for autonomous multi-agent teams. Run 20+ CLI agents with in-memory VT100 tracking, guarded PTY, 38+ native MCP tools, and Worktree/Project collaboration on macOS, Windows, and Linux.
+description: A local-first terminal for macOS, Windows and Linux. Run CLI agents together, review their work and manage remote sessions over SSH and WSL.
 url: https://othinusg.github.io
 baseurl: /warpai
 plugins:
   - jekyll-sitemap
+github_stars: 2
