@@ -3,8 +3,7 @@
 2026-12-28, macOS. Versions are local executable probes, not live capture
 results. Windows and Linux vendor runs are outstanding for every row.
 The table covers managed launch, direct CLI and resume. None currently
-establishes a trusted Journal binding on any of those paths. No adapter is
-registered, so disabling requires no external hook cleanup. A dash means
+establishes a trusted Journal binding on any of those paths. The explicit launcher is tracked separately below. A dash means
 no tested version. Use the registry for aliases, including Windows cmd exclusion.
 
 | Registry | Version | Existing evidence and missing proof |
@@ -36,6 +35,36 @@ See app/src/terminal/cli_agent_sessions/listener/mod.rs and event/v1.rs.
 OSC is terminal output. Never open transcript_path or trust query, response,
 session_id or cwd from it. No listener means no structured session event in
 this module. MCP readiness alone is insufficient.
+
+## Experimental explicit launcher · 2026-12-30
+
+From a local Warpai shell, `warpai journal run claude [args...]` passes scoped
+UserPromptSubmit and Stop commands via --settings. An existing --settings
+argument fails closed. `warpai journal codex-hooks` prints a JSON fragment
+for review. Merge its two command entries into the corresponding arrays
+without replacing existing hooks. Review them in Codex /hooks before using
+`warpai journal run codex [args...]`. No installation or trust changes occur
+automatically. Without a launch binding the hook exits without reading stdin.
+The launch lock limits lifetime. Descendants inherit the binding, so this
+does not authenticate a particular vendor against a malicious child.
+
+Other registered commands can run a cooperating adapter. It invokes
+`"$WARPAI_JOURNAL_BIN" journal hook` with the PLAN.md JSON contract on stdin
+(up to 1 MiB). They have no bundled native converters yet. No ordinary
+desktop launch, direct CLI invocation or remote session is automatically
+enabled. The explicit launcher currently uses the local default profile.
+
+The private inbox and per-day checkpoints under ~/.config/warpai/library/.journal
+feed dated Journal, Diary and bounded diary-brief files. A writer lock covers
+replay and publication. Resolve an edit conflict using the recovery copy
+before running `warpai journal retry`. A pending conflict can delay other
+publications. No model receives excerpts. A narrative diary, automatic
+desktop activation, profile isolation and cross-platform vendor qualification
+are outstanding.
+
+Isolated Rust tests exercise the registry writer with synthetic pairs.
+A subprocess smoke test used simulated Claude, Codex and generic producers.
+These results do not qualify any installed CLI.
 
 ## Tasks and acceptance
 

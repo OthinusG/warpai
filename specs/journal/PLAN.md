@@ -1,6 +1,6 @@
 # Warpai 2.2.0 · Agent Journal
 
-Draft for review · 2026-12-23 · Planning only
+Implementation in progress · 2026-12-30
 
 ## User outcome
 
@@ -36,8 +36,8 @@ Existing personal hooks and their queues remain independent.
 - Disable immediately fences late writes, stops readers and removes only owned
   registrations. Discard unpublished staging on disable as disclosed in Settings.
   Keep published Markdown accessible. Re-enable starts a fresh capture interval.
-- Use the platform Warpai config root plus `journals/` (typically
-  `~/.config/warpai/journals/`). Open it in the native file manager, including
+- Use the platform Warpai config root plus `library/` (typically
+  `~/.config/warpai/library/`). Open it in the native file manager, including
   while disabled if it exists. Show folder errors and incomplete coverage inline
   using existing settings feedback. Localize all controls in EN, zh-Hans and zh-Hant.
 - Target local desktop on macOS, Windows and Linux first. Treat SSH and WSL as
@@ -46,19 +46,35 @@ Existing personal hooks and their queues remain independent.
 
 ## What the user finds
 
-    journals/
-      2026/12/2026-12-22/
-        Daily.md
-        codex.md
-        claude.md
+    library/
+      Journal/2026/12/codex_2026-12-22.md
+      Diary/2026/12/2026-12-22.md
+      .journal/
+
+Use the personal hook pipeline as the behavioral reference. Keep sanitized
+pending turns and publication checkpoints private in .journal. Never import
+the personal queue. Start with explicit per-launch consent via
+`warpai journal run <agent> [args...]`. Bind hook delivery to that live launch.
+Accept only bounded top-level final pairs with stable session and turn IDs.
+The child adapter contract is a single JSON object on stdin containing
+session_id, turn_id, user and assistant strings. Reject extra fields.
+Provider and project come from the launcher. Native hooks require independent
+schema validation. Test replay across days, interrupted writes, manual edits,
+invalid events and isolation with temporary roots before expanding activation.
+The experimental desktop switch is default off. Only local recognized commands
+without shell overrides may carry the generation to the launcher. Preserve the
+original command for agent detection. Exclude WSL, SSH and shared viewers.
+Revocation and publication must share a lock. Reject old generations after
+re-enable. Validate native builds and registry tests on all three desktop OSes
+in the cached communication workflow. Report adapter gaps on the settings row.
 
 Each source file groups turns under stable session headings with project label,
 local completion time and offset, followed by **User** and **Assistant** text.
 Preserve code blocks and multiline text. Assign each turn to the date of its
 completion using the recorded timezone. A resumed session can span days.
-Daily.md links to the sessions, lists counts and includes short redacted
+The dated diary links to the sessions, lists counts and includes short redacted
 request and response excerpts. Mark missing sources and partial days visibly.
-The folder contains Markdown only. Keep private processing state outside it.
+Only Journal and Diary are public Markdown trees.
 
 The baseline overview is deterministic and offline. The reference also produces
 a narrative summary of work, decisions and open items. For parity, plan a

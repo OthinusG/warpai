@@ -505,6 +505,11 @@ fn apply_scroll_multiplier(event: &mut Event, app: &AppContext) {
 
 /// Runs the app. If a subcommand was requested, it'll be run instead of the main application.
 pub fn run() -> Result<()> {
+    #[cfg(not(target_family = "wasm"))]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("journal")) {
+        return terminal::cli_agent_sessions::journal::run();
+    }
+
     // Perform any necessary platform-specific initialization.
     platform::init();
 

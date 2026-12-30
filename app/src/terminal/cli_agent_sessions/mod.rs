@@ -1,8 +1,8 @@
-#[cfg(test)]
+#[cfg(any(test, not(target_family = "wasm")))]
 mod claude_journal;
 pub mod event;
-#[cfg(test)]
-mod journal;
+#[cfg(any(test, not(target_family = "wasm")))]
+pub(crate) mod journal;
 pub mod listener;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod plugin_manager;

@@ -24,8 +24,10 @@ Updated 2026-12-27. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
   alone does not prove deduplication because desktop delivery follows new IDs.
 - Warpai 2.2.0 targets opt-in Agent Journal across CLI Agents, with per-turn
   recording, daily reconciliation and a Markdown folder instead of a panel.
-  The offline projection is test-only. OSC notifications do not authenticate
-  a run or stable turn ID. See specs/journal/COVERAGE.md for activation gates.
+  Mirror the personal hook layout in ~/.config/warpai/library/{Journal,Diary}
+  with private .journal state. Keep PersonalLibrary and its queues independent.
+  The explicit journal launcher is experimental. OSC and registry fixtures
+  cannot qualify native capture. See specs/journal/COVERAGE.md for gates.
 - Maximized Code Review occupies the terminal center slot. Appending it
   after the vertical columns leaves an empty center and clips the review.
 - SSH retention fixtures nested under a checkout need an independent Git repository

@@ -51,6 +51,38 @@ impl TerminalView {
             .unwrap_or(command)
     }
 
+    pub(crate) fn journal_launch(
+        &mut self,
+        event: &ExecuteCommandEvent,
+        ctx: &ViewContext<Self>,
+    ) -> Option<ExecuteCommandEvent> {
+        use crate::terminal::{cli_agent_sessions::journal, CLIAgent};
+
+        let command = event.command.trim_start();
+        let program = command.split_whitespace().next()?;
+        if !enum_iterator::all::<CLIAgent>().any(|a| a.command_prefixes().contains(&program))
+            || self.active_block_session_id() != Some(event.session_id)
+            || !self.session_is_local(event.session_id, ctx)
+            || self.has_pending_ssh_command()
+        {
+            return None;
+        }
+        let session = self.sessions_model().as_ref(ctx).get(event.session_id)?;
+        if session.is_wsl() || session.has_command_override(program) {
+            return None;
+        }
+        let generation = journal::generation()?;
+        let shell = self.active_session_shell_type(ctx)?;
+        let exe = std::env::current_exe().ok()?;
+        let path = shell_quote_arg(exe.to_str()?, shell);
+        let call = if shell == ShellType::PowerShell { "& " } else { "" };
+        let mut adapted = event.clone();
+        adapted.command = format!("{call}{path} journal launch {generation} {command}");
+        let original = self.codex_original_command(event.command.trim()).to_owned();
+        self.codex_mcp_launch = Some((original, adapted.command.trim().to_owned()));
+        Some(adapted)
+    }
+
     pub(crate) fn adapt_codex_mcp_launch(
         &mut self,
         event: &ExecuteCommandEvent,

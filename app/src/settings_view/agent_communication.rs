@@ -1,5 +1,6 @@
 //! Local-only setup controls for independently installed CLI agents.
 use crate::agent_communication::AgentCommunication;
+use crate::terminal::cli_agent_sessions::journal;
 use crate::{
     appearance::Appearance,
     settings_view::{
@@ -26,6 +27,8 @@ use warpui::{
 
 #[derive(Debug, Clone)]
 pub enum Action {
+    ToggleJournal,
+    OpenJournal,
     Enable,
     SshEnable,
     SshSelect(Option<String>),
@@ -64,6 +67,9 @@ pub enum MemoryBackupAction {
 }
 
 pub struct CommunicationSettingsView {
+    journal_switch: SwitchStateHandle,
+    journal_folder: MouseStateHandle,
+    journal_error: bool,
     switch: SwitchStateHandle,
     ssh_switch: SwitchStateHandle,
     ssh_account: ViewHandle<crate::view_components::Dropdown<Action>>,
@@ -127,6 +133,9 @@ impl CommunicationSettingsView {
             });
         }
         let view = Self {
+            journal_switch: Default::default(),
+            journal_folder: Default::default(),
+            journal_error: false,
             switch: Default::default(),
             ssh_switch: Default::default(),
             ssh_account,
@@ -330,12 +339,24 @@ impl Entity for CommunicationSettingsView {
 impl TypedActionView for CommunicationSettingsView {
     type Action = Action;
     fn handle_action(&mut self, action: &Action, ctx: &mut ViewContext<Self>) {
+        if matches!(action, Action::ToggleJournal | Action::OpenJournal) {
+            self.journal_error = if matches!(action, Action::ToggleJournal) {
+                journal::set_enabled(journal::generation().is_none()).is_err()
+            } else if let Some(url) = journal::library().ok().and_then(|path| url::Url::from_directory_path(path).ok()) {
+                ctx.open_url(url.as_str());
+                false
+            } else {
+                true
+            };
+            ctx.notify();
+            return;
+        }
         if let Action::MemoryBackup(action) = action {
             self.handle_memory_backup(*action, ctx);
             return;
         }
         AgentCommunication::handle(ctx).update(ctx, |model, ctx| match action {
-            Action::MemoryBackup(_) => unreachable!(),
+            Action::ToggleJournal | Action::OpenJournal | Action::MemoryBackup(_) => unreachable!(),
             Action::SshEnable => model.configure_ssh(warp_agent_bus::wsl_setup::Action::Enable(!model.ssh.preferences.enabled), ctx),
             Action::SshSelect(key) => model.select_ssh_target(key.clone(), ctx),
             Action::SshAgent(key, command) if model.ssh.preferences.selected.as_ref() == Some(key) =>
@@ -397,6 +418,24 @@ impl View for CommunicationSettingsView {
                 .finish()
         };
         let mut body = Flex::column();
+        body.add_child(render_sub_header(appearance, text("Agent Journal"), None));
+        body.add_child(render_body_item::<Action>(
+            text("Record local conversations").into(),
+            None,
+            LocalOnlyIconState::Hidden,
+            ToggleState::Enabled,
+            appearance,
+            builder.switch(self.journal_switch.clone()).check(journal::generation().is_some())
+                .build().on_click(|ctx, _, _| ctx.dispatch_typed_action(Action::ToggleJournal)).finish(),
+            Some(text("Stores visible turns as plaintext across local projects. Restart agents to record. Claude uses launch hooks. Codex requires trusted hooks. Other agents need adapters. Disabling discards pending turns.").into()),
+        ));
+        body.add_child(builder.button(ButtonVariant::Secondary, self.journal_folder.clone())
+            .with_text_label(text("Open Journal").to_owned()).build()
+            .on_click(|ctx, _, _| ctx.dispatch_typed_action(Action::OpenJournal)).finish());
+        if self.journal_error {
+            body.add_child(secondary_text(appearance, text("Check Journal folder permissions.").to_owned(), Some(appearance.theme().ui_warning_color())));
+        }
+        body.add_child(separator());
         body.add_child(render_sub_header(appearance, text("Agent communication"), None));
         body.add_child(render_body_item::<Action>(
             text("Enable agent communication").into(),

@@ -1091,6 +1091,26 @@
     "智能体协作。{}",
     "智慧體協作。{}"
   ],
+  "Agent Journal": [
+    "智能体日志",
+    "智慧體日誌"
+  ],
+  "Record local conversations": [
+    "记录本地对话",
+    "記錄本機對話"
+  ],
+  "Open Journal": [
+    "打开日志目录",
+    "開啟日誌目錄"
+  ],
+  "Check Journal folder permissions.": [
+    "请检查日志目录权限。",
+    "請檢查日誌目錄權限。"
+  ],
+  "Stores visible turns as plaintext across local projects. Restart agents to record. Claude uses launch hooks. Codex requires trusted hooks. Other agents need adapters. Disabling discards pending turns.": [
+    "以明文保存各本地项目的可见对话。重启智能体后生效。Claude 使用启动钩子，Codex 需要信任钩子，其他智能体需要适配器。关闭后丢弃未归档对话。",
+    "以純文字儲存各本機專案的可見對話。重新啟動智慧體後生效。Claude 使用啟動掛鉤，Codex 需要信任掛鉤，其他智慧體需要轉接器。關閉後捨棄未歸檔對話。"
+  ],
   "Agent communication": [
     "智能体通信",
     "智慧體通訊"

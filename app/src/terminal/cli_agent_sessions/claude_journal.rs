@@ -5,10 +5,12 @@ use serde::Deserialize;
 #[serde(tag = "hook_event_name")]
 enum Hook {
     UserPromptSubmit {
+        #[serde(alias = "turn_id")]
         prompt_id: String,
         prompt: String,
     },
     Stop {
+        #[serde(alias = "turn_id")]
         prompt_id: String,
         last_assistant_message: String,
         stop_hook_active: bool,
@@ -24,13 +26,17 @@ struct Event {
     hook: Hook,
 }
 
-#[derive(Default)]
-struct ClaudeRun {
-    pending: Option<(String, String)>,
+#[derive(Default, Deserialize, serde::Serialize)]
+pub(super) struct HookRun {
+    pub(super) pending: Option<(String, String)>,
 }
 
-impl ClaudeRun {
-    fn accept(&mut self, session: &str, input: &[u8]) -> Option<(String, String, String)> {
+impl HookRun {
+    pub(super) fn accept(
+        &mut self,
+        session: &str,
+        input: &[u8],
+    ) -> Option<(String, String, String)> {
         if session.is_empty() || input.len() > 1024 * 1024 {
             return None;
         }
@@ -63,7 +69,7 @@ impl ClaudeRun {
 
 #[test]
 fn pair_only_top_level_completions_from_the_bound_session() {
-    let mut run = ClaudeRun::default();
+    let mut run = HookRun::default();
     for id in ["a", "b"] {
         let submit = serde_json::json!({
             "hook_event_name":"UserPromptSubmit", "session_id":"s", "prompt_id":id,

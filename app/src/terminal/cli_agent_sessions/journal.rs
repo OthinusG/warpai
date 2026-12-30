@@ -1,6 +1,12 @@
-//! Offline projection for already authenticated, completed local turns.
+//! Local projection for already authenticated, completed local turns.
 //! OSC notifications must never be converted directly into these records.
+#[cfg(not(target_family = "wasm"))]
+mod runtime;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use runtime::{generation, library, run, set_enabled};
+
 use chrono::{DateTime, FixedOffset, NaiveDate};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -31,18 +37,20 @@ fn key(parts: &[&str]) -> String {
     format!("{:x}", hash.finalize())
 }
 
+#[derive(Serialize, Deserialize)]
 struct Pair {
     at: DateTime<FixedOffset>,
     user: String,
     assistant: String,
 }
 
+#[derive(Serialize, Deserialize)]
 struct Session {
     project: String,
     turns: BTreeMap<String, Pair>,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Journal {
     generation: Option<u64>,
     days: BTreeMap<NaiveDate, BTreeMap<String, BTreeMap<String, Session>>>,
@@ -133,8 +141,9 @@ impl Journal {
                     .unwrap();
                     writeln!(
                         daily,
-                        "\n- [{provider} · {}]({provider}.md#s-{id}) ({} turns)",
+                        "\n- [{provider} · {}](../../../Journal/{}/{provider}_{date}.md#s-{id}) ({} turns)",
                         &id[..12],
+                        date.format("%Y/%m"),
                         session.turns.len()
                     )
                     .unwrap();

@@ -20292,6 +20292,10 @@ impl TerminalView {
                 self.sessions.update(ctx, |sessions, _| sessions.set_guarded_ssh(launch));
             }
         }
+        #[cfg(all(feature = "local_tty", not(feature = "remote_tty"), not(target_family = "wasm")))]
+        let adapted = self.journal_launch(event, ctx);
+        #[cfg(all(feature = "local_tty", not(feature = "remote_tty"), not(target_family = "wasm")))]
+        let event = adapted.as_ref().unwrap_or(event);
         ctx.emit(Event::ExecuteCommand(event.clone()));
 
         if self.block_onboarding_active {
