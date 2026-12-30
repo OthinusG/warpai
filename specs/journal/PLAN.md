@@ -181,3 +181,26 @@ of process IDs and reattachment generations.
   folder opening, localized controls and direct CLI launches. Record real
   vendor results separately from fixtures. No terminal core changes required
   by this plan.
+
+### Adapter contracts
+
+- DSH adds a run-local Cordis patch after the TUI profile. Observe live
+  session/event notices only, accepting user-origin text, the final text
+  response and a matching completed turn/end. Exclude child sessions.
+- Pi observes interactive input and settled branch entries after a per-input
+  cursor. Reject tool-only, failed, cancelled, unpaired or historical entries.
+- Qoder and QoderCN use per-launch settings. Stage a cleaned submit and
+  matching Stop under the session, then require QueryEnd with end_turn.
+  A generated submission ID covers repeated delivery of the completion.
+  Full replay of all three events requires native identity qualification.
+- No adapter changes user profiles. Verify each producer with artificial
+  events, including injected context, failed completion and replay.
+
+- Cursor requires a matching conversation and generation across submit,
+  response and completed stop. Gemini requires matching before/after prompts.
+- Antigravity binds the first invocation to a validated local UUID log, pins
+  creation time and offset, and reads only the bounded suffix at successful
+  fully idle Stop. Reject rotation, extra user submissions and incomplete logs.
+- oh-my-pi uses the active UI prompt and final agent_end branch cursor.
+- Keep ordinary commands without a bundled source native. The explicit run
+  command remains available for cooperating adapters under the same switch.

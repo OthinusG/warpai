@@ -60,7 +60,21 @@ impl TerminalView {
 
         let command = event.command.trim_start();
         let program = command.split_whitespace().next()?;
-        if !enum_iterator::all::<CLIAgent>().any(|a| a.command_prefixes().contains(&program))
+        let agent = enum_iterator::all::<CLIAgent>().find(|a| {
+            a.command_prefixes().iter().any(|alias| alias.eq_ignore_ascii_case(program))
+        })?;
+        // Keep clients without a bundled event source on their native launch path.
+        if !matches!(agent, CLIAgent::Claude | CLIAgent::Codex | CLIAgent::Qoder |
+            CLIAgent::QoderCN | CLIAgent::DeepSeekHarness | CLIAgent::Pi | CLIAgent::OhMyPi |
+            CLIAgent::Gemini | CLIAgent::Antigravity | CLIAgent::CursorCli) {
+            return None;
+        }
+        let original = self.codex_original_command(event.command.trim()).to_owned();
+        if !agent.accepts_peer_prompt(&original)
+            || original.split_whitespace().skip(1).any(|word| matches!(
+                word.split('=').next().unwrap_or_default(),
+                "--remote" | "--remote-agent" | "--remote-control" | "--help" | "-h" | "--version"
+            ))
             || self.active_block_session_id() != Some(event.session_id)
             || !self.session_is_local(event.session_id, ctx)
             || self.has_pending_ssh_command()
@@ -78,7 +92,6 @@ impl TerminalView {
         let call = if shell == ShellType::PowerShell { "& " } else { "" };
         let mut adapted = event.clone();
         adapted.command = format!("{call}{path} journal launch {generation} {command}");
-        let original = self.codex_original_command(event.command.trim()).to_owned();
         self.codex_mcp_launch = Some((original, adapted.command.trim().to_owned()));
         Some(adapted)
     }

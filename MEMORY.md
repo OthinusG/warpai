@@ -26,7 +26,7 @@ Updated 2026-12-27. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
   recording, daily reconciliation and a Markdown folder instead of a panel.
   Mirror the personal hook layout in ~/.config/warpai/library/{Journal,Diary}
   with private .journal state. Keep PersonalLibrary and its queues independent.
-  The explicit journal launcher is experimental. OSC and registry fixtures
+  The local Journal launch adapters are experimental. OSC and registry fixtures
   cannot qualify native capture. See specs/journal/COVERAGE.md for gates.
 - Maximized Code Review occupies the terminal center slot. Appending it
   after the vertical columns leaves an empty center and clips the review.

@@ -36,30 +36,40 @@ OSC is terminal output. Never open transcript_path or trust query, response,
 session_id or cwd from it. No listener means no structured session event in
 this module. MCP readiness alone is insufficient.
 
-## Experimental explicit launcher · 2026-12-30
+## Experimental local launch · 2026-12-30
 
-From a local Warpai shell, `warpai journal run claude [args...]` passes scoped
-UserPromptSubmit and Stop commands via --settings. An existing --settings
-argument fails closed. `warpai journal codex-hooks` prints a JSON fragment
-for review. Merge its two command entries into the corresponding arrays
-without replacing existing hooks. Review them in Codex /hooks before using
-`warpai journal run codex [args...]`. No installation or trust changes occur
-automatically. Without a launch binding the hook exits without reading stdin.
-The launch lock limits lifetime. Descendants inherit the binding, so this
-does not authenticate a particular vendor against a malicious child.
+Enable Agent Journal in Features. The local command dispatch path passes the
+consent generation for recognized interactive agent commands. It excludes
+shell overrides, shared viewers, SSH and WSL. Other launch paths still need
+verification. The CLI also accepts `warpai journal run <agent> [args...]`
+when enabled. These commands refer to the desktop binary, not Companion.
 
-Other registered commands can run a cooperating adapter. It invokes
-`"$WARPAI_JOURNAL_BIN" journal hook` with the PLAN.md JSON contract on stdin
-(up to 1 MiB). They have no bundled native converters yet. No ordinary
-desktop launch, direct CLI invocation or remote session is automatically
-enabled. The explicit launcher currently uses the local default profile.
+| Adapter | Delivery and constraints |
+| --- | --- |
+| Claude | Launch --settings with UserPromptSubmit and Stop, keyed by prompt_id. |
+| Qoder, QoderCN | Launch --settings with [QueryEnd](https://docs.qoder.com/cli/hooks) following submit and Stop. Check that the installed build emits end_turn. |
+| DSH | Temporary Cordis patch, live root session events in TUI profiles. No historical transcript access. |
+| Pi, oh-my-pi | Temporary extension, [Pi settled event](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/extensions.md) or [omp end event](https://github.com/can1357/oh-my-pi/blob/main/docs/extensions.md) and branch cursor. |
+| Codex | Review `warpai journal codex-hooks` with existing [Codex hook configuration](https://developers.openai.com/codex/hooks/). Trust the commands in /hooks. |
+| Cursor | Review `warpai journal cursor-hooks` for [Cursor hooks](https://cursor.com/docs/hooks). Require a matching generation and a completed stop. |
+| Gemini | Review `warpai journal gemini-hooks` for [BeforeAgent and AfterAgent](https://geminicli.com/docs/hooks/reference/). |
+| Antigravity | Review `warpai journal agy-hooks` for [PreInvocation and Stop](https://antigravity.google/docs/hooks/?tab=cli). Only a bounded suffix of the known UUID-specific CLI log is eligible. |
+| Other named providers | No built-in final-pair adapter. A cooperating source can call `"$WARPAI_JOURNAL_BIN" journal hook` with the PLAN.md contract over stdin (1 MiB maximum). |
+
+Existing --settings arguments skip the overlay. Generated hook fragments are
+for review and merging without replacing unrelated entries. No persistent
+vendor files or trust changes are installed. Outside a launch, the hook exits
+without reading stdin. Descendants inherit the launch binding. The lifetime
+lock cannot authenticate a vendor against a malicious child. The default local
+profile is assumed. Replaying a full sequence on a client without immutable
+turn IDs may duplicate it. These adapters are not yet vendor-qualified.
 
 The private inbox and per-day checkpoints under ~/.config/warpai/library/.journal
 feed dated Journal, Diary and bounded diary-brief files. A writer lock covers
 replay and publication. Resolve an edit conflict using the recovery copy
 before running `warpai journal retry`. A pending conflict can delay other
-publications. No model receives excerpts. A narrative diary, automatic
-desktop activation, profile isolation and cross-platform vendor qualification
+publications. No model receives excerpts. A narrative diary, full launch
+coverage, profile isolation and cross-platform vendor qualification
 are outstanding.
 
 Isolated Rust tests exercise the registry writer with synthetic pairs.

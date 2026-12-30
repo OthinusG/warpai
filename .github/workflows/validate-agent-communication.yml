@@ -101,6 +101,7 @@ jobs:
         run: |
           cargo check -p warpai --bin warpai --locked
           cargo check -p warpai --bin warpai --features warp_platform --locked
+          node --test app/src/terminal/cli_agent_sessions/journal/adapter.test.mjs
           cargo test -p warpai --lib cli_agent_sessions:: --locked
           cargo test -p warpai --lib agent_usage:: --locked
           cargo test -p warpai --lib release_updates::tests --locked

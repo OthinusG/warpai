@@ -10,10 +10,15 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::LazyLock;
 
+#[path = "antigravity.rs"]
+mod antigravity;
+#[path = "staged.rs"]
+mod staged;
+
 const RUN: &str = "WARPAI_JOURNAL_RUN";
 const LIMIT: u64 = 1024 * 1024;
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Turn {
     session_id: String,
@@ -278,8 +283,7 @@ fn reconcile(root: &Path, state: &Path) -> Result<()> {
     Ok(())
 }
 
-fn hook(root: &Path, state: &Path, bytes: &[u8]) -> Result<()> {
-    let name = env::var(RUN)?;
+fn hook(root: &Path, state: &Path, name: &str, bytes: &[u8]) -> Result<()> {
     ensure!(
         name.starts_with("run-") && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
         "Invalid journal run"
@@ -292,7 +296,23 @@ fn hook(root: &Path, state: &Path, bytes: &[u8]) -> Result<()> {
         "Inactive journal run"
     );
     let launch: Launch = load(&run.join("launch"))?;
-    if generation().as_deref() != Some(&launch.generation) {
+    if current_generation(state).as_ref() != Some(&launch.generation) {
+        return Ok(());
+    }
+    if matches!(
+        launch.provider.as_str(),
+        "qoder" | "qoder-cn" | "agent" | "gemini" | "agy"
+    ) {
+        let pending = if launch.provider == "agy" {
+            antigravity::accept(&dirs::home_dir().context("Missing home")?, &run, bytes)?
+        } else {
+            staged::accept(&launch.provider, &run, bytes)?
+        };
+        if let Some((turn, path)) = pending {
+            enqueue(state, &launch, turn, chrono::Local::now().fixed_offset())?;
+            fs::remove_file(path)?;
+            reconcile(root, state)?;
+        }
         return Ok(());
     }
     let native = matches!(launch.provider.as_str(), "claude" | "codex");
@@ -359,14 +379,27 @@ fn hook(root: &Path, state: &Path, bytes: &[u8]) -> Result<()> {
     reconcile(root, state)
 }
 
-fn hook_settings() -> Result<serde_json::Value> {
+fn hook_settings(provider: &str) -> Result<serde_json::Value> {
     let exe = env::current_exe()?;
     let exe = exe.to_str().context("Unsupported executable path")?;
     #[cfg(unix)]
     let command = format!("{} journal hook", shell_words::quote(exe));
     #[cfg(windows)]
     let command = format!(r#""{exe}" journal hook"#);
+    if provider == "agy-hooks" {
+        let steps = serde_json::json!([{"type":"command","command":command}]);
+        return Ok(serde_json::json!({"warpai-journal":{"PreInvocation":steps,"Stop":steps}}));
+    }
+    if provider == "cursor-hooks" {
+        let steps = serde_json::json!([{"command":command}]);
+        return Ok(serde_json::json!({"version":1, "hooks":{
+            "beforeSubmitPrompt":steps, "afterAgentResponse":steps, "stop":steps
+        }}));
+    }
     let hooks = serde_json::json!([{"hooks":[{"type":"command","command":command}]}]);
+    if provider == "gemini-hooks" {
+        return Ok(serde_json::json!({"hooks":{"BeforeAgent":hooks,"AfterAgent":hooks}}));
+    }
     Ok(serde_json::json!({"hooks":{"UserPromptSubmit":hooks, "Stop":hooks}}))
 }
 
@@ -377,29 +410,53 @@ pub(crate) fn library() -> Result<PathBuf> {
 }
 
 pub(crate) fn generation() -> Option<String> {
-    let path = dirs::home_dir()?.join(".config/warpai/library/.journal/enabled");
+    current_generation(&dirs::home_dir()?.join(".config/warpai/library/.journal"))
+}
+
+fn current_generation(state: &Path) -> Option<String> {
+    let path = state.join("enabled");
     let id: String = load(&path).ok()?;
     uuid::Uuid::parse_str(&id).ok().map(|id| id.to_string())
 }
 
 pub(crate) fn set_enabled(enabled: bool) -> Result<()> {
     let state = directory(&library()?, ".journal")?;
-    let _writer = lock(&state)?;
+    change_consent(&state, enabled)
+}
+
+fn change_consent(state: &Path, enabled: bool) -> Result<()> {
+    let _writer = lock(state)?;
     let path = state.join("enabled");
+    if path.try_exists()? {
+        if enabled {
+            return Ok(());
+        }
+        fs::remove_file(&path)?;
+    }
+    // Retry cleanup on re-enable if the previous process died during revocation.
+    let inbox = directory(state, "sanitized-inbox")?;
+    discard_staged(&inbox)?;
+    for entry in fs::read_dir(state)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() && entry.file_name().to_string_lossy().starts_with("run-") {
+            discard_staged(&entry.path())?;
+        }
+    }
     if enabled {
         save(&path, &uuid::Uuid::new_v4().to_string())?;
-    } else {
-        fs::remove_file(&path)?;
-        let inbox = directory(&state, "sanitized-inbox")?;
-        for entry in fs::read_dir(inbox)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            if name
-                .to_str()
-                .is_some_and(|n| n.len() == 64 && n.bytes().all(|b| b.is_ascii_hexdigit()))
-            {
-                fs::remove_file(entry.path())?;
-            }
+    }
+    Ok(())
+}
+
+fn discard_staged(dir: &Path) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.len() == 64 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            fs::remove_file(entry.path())?;
         }
     }
     Ok(())
@@ -410,8 +467,15 @@ pub(crate) fn run() -> Result<()> {
     let action = args
         .next()
         .context("Use journal run <agent> [args...] or journal retry")?;
-    if action == "codex-hooks" {
-        println!("{}", serde_json::to_string_pretty(&hook_settings()?)?);
+    if action == "agy-hooks"
+        || action == "codex-hooks"
+        || action == "cursor-hooks"
+        || action == "gemini-hooks"
+    {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&hook_settings(&action.to_string_lossy())?)?
+        );
         return Ok(());
     }
     if action == "hook" && (env::var_os(RUN).is_none() || generation().is_none()) {
@@ -442,7 +506,8 @@ pub(crate) fn run() -> Result<()> {
         io::stdin().take(LIMIT + 1).read_to_end(&mut bytes)?;
         ensure!(bytes.len() as u64 <= LIMIT, "Oversized journal event");
         let _writer = lock(&state)?;
-        return hook(&root, &state, &bytes).map_err(|_| anyhow::anyhow!("Journal hook failed"));
+        return hook(&root, &state, &env::var(RUN)?, &bytes)
+            .map_err(|_| anyhow::anyhow!("Journal hook failed"));
     }
     {
         let _writer = lock(&state)?;
@@ -450,7 +515,14 @@ pub(crate) fn run() -> Result<()> {
             self::generation().as_ref() == Some(&generation),
             "Journal consent changed"
         );
-        reconcile(&root, &state)?;
+        if let Err(err) = reconcile(&root, &state) {
+            if action == "retry" {
+                return Err(err);
+            }
+            eprintln!(
+                "Journal has pending work. Check recovery files and run warpai journal retry."
+            );
+        }
     }
     if action == "retry" {
         return Ok(());
@@ -460,7 +532,8 @@ pub(crate) fn run() -> Result<()> {
     let agent = enum_iterator::all::<CLIAgent>()
         .find(|a| {
             a.command_prefixes()
-                .contains(&program.to_str().unwrap_or_default())
+                .iter()
+                .any(|alias| alias.eq_ignore_ascii_case(program.to_str().unwrap_or_default()))
         })
         .context("Unrecognized agent")?;
     let project = env::current_dir()?;
@@ -477,20 +550,74 @@ pub(crate) fn run() -> Result<()> {
     let active = File::create(run.path().join("active"))?;
     active.lock()?;
     save(&run.path().join("launch"), &launch)?;
-    let mut child = Command::new(program);
+    let mut child = Command::new(&program);
     child
         .env(RUN, run.path().file_name().context("Missing launch name")?)
         .env("WARPAI_JOURNAL_BIN", env::current_exe()?);
-    if agent == CLIAgent::Claude {
+    if matches!(
+        agent,
+        CLIAgent::Claude | CLIAgent::Qoder | CLIAgent::QoderCN
+    ) {
         let args: Vec<_> = args.collect();
-        ensure!(
-            !args
-                .iter()
-                .any(|arg| arg.to_string_lossy().starts_with("--settings")),
-            "Cannot override existing Claude settings"
-        );
-        let settings = hook_settings()?;
-        child.arg("--settings").arg(settings.to_string()).args(args);
+        if args
+            .iter()
+            .any(|arg| arg.to_string_lossy().starts_with("--settings"))
+        {
+            eprintln!("Journal skipped to preserve existing agent settings.");
+        } else {
+            let mut settings = hook_settings(agent.command_prefix())?;
+            if agent != CLIAgent::Claude {
+                let end = settings["hooks"]["Stop"].clone();
+                settings["hooks"]["QueryEnd"] = end;
+            }
+            child.arg("--settings").arg(settings.to_string());
+        }
+        child.args(args);
+    } else if matches!(agent, CLIAgent::Pi | CLIAgent::OhMyPi) {
+        child.env("WARPAI_JOURNAL_PROVIDER", agent.command_prefix());
+        let extension = run.path().join("journal.mjs");
+        fs::write(&extension, include_str!("adapter.mjs"))?;
+        child.arg("--extension").arg(extension).args(args);
+    } else if agent == CLIAgent::DeepSeekHarness {
+        let args: Vec<_> = args.collect();
+        let prefix = match args.first().and_then(|s| s.to_str()) {
+            Some("--profile") if args.get(1).is_some_and(|v| v == "tui") => Some(2),
+            Some("tui" | "--profile=tui") => Some(1),
+            _ if program == "dsh-tui" => Some(0),
+            _ => None,
+        };
+        if let Some(prefix) = prefix {
+            fs::write(run.path().join("adapter.mjs"), include_str!("adapter.mjs"))?;
+            fs::write(
+                run.path().join("journal.mjs"),
+                "export { name, apply } from './adapter.mjs';",
+            )?;
+            let patch = run.path().join("journal.yml");
+            fs::write(
+                &patch,
+                "- insert:\n    - id: warpai-journal\n      name: ./journal.mjs\n",
+            )?;
+            child
+                .args(&args[..prefix])
+                .arg("--patch")
+                .arg(patch)
+                .args(&args[prefix..]);
+        } else {
+            child.args(args);
+        }
+    } else if matches!(
+        agent,
+        CLIAgent::CursorCli | CLIAgent::Gemini | CLIAgent::Antigravity
+    ) {
+        let command = if agent == CLIAgent::Antigravity {
+            "agy-hooks"
+        } else if agent == CLIAgent::CursorCli {
+            "cursor-hooks"
+        } else {
+            "gemini-hooks"
+        };
+        eprintln!("Requires reviewed hooks from warpai journal {command}.");
+        child.args(args);
     } else if agent == CLIAgent::Codex {
         eprintln!(
             "Requires trusted UserPromptSubmit and Stop hooks from warpai journal codex-hooks."

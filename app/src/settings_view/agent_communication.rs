@@ -418,6 +418,7 @@ impl View for CommunicationSettingsView {
                 .finish()
         };
         let mut body = Flex::column();
+        let journal_enabled = journal::generation().is_some();
         body.add_child(render_sub_header(appearance, text("Agent Journal"), None));
         body.add_child(render_body_item::<Action>(
             text("Record local conversations").into(),
@@ -425,10 +426,14 @@ impl View for CommunicationSettingsView {
             LocalOnlyIconState::Hidden,
             ToggleState::Enabled,
             appearance,
-            builder.switch(self.journal_switch.clone()).check(journal::generation().is_some())
+            builder.switch(self.journal_switch.clone()).check(journal_enabled)
                 .build().on_click(|ctx, _, _| ctx.dispatch_typed_action(Action::ToggleJournal)).finish(),
-            Some(text("Stores visible turns as plaintext across local projects. Restart agents to record. Claude uses launch hooks. Codex requires trusted hooks. Other agents need adapters. Disabling discards pending turns.").into()),
+            Some(text("Saves visible conversations as local plaintext across projects. Restart agents to record. Disabling discards pending turns.").into()),
         ));
+        if journal_enabled {
+            body.add_child(secondary_text(appearance, text("Experimental launch adapters: Claude, DSH TUI, Qoder, QoderCN, Pi and oh-my-pi. Codex, Gemini, Cursor and Antigravity require reviewed hooks.").to_owned(), None));
+            body.add_child(secondary_text(appearance, text("No automatic final reply source for Amp, Droid, OpenCode, Copilot, Auggie, Goose, Hermes, Vibe, Grok, Command Code or Trae.").to_owned(), Some(appearance.theme().ui_warning_color())));
+        }
         body.add_child(builder.button(ButtonVariant::Secondary, self.journal_folder.clone())
             .with_text_label(text("Open Journal").to_owned()).build()
             .on_click(|ctx, _, _| ctx.dispatch_typed_action(Action::OpenJournal)).finish());

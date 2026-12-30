@@ -1107,9 +1107,17 @@
     "请检查日志目录权限。",
     "請檢查日誌目錄權限。"
   ],
-  "Stores visible turns as plaintext across local projects. Restart agents to record. Claude uses launch hooks. Codex requires trusted hooks. Other agents need adapters. Disabling discards pending turns.": [
-    "以明文保存各本地项目的可见对话。重启智能体后生效。Claude 使用启动钩子，Codex 需要信任钩子，其他智能体需要适配器。关闭后丢弃未归档对话。",
-    "以純文字儲存各本機專案的可見對話。重新啟動智慧體後生效。Claude 使用啟動掛鉤，Codex 需要信任掛鉤，其他智慧體需要轉接器。關閉後捨棄未歸檔對話。"
+  "Saves visible conversations as local plaintext across projects. Restart agents to record. Disabling discards pending turns.": [
+    "跨项目在本地以明文保存可见对话。重启智能体后生效。关闭后丢弃未归档对话。",
+    "跨專案在本機以純文字儲存可見對話。重新啟動智慧體後生效。關閉後捨棄未歸檔對話。"
+  ],
+  "Experimental launch adapters: Claude, DSH TUI, Qoder, QoderCN, Pi and oh-my-pi. Codex, Gemini, Cursor and Antigravity require reviewed hooks.": [
+    "实验性启动适配器支持 Claude、DSH TUI、Qoder、QoderCN、Pi 和 oh-my-pi。Codex、Gemini、Cursor 和 Antigravity 需要审核并配置钩子。",
+    "實驗性啟動轉接器支援 Claude、DSH TUI、Qoder、QoderCN、Pi 和 oh-my-pi。Codex、Gemini、Cursor 和 Antigravity 需要審核並設定掛鉤。"
+  ],
+  "No automatic final reply source for Amp, Droid, OpenCode, Copilot, Auggie, Goose, Hermes, Vibe, Grok, Command Code or Trae.": [
+    "尚无法自动获取以下智能体的最终回复：Amp、Droid、OpenCode、Copilot、Auggie、Goose、Hermes、Vibe、Grok、Command Code、Trae。",
+    "尚無法自動取得以下智慧體的最終回覆：Amp、Droid、OpenCode、Copilot、Auggie、Goose、Hermes、Vibe、Grok、Command Code、Trae。"
   ],
   "Agent communication": [
     "智能体通信",
