@@ -81,8 +81,8 @@
   var out = document.querySelector("[data-tape]");
   if (out) {
     var LINES = [
-      "warpai list",
-      "warpai logs ci",
+      "warpai run ci",
+      "warpai keep ci",
       "warpai resume ci",
     ];
 

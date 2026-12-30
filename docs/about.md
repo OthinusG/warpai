@@ -27,16 +27,15 @@ When both tasks involve editing code, use **Worktree mode**. Each Agent works in
 
 The Warpai CLI starts, lists and reconnects to tasks. Guardian is a daemon supplied with Companion that runs on the same host as the task. Commands started with `warpai run` are kept by default, so they can continue when you close a pane or lose your SSH connection.
 
-In a Rust project, start the test suite in the background as `ci`. After reconnecting, list the tasks, read the available output and reattach while the tests are still running.
+For an executable named `ci`, choose the command that matches the task’s state.
 
-```sh
-warpai run --background --name ci -- cargo test
-warpai list
-warpai logs ci
-warpai resume ci
-```
+| Command | Purpose |
+| --- | --- |
+| `warpai run ci` | Start `ci` with retention enabled by default. |
+| `warpai keep ci` | Keep an existing managed `ci` task running without restarting it. |
+| `warpai resume ci` | Reconnect to the detached `ci` process while it is still running. |
 
-Use `warpai keep <ID>` to retain an existing managed task. While attached, use `warpai unkeep <ID>` to restore stop-on-disconnect. To end one task, use `warpai stop --id <ID>`. Local process management requires the native Companion. A task cannot be resumed after it exits or its host reboots.
+While attached, use `warpai unkeep <ID>` to restore stop-on-disconnect. To end one task, use `warpai stop --id <ID>`. Local process management requires the native Companion. A task cannot be resumed after it exits or its host reboots.
 
 ## Leave a remote task running
 
