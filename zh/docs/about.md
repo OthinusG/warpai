@@ -23,6 +23,22 @@ Warpai 是一款本地优先的终端。你可以让 Codex 写代码、让 Claud
 
 如果两个任务都要修改代码，可以使用**工作树模式**。每个 Agent 在独立的 Git 工作树中操作，协调者汇总结果。你可以逐项审阅差异和测试证据，再决定合并哪些改动。
 
+## Warpai CLI 与 Guardian 守护进程
+{: #warpai-cli}
+
+Warpai CLI 负责启动、查询和接回任务。Guardian 是随 Companion 提供的守护进程，运行在任务所在的主机上。通过 `warpai run` 启动的任务默认保留，关闭窗格或 SSH 断线后仍会继续执行。
+
+例如，在 Rust 项目里，把测试放到后台，命名为 `ci`。重新连接后，可以列出任务、查看可用的输出，再接回仍在运行的测试进程。
+
+```sh
+warpai run --background --name ci -- cargo test
+warpai list
+warpai logs ci
+warpai resume ci
+```
+
+已有的受管任务可用 `warpai keep <ID>` 保留。接回后，用 `warpai unkeep <ID>` 恢复断线即停止的行为。要结束指定任务，使用 `warpai stop --id <ID>`。本地使用这套命令需要安装本机 Companion。主机重启或进程退出后，无法接回该进程。
+
 ## 离开远程会话，保留运行中的任务
 
 在受管的 Linux SSH 或 WSL 会话中，进程面板按 Agent 代号显示任务。选择 **Keep** 后，点击 **Detach** 或按 **Ctrl+B Q**，任务会继续运行，你可以在原来的远程目录里执行其他命令。选择 **Resume** 即可回到该任务。

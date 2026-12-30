@@ -81,12 +81,9 @@
   var out = document.querySelector("[data-tape]");
   if (out) {
     var LINES = [
-      "warpai agent start reviewer --kind codex",
-      "warpai worktree add feat/vt100-parser",
-      "warpai agent wait reviewer --until waiting-approval",
-      "warpai task integrate --task-id task-102",
-      "warpai companion attach workbox-gpu --port 2222",
-      'warpai agent prompt reviewer "Verify isolated worktree diff" --wait',
+      "warpai list",
+      "warpai logs ci",
+      "warpai resume ci",
     ];
 
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) {

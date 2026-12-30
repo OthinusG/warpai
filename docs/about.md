@@ -22,6 +22,22 @@ To investigate a bug, ask one Agent to reproduce it and another to inspect the l
 
 When both tasks involve editing code, use **Worktree mode**. Each Agent works in a separate Git worktree. A Coordinator collects the results so you can inspect each diff and its test evidence before deciding what to merge.
 
+## Warpai CLI and the Guardian daemon
+{: #warpai-cli}
+
+The Warpai CLI starts, lists and reconnects to tasks. Guardian is a daemon supplied with Companion that runs on the same host as the task. Commands started with `warpai run` are kept by default, so they can continue when you close a pane or lose your SSH connection.
+
+In a Rust project, start the test suite in the background as `ci`. After reconnecting, list the tasks, read the available output and reattach while the tests are still running.
+
+```sh
+warpai run --background --name ci -- cargo test
+warpai list
+warpai logs ci
+warpai resume ci
+```
+
+Use `warpai keep <ID>` to retain an existing managed task. While attached, use `warpai unkeep <ID>` to restore stop-on-disconnect. To end one task, use `warpai stop --id <ID>`. Local process management requires the native Companion. A task cannot be resumed after it exits or its host reboots.
+
 ## Leave a remote task running
 
 In a managed Linux SSH or WSL session, find a task by its Agent name in **Processes**. Choose **Keep**, then **Detach** or **Ctrl+B Q**. The task keeps running while you use a fresh shell in the same remote directory. Choose **Resume** to reconnect.

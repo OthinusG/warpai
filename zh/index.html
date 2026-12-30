@@ -728,15 +728,15 @@ description: "专为多 Agent 协作打造的本地优先原生终端。支持 G
     </div>
   </a>
 
-  <a class="cap" href="{{ '/zh/docs/about.html' | relative_url }}">
+  <a class="cap" href="{{ '/zh/docs/about.html' | relative_url }}#warpai-cli">
     <div class="n"><span>02</span></div>
     <div class="cap-in">
-      <h3>关于 Warpai&nbsp;<b class="arw">&#8594;</b></h3>
-      <p>Warpai 是一款本地优先的终端。你可以让 Codex 写代码、让 Claude Code 审阅改动，在同一个窗口里查看任务进度、运行测试并检查差异。</p>
+      <h3>Warpai CLI 与 Guardian 守护进程&nbsp;<b class="arw">&#8594;</b></h3>
+      <p>用 <code>warpai&nbsp;run</code> 在后台启动构建或 Agent。关闭窗格或断开 SSH 后，Guardian 会在任务所在的主机上保留进程。重新连接后，用 <code>warpai&nbsp;resume</code> 接回原进程，继续查看输出或输入命令。</p>
     </div>
     <div class="ev" aria-hidden="true">
-      <div class="ev-row"><span>feat/agent-bus</span><b><i class="b"></i>waiting approval</b></div>
-      <div class="ev-row"><span>warpai (main)</span><b><i class="w"></i>working</b></div>
+      <div class="ev-row"><span>ci</span><b><i class="w"></i>运行中</b></div>
+      <div class="ev-row"><span>Guardian</span><b><i class="b"></i>已保留</b></div>
       <div class="tape" aria-hidden="true"><b>$</b><span data-tape></span></div>
     </div>
   </a>
