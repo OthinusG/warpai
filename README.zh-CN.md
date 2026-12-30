@@ -14,7 +14,7 @@
 
 **一个项目 · 多个 Agent · 一条协作工作流**
 
-[关于 Warpai](https://othinusg.github.io/warpai/zh/docs/about.html) · [下载 2.1.3](#get-warpai) · [Agent 如何协作](#agents-as-the-unit-of-work) ·
+[关于 Warpai](https://othinusg.github.io/warpai/zh/docs/about.html) · [Warpai CLI](#warpai-cli) · [下载 2.1.3](#get-warpai) · [Agent 如何协作](#agents-as-the-unit-of-work) ·
 [支持的 Agent](docs/AGENTS.zh-CN.md) ·
 [官方文档](https://othinusg.github.io/warpai/zh/) ·
 [反馈问题](https://github.com/OthinusG/warpai/issues)
@@ -134,6 +134,22 @@ Windows 请用 `commandcode` 启动，Unix 也支持 `cmd`。Pi 自动配置需�
 自动适配深色与浅色主题。btop、herdr、Spotify、SSH 与 WSL 图标随应用内置，
 同名文件会覆盖内置版本；未选择图标时，SSH 会话默认显示 `ssh.svg`，WSL 会话
 默认显示 `wsl.svg`。
+
+<a id="warpai-cli"></a>
+
+## Warpai CLI 与 Guardian 守护进程
+
+Warpai CLI 负责启动、查询和接回任务。Guardian 是随 Companion 提供的守护进程，运行在任务所在的主机上。通过 `warpai run` 启动的任务默认保留，关闭窗格或 SSH 断线后仍会继续执行。
+
+以可执行命令 `ci` 为例，按任务状态选择对应的操作。
+
+| 命令 | 用途 |
+| --- | --- |
+| `warpai run ci` | 启动 `ci`，默认保留该任务。 |
+| `warpai keep ci` | 保留已在受管会话中运行的 `ci`，无需重新启动。 |
+| `warpai resume ci` | 接回已分离且仍在运行的 `ci`。 |
+
+接回后，用 `warpai unkeep <ID>` 恢复断线即停止的行为。要结束指定任务，使用 `warpai stop --id <ID>`。本地使用这套命令需要安装本机 Companion。主机重启或进程退出后，无法接回该进程。
 
 <a id="remote-workflow"></a>
 

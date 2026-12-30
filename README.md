@@ -16,7 +16,7 @@ Linux, macOS, and Windows machines.
 
 **One project · Many agents · One coordinated workflow**
 
-[About Warpai](https://othinusg.github.io/warpai/docs/about.html) · [Download 2.1.3](#get-warpai) · [How teams work](#agents-as-the-unit-of-work) ·
+[About Warpai](https://othinusg.github.io/warpai/docs/about.html) · [Warpai CLI](#warpai-cli) · [Download 2.1.3](#get-warpai) · [How teams work](#agents-as-the-unit-of-work) ·
 [Supported agents](specs/agent-communication/COVERAGE.md) ·
 [Documentation](https://othinusg.github.io/warpai/) ·
 [Report an issue](https://github.com/OthinusG/warpai/issues)
@@ -148,6 +148,22 @@ SVG icons that declare `autocolor="true"` on the root element and paint with
 Icons for btop, herdr, Spotify, SSH and WSL ship with the app; a same-named file
 in the icon directory overrides the bundled copy. SSH sessions default to
 `ssh.svg` and WSL sessions to `wsl.svg` when no icon is selected.
+
+<a id="warpai-cli"></a>
+
+## Warpai CLI and the Guardian daemon
+
+The Warpai CLI starts, lists and reconnects to tasks. Guardian is a daemon supplied with Companion that runs on the same host as the task. Commands started with `warpai run` are kept by default, so they can continue when you close a pane or lose your SSH connection.
+
+For an executable named `ci`, choose the command that matches the task’s state.
+
+| Command | Purpose |
+| --- | --- |
+| `warpai run ci` | Start `ci` with retention enabled by default. |
+| `warpai keep ci` | Keep an existing managed `ci` task running without restarting it. |
+| `warpai resume ci` | Reconnect to the detached `ci` process while it is still running. |
+
+While attached, use `warpai unkeep <ID>` to restore stop-on-disconnect. To end one task, use `warpai stop --id <ID>`. Local process management requires the native Companion. A task cannot be resumed after it exits or its host reboots.
 
 <a id="remote-work-is-part-of-the-same-workflow"></a>
 
