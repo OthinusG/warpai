@@ -16,12 +16,13 @@ Linux, macOS, and Windows machines.
 
 **One project · Many agents · One coordinated workflow**
 
-[Download 2.0.2](#get-warpai) · [How teams work](#agents-as-the-unit-of-work) ·
+[About Warpai](https://othinusg.github.io/warpai/docs/about.html) · [Download 2.1.3](#get-warpai) · [How teams work](#agents-as-the-unit-of-work) ·
 [Supported agents](specs/agent-communication/COVERAGE.md) ·
 [Documentation](https://othinusg.github.io/warpai/) ·
 [Report an issue](https://github.com/OthinusG/warpai/issues)
 
-[![Release](https://img.shields.io/badge/release-2.0.2-blue)](https://github.com/OthinusG/warpai/releases/tag/v2.0.2)
+[![GitHub Stars](https://img.shields.io/github/stars/OthinusG/warpai?style=flat)](https://github.com/OthinusG/warpai/stargazers)
+[![Release](https://img.shields.io/badge/release-2.1.3-blue)](https://github.com/OthinusG/warpai/releases/tag/v2.1.3)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE-AGPL)
 [![Desktop](https://img.shields.io/badge/desktop-macOS%20%7C%20Windows%20%7C%20Linux-24292f.svg)](#get-warpai)
 [![Remote](https://img.shields.io/badge/remote-Linux%20%7C%20macOS%20%7C%20Windows-24292f.svg)](#remote-work-is-part-of-the-same-workflow)
@@ -152,6 +153,11 @@ in the icon directory overrides the bundled copy. SSH sessions default to
 
 ## Remote work is part of the same workflow
 
+In a managed Linux SSH or WSL session, find a task by its Agent name in **Processes**. Choose **Keep**, then **Detach** or **Ctrl+B Q**. The task keeps running while you use a fresh shell in the same remote directory. Choose **Resume** to reconnect.
+
+For SSH and WSL, use [Companion 6.2.0 packaged with Warpai 2.1.3](https://github.com/OthinusG/warpai/releases/tag/v2.1.3). Local terminals work without Companion. Finish retained tasks before restarting Guardian.
+Install under the same SSH account and reconnect, or use the WSL installer in Settings. Keep existing settings and data. Avoid downgrading the data store.
+
 **The exact same working loop is available locally and remotely:** Agent management, terminal execution, file exploration, in-app editing, and code reviews. Connect to any remote Linux, macOS, or Windows host via SSH and navigate to your project directory; the entire workspace automatically follows the focused terminal's remote directory.
 
 The standalone **Warpai Companion** powers remote projects:
@@ -189,7 +195,7 @@ Warpai is useful wherever complex work can be decomposed into tasks and handled 
 | **Autonomous ADEs & Sandboxes** | [Orca](https://github.com/orca-ai), [Conductor](https://www.conductor.build/), [OpenDevin](https://github.com/All-Hands-AI/OpenHands), Devin | 100% local-first without multi-gigabyte Docker container overhead or costly cloud subscriptions; source code and secrets never leave your local hardware or private SSH nodes. |
 | **Multi-Agent Frameworks & Multiplexers** | [Herdr](https://github.com/herdr), [AutoGen](https://microsoft.github.io/autogen/), [CrewAI](https://www.crewai.com/), tmux scripts | Blends a modern GUI terminal workbench (tabs, splits, diffs, editor) with an industrial-grade local SQLite MCP coordination bus (38+ native tools, task pools, peer reviews). |
 | **Desktop AI Chat Apps** | [ChatGPT Desktop](https://chatgpt.com/), [Claude Desktop](https://claude.ai/download), TypingMind | Eliminates repetitive copy-paste context switching; agents run directly inside genuine terminal sessions to read/write code, run tests, and gate high-risk actions. |
-| **Upstream Warp** | [Warp](https://www.warp.dev/terminal) | Deeply strips 51+ proprietary cloud files, Sentry telemetry, and mandatory login paywalls (100% AGPL-3.0 open source), while adding native 20+ CLI agent sensing and dual collaboration modes. |
+| **Upstream Warp** | [Warp](https://www.warp.dev/terminal) | Warpai uses the open-source Warp terminal core under AGPL-3.0. It supports CLI agents in shared projects and isolated worktrees, with no Warpai login or telemetry. |
 
 ## Technology
 
@@ -199,27 +205,24 @@ Warpai is a native desktop application written in **Rust**, utilizing the `warpu
 
 ## Get Warpai
 
-### **SSH/WSL: install matching Companion 6.2.0**
-
-**Companion is only for SSH remote hosts and local WSL environments. Ordinary
-local terminals require no Companion installation or update. Use Companion 6.2.0
-with Warpai 2.0.2 for supervision recovery and follow-up handling. Overwrite-install
-under the same remote SSH account, then reconnect; update local WSL through its
-settings installer. Retain settings and data; do not downgrade the data store.
-SSH protocol major 1 and Agent Bus major 2 remain unchanged.**
-
-**[Warpai 2.0.2](https://github.com/OthinusG/warpai/releases/tag/v2.0.2)** is available for macOS, Windows, and Linux.
+**[Warpai 2.1.3](https://github.com/OthinusG/warpai/releases/tag/v2.1.3)** is available for macOS, Windows, and Linux.
 
 Choose English, 简体中文, or 繁體中文 in **Settings > Appearance > Language** and restart to apply. Desktop settings and application data are stored locally in `~/.config/warpai`.
 
-### Desktop downloads (v2.0.2)
+On Apple silicon, you can also install Warpai with Homebrew
+
+```sh
+brew install --cask OthinusG/tap/warpai
+```
+
+### Desktop downloads (v2.1.3)
 
 | Platform | Download | Installation |
 | --- | --- | --- |
-| **macOS 11.0+ (Big Sur+) · Apple Silicon** | [DMG Installer](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-macos-arm64.dmg) | Drag **Warpai.app** into `/Applications`. |
-| **Windows 10/11 · x64** | [EXE Installer](https://github.com/OthinusG/warpai/releases/download/v2.0.2/WarpaiSetup-2.0.2-windows-x64.exe) | Run the setup wizard. |
-| **Linux · x86_64** | [AppImage](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-x64.AppImage) · [DEB](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-x64.deb) · [RPM](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-x64.rpm) · [Arch](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-x64.pkg.tar.zst) | AppImage: `chmod +x Warpai-2.0.2-linux-x64.AppImage && ./Warpai-2.0.2-linux-x64.AppImage`<br>DEB: `sudo apt install ./Warpai-2.0.2-linux-x64.deb`<br>RPM: `sudo dnf install ./Warpai-2.0.2-linux-x64.rpm`<br>Arch: `sudo pacman -U ./Warpai-2.0.2-linux-x64.pkg.tar.zst` |
-| **Linux · ARM64** | [AppImage](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-arm64.AppImage) · [DEB](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-arm64.deb) · [RPM](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-arm64.rpm) · [Arch](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-arm64.pkg.tar.zst) | AppImage: `chmod +x Warpai-2.0.2-linux-arm64.AppImage && ./Warpai-2.0.2-linux-arm64.AppImage`<br>DEB: `sudo apt install ./Warpai-2.0.2-linux-arm64.deb`<br>RPM: `sudo dnf install ./Warpai-2.0.2-linux-arm64.rpm`<br>Arch: `sudo pacman -U ./Warpai-2.0.2-linux-arm64.pkg.tar.zst` |
+| **macOS 11.0+ (Big Sur+) · Apple Silicon** | [DMG Installer](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-macos-arm64.dmg) | Drag **Warpai.app** into `/Applications`. |
+| **Windows 10/11 · x64** | [EXE Installer](https://github.com/OthinusG/warpai/releases/download/v2.1.3/WarpaiSetup-2.1.3-windows-x64.exe) | Run the setup wizard. |
+| **Linux · x86_64** | [AppImage](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-x64.AppImage) · [DEB](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-x64.deb) · [RPM](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-x64.rpm) · [Arch](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-x64.pkg.tar.zst) | AppImage: `chmod +x Warpai-2.1.3-linux-x64.AppImage && ./Warpai-2.1.3-linux-x64.AppImage`<br>DEB: `sudo apt install ./Warpai-2.1.3-linux-x64.deb`<br>RPM: `sudo dnf install ./Warpai-2.1.3-linux-x64.rpm`<br>Arch: `sudo pacman -U ./Warpai-2.1.3-linux-x64.pkg.tar.zst` |
+| **Linux · ARM64** | [AppImage](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-arm64.AppImage) · [DEB](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-arm64.deb) · [RPM](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-arm64.rpm) · [Arch](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-arm64.pkg.tar.zst) | AppImage: `chmod +x Warpai-2.1.3-linux-arm64.AppImage && ./Warpai-2.1.3-linux-arm64.AppImage`<br>DEB: `sudo apt install ./Warpai-2.1.3-linux-arm64.deb`<br>RPM: `sudo dnf install ./Warpai-2.1.3-linux-arm64.rpm`<br>Arch: `sudo pacman -U ./Warpai-2.1.3-linux-arm64.pkg.tar.zst` |
 
 Linux desktop packages target x86_64 and ARM64 with glibc 2.31 or later. See the [Linux installation guide](https://othinusg.github.io/warpai/docs/install.html) for distribution-specific details.
 
@@ -231,9 +234,9 @@ Warpai Companion provides the remote server workspace for Linux, macOS, and Wind
 
 | Remote Host | Package | Installation |
 | --- | --- | --- |
-| **Linux x64** (Ubuntu 20.04+, Debian, RHEL) | [Standalone Installer](https://github.com/OthinusG/warpai/releases/download/v2.0.2/WarpaiCompanion-6.2.0-linux-x64.run) | `chmod +x WarpaiCompanion-*.run && ./WarpaiCompanion-*.run` |
-| **macOS Apple Silicon** | [DMG Image](https://github.com/OthinusG/warpai/releases/download/v2.0.2/WarpaiCompanion-6.2.0-macos-arm64.dmg) | Open the DMG and run **Install Warpai Companion.command** |
-| **Windows x64** | [Setup EXE](https://github.com/OthinusG/warpai/releases/download/v2.0.2/WarpaiCompanion-6.2.0-windows-x64-setup.exe) | Run installer on remote host. |
+| **Linux x64** (Ubuntu 20.04+, Debian, RHEL) | [Standalone Installer](https://github.com/OthinusG/warpai/releases/download/v2.1.3/WarpaiCompanion-6.2.0-linux-x64.run) | `chmod +x WarpaiCompanion-*.run && ./WarpaiCompanion-*.run` |
+| **macOS Apple Silicon** | [DMG Image](https://github.com/OthinusG/warpai/releases/download/v2.1.3/WarpaiCompanion-6.2.0-macos-arm64.dmg) | Open the DMG and run **Install Warpai Companion.command** |
+| **Windows x64** | [Setup EXE](https://github.com/OthinusG/warpai/releases/download/v2.1.3/WarpaiCompanion-6.2.0-windows-x64-setup.exe) | Run installer on remote host. |
 
 ## Local by design
 

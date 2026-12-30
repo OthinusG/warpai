@@ -16,3 +16,12 @@ and the Companion and desktop CI suites including WSL.
 Run 52451678273 exposed a Unix-only executable in the shell inheritance test.
 Use an installed native shell on each runner, keep the launch-data equality
 assertion and rerun both workflows with native capture and WSL enabled.
+
+## Public distribution and product copy
+
+Verify the tagged commit, all asset digests and both Linux manifests before
+publication. Match every installer link and the Homebrew DMG hash to Latest.
+Use the existing homepage card, documentation layout and bilingual navigation
+for About Warpai. Check the live Stars count and fallback, build with the
+production base URL, and verify both languages on wide and narrow screens.
+Keep product copy focused on workflows and preserve remote installation cautions.

@@ -14,12 +14,13 @@
 
 **一个项目 · 多个 Agent · 一条协作工作流**
 
-[下载 2.0.2](#get-warpai) · [Agent 如何协作](#agents-as-the-unit-of-work) ·
+[关于 Warpai](https://othinusg.github.io/warpai/zh/docs/about.html) · [下载 2.1.3](#get-warpai) · [Agent 如何协作](#agents-as-the-unit-of-work) ·
 [支持的 Agent](docs/AGENTS.zh-CN.md) ·
 [官方文档](https://othinusg.github.io/warpai/zh/) ·
 [反馈问题](https://github.com/OthinusG/warpai/issues)
 
-[![版本](https://img.shields.io/badge/release-2.0.2-blue)](https://github.com/OthinusG/warpai/releases/tag/v2.0.2)
+[![GitHub Stars](https://img.shields.io/github/stars/OthinusG/warpai?style=flat)](https://github.com/OthinusG/warpai/stargazers)
+[![版本](https://img.shields.io/badge/release-2.1.3-blue)](https://github.com/OthinusG/warpai/releases/tag/v2.1.3)
 [![许可证：AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE-AGPL)
 [![桌面平台](https://img.shields.io/badge/desktop-macOS%20%7C%20Windows%20%7C%20Linux-24292f.svg)](#get-warpai)
 [![远端平台](https://img.shields.io/badge/remote-Linux%20%7C%20macOS%20%7C%20Windows-24292f.svg)](#remote-workflow)
@@ -138,6 +139,11 @@ Windows 请用 `commandcode` 启动，Unix 也支持 `cmd`。Pi 自动配置需�
 
 ## 远程也能完成同样的工作流
 
+在受管的 Linux SSH 或 WSL 会话中，进程面板按 Agent 代号显示任务。选择 **Keep** 后，点击 **Detach** 或按 **Ctrl+B Q**，任务会继续运行，你可以在原来的远程目录里执行其他命令。选择 **Resume** 即可回到该任务。
+
+SSH 和 WSL 请使用 [Warpai 2.1.3 配套的 Companion 6.2.0](https://github.com/OthinusG/warpai/releases/tag/v2.1.3)。普通本地终端无需 Companion。重启 Guardian 前，请先完成保留中的任务。
+在远端使用原 SSH 账号安装后重新连接，或在设置中使用 WSL 安装器。请保留原有设置和数据，避免降级数据存储。
+
 **本地与远端保持完全一致的工作体验：**Agent 管理与协同、完整终端、文件管理、应用内编辑与文档预览均无缝延伸至远程环境。在终端中通过 SSH 连接任意 Linux、macOS 或 Windows 机器并进入项目目录，整个 Warpai 工作空间便会自动跟随焦点终端的远程 `cd` 进行漫游。
 
 独立的 **Warpai Companion** 为远端主机赋能：
@@ -175,7 +181,7 @@ Windows 请用 `commandcode` 启动，Unix 也支持 `cmd`。Pi 自动配置需�
 | **自主 ADE 与沙盒** | [Orca](https://github.com/orca-ai)、[Conductor](https://www.conductor.build/)、[OpenDevin](https://github.com/All-Hands-AI/OpenHands)、Devin | 100% 本地优先，免去数十 GB Docker 镜像或高昂云端账单；代码与凭据不出本地设备或自有 SSH 服务器，无数据泄露风险。 |
 | **多 Agent 框架与平铺工具** | [Herdr](https://github.com/herdr)、[AutoGen](https://microsoft.github.io/autogen/)、[CrewAI](https://www.crewai.com/)、tmux 脚本 | 将现代化 GUI 终端工作台（多标签、分屏、Diff、编辑器）与工业级本地 MCP 协同总线（38+ 原生工具、异步任务池、对等互审）深度融合。 |
 | **桌面端 AI 对话应用** | [ChatGPT Desktop](https://chatgpt.com/)、[Claude Desktop](https://claude.ai/download)、TypingMind | 消除跨应用复制粘贴内耗；直接在真实系统终端与项目目录中自主执行命令、读写文件、跑通测试并在高危节点精准请求授权。 |
-| **原版 Warp** | [Warp](https://www.warp.dev/terminal) | 彻底剔除 51+ 个云端 AI 文件、Sentry 遥测与强制邮箱登录墙（AGPL-3.0 完全开源），新增 20+ 款独立 CLI 自动挂载与双重协同架构。 |
+| **原版 Warp** | [Warp](https://www.warp.dev/terminal) | Warpai 基于 Warp 的开源终端，采用 AGPL-3.0 许可。无需 Warpai 账号，不收集遥测数据，支持命令行 Agent 在共享项目和独立工作树中协作。 |
 
 ## 技术栈
 
@@ -185,25 +191,24 @@ Warpai 是一款使用 **Rust** 编写的高性能原生桌面应用，采用自
 
 ## 下载与安装
 
-### **SSH/WSL：安装配套 Companion 6.2.0**
-
-**Companion 只用于 SSH 远端和本地 WSL；普通本地终端无需安装或更新 Companion。
-Warpai 2.0.2 请配套 Companion 6.2.0，以使用督办恢复和追问处理能力。在远端以原
-SSH 账号覆盖安装后重新连接；本地 WSL 通过设置中的安装器更新。保留设置与数据，
-不支持数据存储降级。SSH 协议主版本仍为 1，Agent Bus 主版本仍为 2。**
-
-**[Warpai 2.0.2](https://github.com/OthinusG/warpai/releases/tag/v2.0.2)** 提供 macOS、Windows 与 Linux 桌面端安装包。
+**[Warpai 2.1.3](https://github.com/OthinusG/warpai/releases/tag/v2.1.3)** 提供 macOS、Windows 与 Linux 桌面端安装包。
 
 在 **Settings > Appearance > Language** 中选择 English、简体中文或繁體中文，重启即可生效。应用配置和持久数据存储在本地 `~/.config/warpai`。
 
-### 桌面端安装包（v2.0.2）
+Apple 芯片 Mac 也可使用 Homebrew 安装
+
+```sh
+brew install --cask OthinusG/tap/warpai
+```
+
+### 桌面端安装包（v2.1.3）
 
 | 平台 | 下载地址 | 安装方式 |
 | --- | --- | --- |
-| **macOS 11.0+（Big Sur+）· Apple 芯片** | [DMG 镜像](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-macos-arm64.dmg) | 将 **Warpai.app** 拖入 Applications 目录。 |
-| **Windows 10/11 · x64** | [EXE 安装器](https://github.com/OthinusG/warpai/releases/download/v2.0.2/WarpaiSetup-2.0.2-windows-x64.exe) | 运行安装向导即可。 |
-| **Linux · x86_64** | [AppImage](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-x64.AppImage) · [DEB](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-x64.deb) · [RPM](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-x64.rpm) · [Arch](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-x64.pkg.tar.zst) | AppImage：`chmod +x Warpai-2.0.2-linux-x64.AppImage && ./Warpai-2.0.2-linux-x64.AppImage`<br>DEB：`sudo apt install ./Warpai-2.0.2-linux-x64.deb`<br>RPM：`sudo dnf install ./Warpai-2.0.2-linux-x64.rpm`<br>Arch：`sudo pacman -U ./Warpai-2.0.2-linux-x64.pkg.tar.zst` |
-| **Linux · ARM64** | [AppImage](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-arm64.AppImage) · [DEB](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-arm64.deb) · [RPM](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-arm64.rpm) · [Arch](https://github.com/OthinusG/warpai/releases/download/v2.0.2/Warpai-2.0.2-linux-arm64.pkg.tar.zst) | AppImage：`chmod +x Warpai-2.0.2-linux-arm64.AppImage && ./Warpai-2.0.2-linux-arm64.AppImage`<br>DEB：`sudo apt install ./Warpai-2.0.2-linux-arm64.deb`<br>RPM：`sudo dnf install ./Warpai-2.0.2-linux-arm64.rpm`<br>Arch：`sudo pacman -U ./Warpai-2.0.2-linux-arm64.pkg.tar.zst` |
+| **macOS 11.0+（Big Sur+）· Apple 芯片** | [DMG 镜像](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-macos-arm64.dmg) | 将 **Warpai.app** 拖入 Applications 目录。 |
+| **Windows 10/11 · x64** | [EXE 安装器](https://github.com/OthinusG/warpai/releases/download/v2.1.3/WarpaiSetup-2.1.3-windows-x64.exe) | 运行安装向导即可。 |
+| **Linux · x86_64** | [AppImage](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-x64.AppImage) · [DEB](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-x64.deb) · [RPM](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-x64.rpm) · [Arch](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-x64.pkg.tar.zst) | AppImage：`chmod +x Warpai-2.1.3-linux-x64.AppImage && ./Warpai-2.1.3-linux-x64.AppImage`<br>DEB：`sudo apt install ./Warpai-2.1.3-linux-x64.deb`<br>RPM：`sudo dnf install ./Warpai-2.1.3-linux-x64.rpm`<br>Arch：`sudo pacman -U ./Warpai-2.1.3-linux-x64.pkg.tar.zst` |
+| **Linux · ARM64** | [AppImage](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-arm64.AppImage) · [DEB](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-arm64.deb) · [RPM](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-arm64.rpm) · [Arch](https://github.com/OthinusG/warpai/releases/download/v2.1.3/Warpai-2.1.3-linux-arm64.pkg.tar.zst) | AppImage：`chmod +x Warpai-2.1.3-linux-arm64.AppImage && ./Warpai-2.1.3-linux-arm64.AppImage`<br>DEB：`sudo apt install ./Warpai-2.1.3-linux-arm64.deb`<br>RPM：`sudo dnf install ./Warpai-2.1.3-linux-arm64.rpm`<br>Arch：`sudo pacman -U ./Warpai-2.1.3-linux-arm64.pkg.tar.zst` |
 
 Linux 桌面包支持 x86_64 与 ARM64，要求 glibc 2.31 或更高版本。发行版安装细节请参阅 [Linux 安装指南](https://othinusg.github.io/warpai/zh/docs/install.html)。
 
@@ -215,9 +220,9 @@ Warpai Companion 为远程 Linux、macOS 和 Windows 主机提供轻量项目环
 
 | 远程主机 | 下载包 | 安装命令 |
 | --- | --- | --- |
-| **Linux x64**（Ubuntu 20.04+, Debian, RHEL） | [独立运行包](https://github.com/OthinusG/warpai/releases/download/v2.0.2/WarpaiCompanion-6.2.0-linux-x64.run) | `chmod +x WarpaiCompanion-*.run && ./WarpaiCompanion-*.run` |
-| **macOS Apple 芯片** | [DMG 安装镜像](https://github.com/OthinusG/warpai/releases/download/v2.0.2/WarpaiCompanion-6.2.0-macos-arm64.dmg) | 打开 DMG 并运行 **Install Warpai Companion.command** |
-| **Windows x64** | [EXE 安装包](https://github.com/OthinusG/warpai/releases/download/v2.0.2/WarpaiCompanion-6.2.0-windows-x64-setup.exe) | 在远程主机运行安装程序。 |
+| **Linux x64**（Ubuntu 20.04+, Debian, RHEL） | [独立运行包](https://github.com/OthinusG/warpai/releases/download/v2.1.3/WarpaiCompanion-6.2.0-linux-x64.run) | `chmod +x WarpaiCompanion-*.run && ./WarpaiCompanion-*.run` |
+| **macOS Apple 芯片** | [DMG 安装镜像](https://github.com/OthinusG/warpai/releases/download/v2.1.3/WarpaiCompanion-6.2.0-macos-arm64.dmg) | 打开 DMG 并运行 **Install Warpai Companion.command** |
+| **Windows x64** | [EXE 安装包](https://github.com/OthinusG/warpai/releases/download/v2.1.3/WarpaiCompanion-6.2.0-windows-x64-setup.exe) | 在远程主机运行安装程序。 |
 
 ## 本地优先与隐私安全
 

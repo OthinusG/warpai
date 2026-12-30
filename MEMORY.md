@@ -1,6 +1,6 @@
 # Project Memory
 
-Updated 2026-12-27. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
+Updated 2026-12-30. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
 
 - WarpUI tint masks sample the red channel. A dark SVG rendered through
   to_warpui_icon can be nearly transparent even with correct foreground colors.
@@ -64,6 +64,12 @@ Updated 2026-12-27. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
 - Fork LFS quota exhausted: pull `*.pdb` via temporary upstream `lfs.url`, then unset and `git reset`.
 
 ## Published releases and maintenance
+
+- Warpai v2.1.3 is published from 0f201a572 with 19 assets. Companion still
+  reports 6.2.0. Use its v2.1.3 payload for remote directory restoration.
+  Homebrew tap 08e5ed1 and gh-pages afb5881aa match this release.
+  About pages use /docs/about.html and /zh/docs/about.html under /warpai.
+  The Stars API fallback lives in gh-pages _config.yml (github_stars).
 
 - Warpai 2.1.0 uses the approved navy and silver folded-page desktop icon.
   Companion adds silver connection arrows to the same design. See specs/APP-ICON.md.
