@@ -444,7 +444,7 @@ impl View for CommunicationSettingsView {
                 Some(text("Send redacted excerpts from previous days across local projects to your Claude provider. Requires Claude Code with bare mode authentication. Usage charges may apply.").into()),
             ));
             body.add_child(secondary_text(appearance, text("Experimental launch adapters: Claude, DSH TUI, Qoder, QoderCN, Pi and oh-my-pi. Codex, Gemini, Cursor and Antigravity require reviewed hooks.").to_owned(), None));
-            body.add_child(secondary_text(appearance, text("No automatic final reply source for Amp, Droid, OpenCode, Copilot, Auggie, Goose, Hermes, Vibe, Grok, Command Code or Trae.").to_owned(), Some(appearance.theme().ui_warning_color())));
+            body.add_child(secondary_text(appearance, text("Auggie and Copilot use launch extensions. Review plugins for Amp and OpenCode, or hooks for Droid, Goose, Hermes, Vibe, Grok, Command Code and Trae. SSH and WSL require separate guest consent.").to_owned(), Some(appearance.theme().ui_warning_color())));
         }
         body.add_child(builder.button(ButtonVariant::Secondary, self.journal_folder.clone())
             .with_text_label(text("Open Journal").to_owned()).build()

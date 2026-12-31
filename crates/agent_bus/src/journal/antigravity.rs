@@ -28,20 +28,31 @@ fn open_log(home: &Path, id: &str) -> Result<File> {
         uuid::Uuid::parse_str(id)?.to_string() == id,
         "Invalid conversation"
     );
+    open_checked(
+        home,
+        &[
+            ".gemini",
+            "antigravity-cli",
+            "brain",
+            id,
+            ".system_generated",
+            "logs",
+            "transcript.jsonl",
+        ],
+    )
+}
+
+pub(super) fn open_checked(home: &Path, parts: &[&str]) -> Result<File> {
     let mut path = home.to_path_buf();
-    for part in [
-        ".gemini",
-        "antigravity-cli",
-        "brain",
-        id,
-        ".system_generated",
-        "logs",
-        "transcript.jsonl",
-    ] {
+    for (index, part) in parts.iter().enumerate() {
+        ensure!(
+            matches!(Path::new(part).components().next(), Some(std::path::Component::Normal(v)) if v==OsStr::new(part)),
+            "Invalid log component"
+        );
         path.push(part);
         let meta = path.symlink_metadata()?;
         ensure!(
-            if part == "transcript.jsonl" {
+            if index + 1 == parts.len() {
                 meta.is_file()
             } else {
                 meta.is_dir()

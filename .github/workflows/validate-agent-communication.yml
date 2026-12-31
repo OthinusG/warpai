@@ -312,7 +312,10 @@ jobs:
       - name: Build source-matched Linux Companion inside Windows WSL
         if: ${{ inputs.wsl_acceptance }}
         shell: wsl-bash_Ubuntu-22.04 {0}
-        run: GITHUB_ACTIONS=true bash script/verify-wsl-workspace.sh
+        run: |
+          set -euo pipefail
+          GITHUB_ACTIONS=true bash script/verify-wsl-workspace.sh
+          runuser -u warpai-test -- bash -s -- /home/warpai-test/.config/warpai/wsl/bin/warpai-wsl-companion wsl < script/verify-guest-journal.sh
       - name: Verify native Windows-to-WSL workspace
         if: ${{ inputs.wsl_acceptance }}
         shell: pwsh

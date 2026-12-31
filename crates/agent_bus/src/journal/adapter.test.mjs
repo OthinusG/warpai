@@ -39,3 +39,49 @@ for (const omp of [true, false]) test(`${omp ? "omp" : "pi"} excludes history an
   }
   assert.deepEqual(calls, [["s","stop","question","reply"]]);
 });
+
+import { ampJournal, openCodeJournal } from "./plugins.mjs";
+
+test("Amp ignores side threads, aborted turns and repeated end events", () => {
+  const handlers = {}, calls = [], thread = {id:"root"};
+  ampJournal({activeThread:{current:thread}, on(name, fn){handlers[name] = fn;}}, (...args)=>calls.push(args));
+  const done = {thread, status:"done", messages:[{role:"assistant",content:content("ok")}]};
+  for (const status of ["aborted","done"]) {
+    handlers["agent.start"]({thread,message:"question"});
+    handlers["agent.end"]({...done,thread:{id:"child"}});
+    handlers["agent.end"]({...done,status});
+    handlers["agent.end"](done);
+  }
+  assert.equal(calls.length,1);
+  assert.deepEqual(calls[0].slice(2),["question","ok"]);
+});
+
+test("OpenCode binds final parts to the submitted root message", async () => {
+  const calls = [];
+  const info = {id:"answer",parentID:"prompt",sessionID:"root",role:"assistant",time:{completed:1},finish:"stop"};
+  const session = {
+    get:async()=>({data:{id:"root"}}),
+    message:async()=>({data:{info,parts:content("ok")}}),
+  };
+  const hooks = openCodeJournal({client:{session}},(...args)=>calls.push(args));
+  await hooks["chat.message"]({sessionID:"root"},{message:{id:"prompt"},parts:content("question")});
+  for (const patch of [{parentID:"old"},{finish:"tool-calls"},{},{}]) {
+    await hooks.event({event:{type:"message.updated",properties:{info:{...info,...patch}}}});
+  }
+  assert.deepEqual(calls,[["root","prompt","question","ok"]]);
+});
+
+import { auggieJournal } from "./adapter.mjs";
+
+test("Auggie commits visible text from a settled root branch", () => {
+  const handlers = {}, calls = [];
+  auggieJournal({on(name, fn){handlers[name]=fn;}}, (...args)=>calls.push(args));
+  const message = {role:"assistant",stopReason:"stop",content:content("answer")};
+  const ctx = {sessionManager:{getSessionId:()=>"root",getBranch:()=>[{type:"message",id:"id",message}]}};
+  for (const willRetry of [true,false]) {
+    handlers.before_agent_start({userPrompt:"question"},ctx);
+    handlers.before_agent_start({prompt:"excluded"},{...ctx,role:"subagent"});
+    handlers.agent_end({willRetry,messages:[message]},ctx);
+  }
+  assert.deepEqual(calls,[["root","id","question","answer"]]);
+});

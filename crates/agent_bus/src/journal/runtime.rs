@@ -16,8 +16,12 @@ pub use diary::{diary_enabled, set_diary};
 
 #[path = "antigravity.rs"]
 mod antigravity;
+#[path = "direct.rs"]
+mod direct;
 #[path = "staged.rs"]
 mod staged;
+#[path = "suffix.rs"]
+mod suffix;
 
 const RUN: &str = "WARPAI_JOURNAL_RUN";
 const LIMIT: u64 = 1024 * 1024;
@@ -59,7 +63,7 @@ fn directory(parent: &Path, name: &str) -> Result<PathBuf> {
         );
     }
     #[cfg(unix)]
-    if matches!(name, "library" | ".journal") {
+    if matches!(name, "library" | ".journal" | "ssh" | "wsl") {
         use std::os::unix::fs::MetadataExt;
         let meta = path.symlink_metadata()?;
         ensure!(
@@ -238,6 +242,11 @@ fn publish_turn(root: &Path, state: &Path, path: &Path) -> Result<()> {
         let hash = publish(&dest, day.published.get(&name).copied(), &body)?;
         day.published.insert(name, hash);
     }
+    // A late turn can change the overview without changing the brief excerpts.
+    let old = state.join("diary-complete").join(format!("{date}.json"));
+    if old.try_exists()? {
+        fs::remove_file(old)?;
+    }
     let hash = publish(
         &month("Diary")?.join(format!("{date}.md")),
         day.published.get("Daily.md").copied(),
@@ -304,16 +313,45 @@ fn hook(root: &Path, state: &Path, name: &str, bytes: &[u8]) -> Result<()> {
     }
     if matches!(
         launch.provider.as_str(),
-        "qoder" | "qoder-cn" | "agent" | "gemini" | "agy"
+        "qoder" | "qoder-cn" | "agent" | "gemini" | "agy" | "droid" | "copilot" | "commandcode"
     ) {
         let pending = if launch.provider == "agy" {
             antigravity::accept(&dirs::home_dir().context("Missing home")?, &run, bytes)?
+        } else if matches!(
+            launch.provider.as_str(),
+            "droid" | "copilot" | "commandcode"
+        ) {
+            suffix::accept(
+                &dirs::home_dir().context("Missing home")?,
+                &launch.provider,
+                &run,
+                bytes,
+            )?
         } else {
             staged::accept(&launch.provider, &run, bytes)?
         };
         if let Some((turn, path)) = pending {
             enqueue(state, &launch, turn, chrono::Local::now().fixed_offset())?;
-            fs::remove_file(path)?;
+            if launch.provider == "commandcode" {
+                let next = path.with_extension("next");
+                save(&path, &load::<serde_json::Value>(&next)?)?;
+                fs::remove_file(next)?;
+            } else {
+                fs::remove_file(path)?;
+            }
+            reconcile(root, state)?;
+        }
+        return Ok(());
+    }
+    if matches!(
+        launch.provider.as_str(),
+        "trae" | "grok" | "vibe" | "hermes" | "goose"
+    ) {
+        if let Some((turn, path)) = direct::accept(&launch.provider, &run, bytes)? {
+            enqueue(state, &launch, turn, chrono::Local::now().fixed_offset())?;
+            if let Some(path) = path {
+                fs::remove_file(path)?;
+            }
             reconcile(root, state)?;
         }
         return Ok(());
@@ -389,6 +427,18 @@ fn hook_settings(provider: &str) -> Result<serde_json::Value> {
     let command = format!("{} journal hook", shell_words::quote(exe));
     #[cfg(windows)]
     let command = format!(r#""{exe}" journal hook"#);
+    if provider == "copilot-hooks" {
+        #[cfg(windows)]
+        let steps = serde_json::json!([{"type":"command","powershell":format!("& '{}' journal hook",exe.replace("'","''"))}]);
+        #[cfg(unix)]
+        let steps = serde_json::json!([{"type":"command","bash":command}]);
+        return Ok(
+            serde_json::json!({"version":1,"hooks":{"userPromptSubmitted":steps,"agentStop":steps}}),
+        );
+    }
+    if provider == "hermes-hooks" {
+        return Ok(serde_json::json!({"hooks":{"post_llm_call":[{"command":command}]}}));
+    }
     if provider == "agy-hooks" {
         let steps = serde_json::json!([{"type":"command","command":command}]);
         return Ok(serde_json::json!({"warpai-journal":{"PreInvocation":steps,"Stop":steps}}));
@@ -400,6 +450,9 @@ fn hook_settings(provider: &str) -> Result<serde_json::Value> {
         }}));
     }
     let hooks = serde_json::json!([{"hooks":[{"type":"command","command":command}]}]);
+    if provider == "commandcode-hooks" {
+        return Ok(serde_json::json!({"hooks":{"SessionStart":hooks,"Stop":hooks}}));
+    }
     if provider == "gemini-hooks" {
         return Ok(serde_json::json!({"hooks":{"BeforeAgent":hooks,"AfterAgent":hooks}}));
     }
@@ -496,7 +549,46 @@ fn run_at(scope: Option<&str>) -> Result<()> {
     let action = args
         .next()
         .context("Use journal run <agent> [args...] or journal retry")?;
-    if action == "agy-hooks"
+    if action == "amp-plugin" || action == "opencode-plugin" {
+        let source = include_str!("plugins.mjs").replace("export function", "function");
+        let binary = serde_json::to_string(&env::current_exe()?)?;
+        println!("const WARPAI_BINARY = {binary};\n{source}");
+        if action == "amp-plugin" {
+            println!("export default function register(amp) {{ if (process.env.WARPAI_JOURNAL_PROVIDER === 'amp') ampJournal(amp); }}");
+        } else {
+            println!("export const WarpaiJournal = async ctx => process.env.WARPAI_JOURNAL_PROVIDER === 'opencode' ? openCodeJournal(ctx) : {{}};");
+        }
+        return Ok(());
+    }
+    if action == "grok-hooks" || action == "vibe-hooks" {
+        let config = hook_settings("trae-hooks")?;
+        let command = &config["hooks"]["Stop"][0]["hooks"][0]["command"];
+        if action == "grok-hooks" {
+            for event in ["UserPromptSubmit", "Stop"] {
+                println!(
+                    r#"[[hooks.{event}]]
+hooks = [{{ type = "command", command = {command} }}]"#
+                );
+            }
+        } else {
+            for event in ["pre_agent", "post_agent"] {
+                println!(
+                    r#"[[hooks]]
+name = "warpai-{event}"
+type = "{event}"
+command = {command}"#
+                );
+            }
+        }
+        return Ok(());
+    }
+    if action == "commandcode-hooks"
+        || action == "droid-hooks"
+        || action == "copilot-hooks"
+        || action == "goose-hooks"
+        || action == "hermes-hooks"
+        || action == "trae-hooks"
+        || action == "agy-hooks"
         || action == "codex-hooks"
         || action == "cursor-hooks"
         || action == "gemini-hooks"
@@ -690,6 +782,7 @@ fn prepare(
     save(&run.path().join("launch"), &launch)?;
     let mut child = Command::new(executable);
     child
+        .env("WARPAI_JOURNAL_PROVIDER", agent)
         .env(RUN, run.path().file_name().context("Missing launch name")?)
         .env("WARPAI_JOURNAL_BIN", env::current_exe()?);
     if matches!(agent, "claude" | "qoder" | "qoder-cn") {
@@ -708,8 +801,15 @@ fn prepare(
             child.arg("--settings").arg(settings.to_string());
         }
         child.args(args);
-    } else if matches!(agent, "pi" | "omp") {
-        child.env("WARPAI_JOURNAL_PROVIDER", agent);
+    } else if agent == "copilot" {
+        let plugin = directory(run.path(), "warpai-journal")?;
+        save(
+            &plugin.join("plugin.json"),
+            &serde_json::json!({"name":"warpai-journal","version":"1.0.0","hooks":"./hooks.json"}),
+        )?;
+        save(&plugin.join("hooks.json"), &hook_settings("copilot-hooks")?)?;
+        child.arg("--plugin-dir").arg(plugin).args(args);
+    } else if matches!(agent, "pi" | "omp" | "auggie") {
         let extension = run.path().join("journal.mjs");
         fs::write(&extension, include_str!("adapter.mjs"))?;
         child.arg("--extension").arg(extension).args(args);
@@ -749,6 +849,15 @@ fn prepare(
             "gemini-hooks"
         };
         eprintln!("Requires reviewed hooks from warpai journal {command}.");
+        child.args(args);
+    } else if matches!(agent, "amp" | "opencode") {
+        eprintln!("Requires reviewed plugin from warpai journal {agent}-plugin.");
+        child.args(args);
+    } else if matches!(
+        agent,
+        "droid" | "commandcode" | "hermes" | "vibe" | "trae" | "grok" | "goose"
+    ) {
+        eprintln!("Requires reviewed hooks from warpai journal {agent}-hooks.");
         child.args(args);
     } else if agent == "codex" {
         eprintln!(

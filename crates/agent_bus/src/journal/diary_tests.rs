@@ -62,5 +62,36 @@ fn only_authorized_prior_days_publish_once_and_retry_without_losing_the_overview
     let result = fs::read_to_string(&diary)?;
     assert!(result.contains("Summary of work") && result.contains("pi_2026-12-01.md"));
     generate(root, &state, today, |_, _| unreachable!())?;
+    enqueue(
+        &state,
+        &launch,
+        Turn {
+            session_id: "session".into(),
+            turn_id: "late".into(),
+            user: "late question".into(),
+            assistant: "late response".into(),
+        },
+        at + chrono::Duration::minutes(1),
+    )?;
+    reconcile(root, &state)?;
+    generate(root, &state, today, |_, prompt| {
+        assert!(prompt.contains("late response"));
+        Ok("Revised diary".into())
+    })?;
+    assert!(fs::read_to_string(&diary)?.contains("Revised diary"));
+    fs::write(&diary, "Personal edits")?;
+    enqueue(
+        &state,
+        &launch,
+        Turn {
+            session_id: "session".into(),
+            turn_id: "edit".into(),
+            user: "another".into(),
+            assistant: "answer".into(),
+        },
+        at + chrono::Duration::minutes(2),
+    )?;
+    assert!(reconcile(root, &state).is_err());
+    assert_eq!(fs::read_to_string(&diary)?, "Personal edits");
     Ok(())
 }

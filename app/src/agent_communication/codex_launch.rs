@@ -63,10 +63,7 @@ impl TerminalView {
         let agent = enum_iterator::all::<CLIAgent>().find(|a| {
             a.command_prefixes().iter().any(|alias| alias.eq_ignore_ascii_case(program))
         })?;
-        // Keep clients without a bundled event source on their native launch path.
-        if !matches!(agent, CLIAgent::Claude | CLIAgent::Codex | CLIAgent::Qoder |
-            CLIAgent::QoderCN | CLIAgent::DeepSeekHarness | CLIAgent::Pi | CLIAgent::OhMyPi |
-            CLIAgent::Gemini | CLIAgent::Antigravity | CLIAgent::CursorCli) {
+        if agent == CLIAgent::Unknown {
             return None;
         }
         let original = self.codex_original_command(event.command.trim()).to_owned();

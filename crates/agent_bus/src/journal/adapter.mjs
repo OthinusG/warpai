@@ -69,6 +69,28 @@ export function piJournal(pi, send = publish, omp = false) {
   });
 }
 
+export function auggieJournal(api, send = publish) {
+  const pending = new Map();
+  api.on("before_agent_start", (event, ctx) => {
+    if (ctx.role === "subagent") return;
+    const id = ctx.sessionManager.getSessionId();
+    pending.set(id, event.userPrompt ?? event.prompt);
+  });
+  api.on("agent_end", (event, ctx) => {
+    if (ctx.role === "subagent") return;
+    const id = ctx.sessionManager.getSessionId();
+    const user = pending.get(id);
+    pending.delete(id);
+    const last = event.messages?.at(-1);
+    if (!user || event.willRetry || last?.role !== "assistant" || last.stopReason !== "stop") return;
+    const entry = ctx.sessionManager.getBranch().at(-1);
+    if (entry?.type === "message" && entry.message.role === "assistant" && text(entry.message) === text(last)) {
+      send(id, entry.id, user, text(last));
+    }
+  });
+}
+
 export default function register(pi) {
+  if (process.env.WARPAI_JOURNAL_PROVIDER === "auggie") return auggieJournal(pi);
   piJournal(pi, publish, process.env.WARPAI_JOURNAL_PROVIDER === "omp");
 }

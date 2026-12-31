@@ -36,7 +36,7 @@ OSC is terminal output. Never open transcript_path or trust query, response,
 session_id or cwd from it. No listener means no structured session event in
 this module. MCP readiness alone is insufficient.
 
-## Experimental local launch · 2026-12-30
+## Experimental local launch · 2026-12-31
 
 Enable Agent Journal in Features. The local command dispatch path passes the
 consent generation for recognized interactive agent commands. It excludes
@@ -54,7 +54,27 @@ when enabled. These commands refer to the desktop binary, not Companion.
 | Cursor | Review `warpai journal cursor-hooks` for [Cursor hooks](https://cursor.com/docs/hooks). Require a matching generation and a completed stop. |
 | Gemini | Review `warpai journal gemini-hooks` for [BeforeAgent and AfterAgent](https://geminicli.com/docs/hooks/reference/). |
 | Antigravity | Review `warpai journal agy-hooks` for [PreInvocation and Stop](https://antigravity.google/docs/hooks/?tab=cli). Only a bounded suffix of the known UUID-specific CLI log is eligible. |
-| Other named providers | No built-in final-pair adapter. A cooperating source can call `"$WARPAI_JOURNAL_BIN" journal hook` with the PLAN.md contract over stdin (1 MiB maximum). |
+| Auggie | Temporary --extension. Pair before_agent_start with a successful agent_end and the final persisted branch entry. |
+| Copilot | Temporary [--plugin-dir](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/plugins-creating). Match [userPromptSubmitted and agentStop](https://docs.github.com/en/copilot/reference/hooks-reference) to session-state events. |
+| Amp | Review `warpai journal amp-plugin` and save as .amp/plugins/warpai-journal.ts in a trusted project. [Active thread start and done](https://ampcode.com/docs/customize/plugins) only. |
+| OpenCode | Review `warpai journal opencode-plugin` for .opencode/plugins/warpai-journal.js. Requires the [v1 plugin API](https://opencode.ai/docs/build/plugins/migrate-v1/), chat.message, message.updated and a root session lookup. |
+| Droid | Merge `warpai journal droid-hooks` in [Factory hook settings](https://docs.factory.ai/cli/configuration/hooks-guide). Match UserPromptSubmit, message ID and Stop. |
+| Command Code | Merge `warpai journal commandcode-hooks` in [hook settings](https://commandcode.ai/docs/hooks). Pin at SessionStart and advance after each committed Stop. |
+| Goose | Review `warpai journal goose-hooks` as hooks/hooks.json inside a [Goose plugin](https://goose-docs.ai/docs/guides/context-engineering/hooks/). |
+| Hermes | Merge `warpai journal hermes-hooks` under config.yaml using the [shell hook wire format](https://github.com/NousResearch/hermes-agent/blob/main/agent/shell_hooks/wire.py). Approve post_llm_call in Hermes. |
+| Vibe | Merge `warpai journal vibe-hooks` into hooks.toml. Match [pre_agent and post_agent](https://github.com/mistralai/mistral-vibe/blob/main/vibe/app_server/_hook_runner.py) by session and turn. |
+| Grok | Merge `warpai journal grok-hooks` into [Grok config.toml](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/10-hooks.md). |
+| Trae | Merge `warpai journal trae-hooks` in [CLI hook settings](https://docs.trae.cn/cli_hooks). Require a top-level prompt and Stop with a final reply. |
+
+Generate fragments on the machine that runs the agent using its own binary.
+For SSH or WSL replace `warpai` with the corresponding Companion command.
+Only enable a provider after reviewing its trust and disclosure settings.
+Once configured, launches and subsequent turns need no manual export.
+Copilot, Droid and Command Code require a pre-existing regular session file
+at the start hook in the standard home layout, with at most 1 MiB of new
+JSONL per turn. New sessions whose file appears later, log rotation, custom
+storage, interrupted multi-prompt intervals and incomplete records may skip
+capture. No fallback reads of other sessions are permitted.
 
 Existing --settings arguments skip the overlay. Generated hook fragments are
 for review and merging without replacing unrelated entries. No persistent
@@ -68,9 +88,15 @@ The private inbox and per-day checkpoints under ~/.config/warpai/library/.journa
 feed dated Journal, Diary and bounded diary-brief files. A writer lock covers
 replay and publication. Resolve an edit conflict using the recovery copy
 before running `warpai journal retry`. A pending conflict can delay other
-publications. No model receives excerpts. A narrative diary, full launch
-coverage, profile isolation and cross-platform vendor qualification
-are outstanding.
+publications. Diary initially contains a deterministic overview. Independently
+enable Write Diary with Claude Code or run `warpai journal diary claude`.
+The next launch or hook after a date change starts an isolated CLI worker.
+Only prior days are eligible. It sends source labels and up to 400 characters
+each of the first and last prompts and final answer per session, capped at
+64 KiB per day. Provider charges may apply. The worker needs bare-mode
+authentication. Failed days retain the local overview and can be retried
+with `warpai journal diary retry`. Disable future writes with `warpai journal
+diary off`. Revocation prevents publication but cannot recall submitted text.
 
 Isolated Rust tests exercise the registry writer with synthetic pairs.
 A subprocess smoke test used simulated Claude, Codex and generic producers.
@@ -82,14 +108,14 @@ These results do not qualify any installed CLI.
    desktop CI. Check replay, cross-project separation, day rollover, consent
    revocation, plaintext filtering and edit preservation. Fixtures assume
    trusted completed pairs and cannot qualify a vendor.
-2. Before wiring capture, demonstrate fresh and resumed sessions in disposable
+2. Before declaring vendor support, demonstrate fresh and resumed sessions in disposable
    profiles with a coexisting personal hook and a negative external run.
    Require a verified run channel, start cursor and stable completion marker.
-   Do not offer a recording switch until a source passes.
+   Keep experimental capture opt-in until qualification.
 3. Before shipping, exercise durable queue recovery, owner permissions,
    cross-window contention and native settings on all desktops per PLAN.md.
 
-## Proposed Companion journal v1 contract
+## Future optional import (outside guest capture)
 
 Negotiate journal_v1 independently. Absent capability, mismatched authenticated
 account, changed host key or WSL distro, and revoked guest consent all deny

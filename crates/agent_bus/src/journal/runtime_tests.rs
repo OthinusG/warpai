@@ -295,3 +295,138 @@ fn guest_route_consent_and_outputs_are_independent() -> Result<()> {
     assert!(current_generation(&wsl_state).is_some());
     Ok(())
 }
+
+#[test]
+fn paired_hooks_keep_only_the_current_root_reply() -> Result<()> {
+    use serde_json::json;
+    let dir = tempfile::tempdir()?;
+    let run = dir.path();
+    for (provider, start, stop) in [
+        (
+            "goose",
+            json!({"event":"UserPromptSubmit","session_id":"s","message":"question"}),
+            json!({"event":"Stop","session_id":"s","last_assistant_message":"answer"}),
+        ),
+        (
+            "trae",
+            json!({"hook_event_name":"UserPromptSubmit","session_id":"s","prompt":"question"}),
+            json!({"hook_event_name":"Stop","session_id":"s","stop_hook_active":false,"last_assistant_message":"answer"}),
+        ),
+        (
+            "grok",
+            json!({"hookEventName":"UserPromptSubmit","sessionId":"s","prompt":"question"}),
+            json!({"hookEventName":"Stop","sessionId":"s","stopHookActive":false,"lastAssistantMessage":"answer"}),
+        ),
+        (
+            "vibe",
+            json!({"hook_event_name":"pre_agent","session_id":"s","turn_id":"1","prompt":"question"}),
+            json!({"hook_event_name":"post_agent","session_id":"s","turn_id":"1","response_text":"answer"}),
+        ),
+    ] {
+        let accept =
+            |v: &serde_json::Value| direct::accept(provider, run, v.to_string().as_bytes());
+        assert!(accept(&stop)?.is_none());
+        assert!(accept(&start)?.is_none());
+        let mut child = stop.clone();
+        child["parent_session_id"] = json!("root");
+        assert!(accept(&child)?.is_none());
+        let mut other = stop.clone();
+        other[if provider == "grok" {
+            "sessionId"
+        } else {
+            "session_id"
+        }] = json!("other");
+        assert!(accept(&other)?.is_none());
+        let (pair, path) = accept(&stop)?.unwrap();
+        assert_eq!(
+            (pair.user.as_str(), pair.assistant.as_str()),
+            ("question", "answer")
+        );
+        fs::remove_file(path.unwrap())?;
+        assert!(accept(&stop)?.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn hermes_accepts_only_cli_replies_without_history() -> Result<()> {
+    use serde_json::json;
+    let dir = tempfile::tempdir()?;
+    let mut event = json!({"hook_event_name":"post_llm_call","session_id":"s","extra":{"platform":"cli","task_id":"t","turn_id":"turn","user_message":"question","assistant_response":"answer","conversation_history":["private"]}});
+    let (pair, path) = direct::accept("hermes", dir.path(), &serde_json::to_vec(&event)?)?.unwrap();
+    assert!(path.is_none());
+    assert_eq!(
+        (pair.user.as_str(), pair.assistant.as_str()),
+        ("question", "answer")
+    );
+    event["extra"]["platform"] = json!("subagent");
+    assert!(direct::accept("hermes", dir.path(), &serde_json::to_vec(&event)?)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn bounded_sources_ignore_history_nested_replies_and_unrelated_files() -> Result<()> {
+    use serde_json::json;
+    use std::io::Write;
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    for (provider, relative) in [
+        ("droid", ".factory/sessions/project/s.jsonl"),
+        ("commandcode", ".commandcode/projects/project/s.jsonl"),
+        ("copilot", ".copilot/session-state/s/events.jsonl"),
+    ] {
+        let path = home.join(relative);
+        fs::create_dir_all(path.parent().unwrap())?;
+        let mut log = File::create(&path)?;
+        writeln!(log, "invalid historical content")?;
+        let start = match provider {
+            "copilot" => json!({"sessionId":"s","prompt":"question"}),
+            "commandcode" => {
+                json!({"hook_event_name":"SessionStart","session_id":"s","transcript_path":path})
+            }
+            _ => {
+                json!({"hook_event_name":"UserPromptSubmit","session_id":"s","message_id":"id","transcript_path":path,"prompt":"question"})
+            }
+        };
+        let mut stop = start.clone();
+        if provider == "copilot" {
+            stop = json!({"sessionId":"s","stopReason":"end_turn"});
+        } else {
+            stop["hook_event_name"] = json!("Stop");
+        }
+        let accept =
+            |e: &serde_json::Value| suffix::accept(home, provider, home, e.to_string().as_bytes());
+        assert!(accept(&start)?.is_none());
+        assert!(accept(&stop)?.is_none());
+        if provider == "copilot" {
+            writeln!(
+                log,
+                r#"{{"type":"assistant.message","data":{{"content":"answer"}}}}"#
+            )?;
+            writeln!(
+                log,
+                r#"{{"type":"assistant.message","data":{{"parentToolCallId":"child","content":"excluded"}}}}"#
+            )?;
+        } else {
+            writeln!(
+                log,
+                r#"{{"type":"message","message":{{"role":"user","content":"question"}}}}"#
+            )?;
+            writeln!(
+                log,
+                r#"{{"type":"message","message":{{"role":"assistant","content":[{{"type":"thinking","text":"excluded"}},{{"type":"text","text":"answer"}}]}}}}"#
+            )?;
+            let mut invalid = stop.clone();
+            invalid["transcript_path"] = json!(home.join("s.jsonl"));
+            assert!(accept(&invalid).is_err());
+        }
+        let (pair, _) = accept(&stop)?.unwrap();
+        assert_eq!(
+            (pair.user.as_str(), pair.assistant.as_str()),
+            ("question", "answer")
+        );
+        writeln!(log, r#"{{"sessionId":"different"}}"#)?;
+        assert!(accept(&stop).is_err());
+    }
+    Ok(())
+}

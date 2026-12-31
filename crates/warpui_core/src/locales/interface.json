@@ -1123,9 +1123,9 @@
     "实验性启动适配器支持 Claude、DSH TUI、Qoder、QoderCN、Pi 和 oh-my-pi。Codex、Gemini、Cursor 和 Antigravity 需要审核并配置钩子。",
     "實驗性啟動轉接器支援 Claude、DSH TUI、Qoder、QoderCN、Pi 和 oh-my-pi。Codex、Gemini、Cursor 和 Antigravity 需要審核並設定掛鉤。"
   ],
-  "No automatic final reply source for Amp, Droid, OpenCode, Copilot, Auggie, Goose, Hermes, Vibe, Grok, Command Code or Trae.": [
-    "尚无法自动获取以下智能体的最终回复：Amp、Droid、OpenCode、Copilot、Auggie、Goose、Hermes、Vibe、Grok、Command Code、Trae。",
-    "尚無法自動取得以下智慧體的最終回覆：Amp、Droid、OpenCode、Copilot、Auggie、Goose、Hermes、Vibe、Grok、Command Code、Trae。"
+  "Auggie and Copilot use launch extensions. Review plugins for Amp and OpenCode, or hooks for Droid, Goose, Hermes, Vibe, Grok, Command Code and Trae. SSH and WSL require separate guest consent.": [
+    "Auggie 和 Copilot 使用启动时扩展。请审核 Amp 和 OpenCode 插件，或 Droid、Goose、Hermes、Vibe、Grok、Command Code 和 Trae 的钩子。SSH 和 WSL 需要在各自的远端环境中单独授权。",
+    "Auggie 和 Copilot 使用啟動時擴充功能。請審核 Amp 和 OpenCode 外掛程式，或 Droid、Goose、Hermes、Vibe、Grok、Command Code 和 Trae 的掛鉤。SSH 和 WSL 需要在各自的遠端環境中單獨授權。"
   ],
   "Agent communication": [
     "智能体通信",
