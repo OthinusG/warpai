@@ -57,7 +57,7 @@ when enabled. These commands refer to the desktop binary, not Companion.
 | Auggie | Temporary --extension. Pair before_agent_start with a successful agent_end and the final persisted branch entry. |
 | Copilot | Temporary [--plugin-dir](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/plugins-creating). Match [userPromptSubmitted and agentStop](https://docs.github.com/en/copilot/reference/hooks-reference) to session-state events. |
 | Amp | Review `warpai journal amp-plugin` and save as .amp/plugins/warpai-journal.ts in a trusted project. [Active thread start and done](https://ampcode.com/docs/customize/plugins) only. |
-| OpenCode | Review `warpai journal opencode-plugin` for .opencode/plugins/warpai-journal.js. Requires the [v1 plugin API](https://opencode.ai/docs/build/plugins/migrate-v1/), chat.message, message.updated and a root session lookup. |
+| OpenCode | Review `warpai journal opencode-plugin` for .opencode/plugins/warpai-journal.js. Uses the [v2 plugin API](https://opencode.ai/docs/build/plugins/migrate-v1/), matching inbox delivery, visible text, step stop and execution success. Use `opencode-v1-plugin` for chat.message and message.updated clients. |
 | Droid | Merge `warpai journal droid-hooks` in [Factory hook settings](https://docs.factory.ai/cli/configuration/hooks-guide). Match UserPromptSubmit, message ID and Stop. |
 | Command Code | Merge `warpai journal commandcode-hooks` in [hook settings](https://commandcode.ai/docs/hooks). Pin at SessionStart and advance after each committed Stop. |
 | Goose | Review `warpai journal goose-hooks` as hooks/hooks.json inside a [Goose plugin](https://goose-docs.ai/docs/guides/context-engineering/hooks/). |

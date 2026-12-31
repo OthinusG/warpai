@@ -167,6 +167,11 @@ jobs:
           trap 'sudo kill "$(cat "$fixture_dir/sshd.pid")"; rm -rf "$fixture_dir"' EXIT
           export WARP_TEST_COMPANION_PATH="$PWD/target/debug/warpai-companion"
           ssh -F "$WARP_TEST_SSH_CONFIG" warpai-test "bash -s -- '$WARP_TEST_COMPANION_PATH' ssh" < script/verify-guest-journal.sh
+          export WARP_TEST_JOURNAL_ROUTE=ssh
+          export WARP_TEST_JOURNAL_AGENT="$fixture_dir/claude"
+          install -m 700 script/fixture-journal-agent.sh "$WARP_TEST_JOURNAL_AGENT"
+          ssh -F "$WARP_TEST_SSH_CONFIG" warpai-test "'$WARP_TEST_COMPANION_PATH' journal enable"
+          cargo test -p warp-agent-bus --test journal_guest --locked -- --ignored
           if ! python3 - <<'PY'
           import os, subprocess
           from pathlib import Path

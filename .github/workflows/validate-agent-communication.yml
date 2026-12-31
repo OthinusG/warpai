@@ -316,15 +316,21 @@ jobs:
           set -euo pipefail
           GITHUB_ACTIONS=true bash script/verify-wsl-workspace.sh
           runuser -u warpai-test -- bash -s -- /home/warpai-test/.config/warpai/wsl/bin/warpai-wsl-companion wsl < script/verify-guest-journal.sh
+          install -o warpai-test -m 700 script/fixture-journal-agent.sh /home/warpai-test/claude
+          runuser -u warpai-test -- /home/warpai-test/.config/warpai/wsl/bin/warpai-wsl-companion journal enable
       - name: Verify native Windows-to-WSL workspace
         if: ${{ inputs.wsl_acceptance }}
         shell: pwsh
         env:
           WARP_TEST_WSL_DISTRIBUTION: Ubuntu-22.04
           WARP_TEST_WSL_USER: warpai-test
+          WARP_TEST_JOURNAL_ROUTE: wsl
+          WARP_TEST_JOURNAL_AGENT: /home/warpai-test/claude
           WARP_TEST_WSL_ROOT: /home/warpai-test/project spaces 多语言
           WARP_TEST_WSL_COMPANION: /home/warpai-test/.config/warpai/wsl/bin/warpai-wsl-companion
         run: |
+          cargo test -p warp-agent-bus --test journal_guest --locked -- --ignored
+          if ($LASTEXITCODE -ne 0) { throw 'Bound WSL journal acceptance failed' }
           cargo test -p warp-agent-bus --test wsl_workspace --locked -- --ignored --nocapture --test-threads=1
           if ($LASTEXITCODE -ne 0) { throw 'Real WSL workspace acceptance failed' }
       - name: Build Windows native review executable

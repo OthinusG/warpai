@@ -95,3 +95,36 @@ fn only_authorized_prior_days_publish_once_and_retry_without_losing_the_overview
     assert_eq!(fs::read_to_string(&diary)?, "Personal edits");
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn diary_process_uses_stdin_without_tools_history_or_nested_hooks() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir()?;
+    let executable = dir.path().join("fixture claude");
+    fs::write(
+        &executable,
+        r#"#!/bin/sh
+set -eu
+test "$1" = -p
+test "$2" = --bare
+test "$3" = --tools
+test -z "$4"
+test "$5" = --strict-mcp-config
+test "$6" = --mcp-config
+test "$7" = '{"mcpServers":{}}'
+test "$8" = --no-session-persistence
+test "$9" = --output-format
+test "${10}" = text
+test "$#" = 10
+test -z "${WARPAI_JOURNAL_RUN:-}"
+test -z "${WARPAI_JOURNAL_BIN:-}"
+test "$(cat)" = "redacted fixture"
+printf 'generated entry'
+"#,
+    )?;
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
+    assert_eq!(claude(&executable, "redacted fixture")?, "generated entry");
+    assert!(claude(&executable, "unexpected").is_err());
+    Ok(())
+}

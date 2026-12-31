@@ -225,3 +225,11 @@ of process IDs and reattachment generations.
 4. Verify the remaining native providers against structured completion sources.
    Never synthesize a completed pair from terminal state or tool output.
    Exercise adapter fixtures, both native build modes, SSH and WSL on CI.
+
+### CI follow-up for bac6cc6d8
+
+The handshake assertion in companion_tests.rs omitted journal_v1. Update
+both exact capability fixtures and compile the WSL test connection only on
+Windows. Follow fix-errors for diagnostics. Verify on the cached desktop and
+Companion workflows, including bound SSH and WSL terminals and Diary stdin.
+Re-run cancelled macOS jobs separately if runner capacity is limited.

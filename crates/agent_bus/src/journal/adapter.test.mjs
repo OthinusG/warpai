@@ -85,3 +85,36 @@ test("Auggie commits visible text from a settled root branch", () => {
   }
   assert.deepEqual(calls,[["root","id","question","answer"]]);
 });
+
+import { openCodeV2Journal } from "./plugins.mjs";
+
+test("OpenCode v2 needs live delivery, a finished text step and successful execution", async () => {
+  let submit;
+  const calls = [];
+  let done;
+  const drained = new Promise(resolve => { done = resolve; });
+  const sessionID = "root";
+  const step = {sessionID,assistantMessageID:"assistant"};
+  const dispose = await openCodeV2Journal({
+    session: {
+      hook: async (name, fn) => { assert.equal(name,"prompt"); submit = fn; },
+      get: async () => ({id:sessionID}),
+    },
+    event: { async *subscribe() {
+      try {
+        for (const end of ["interrupted","failed","succeeded"]) {
+          await submit({sessionID,messageID:end,prompt:{text:"question"}});
+          yield {type:"session.inbox.delivered",data:{sessionID,inboxID:end}};
+          yield {type:"session.step.started",data:step};
+          yield {type:"session.reasoning.ended",data:{...step,text:"hidden"}};
+          yield {type:"session.text.ended",data:{...step,ordinal:1,text:"answer"}};
+          yield {type:"session.step.ended",data:{...step,finish:"stop"}};
+          yield {type:"session.execution."+end,data:{sessionID}};
+        }
+      } finally { done(); }
+    }},
+  },(...args)=>calls.push(args));
+  await drained;
+  dispose();
+  assert.deepEqual(calls,[["root","succeeded","question","answer"]]);
+});

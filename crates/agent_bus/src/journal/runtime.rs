@@ -549,12 +549,14 @@ fn run_at(scope: Option<&str>) -> Result<()> {
     let action = args
         .next()
         .context("Use journal run <agent> [args...] or journal retry")?;
-    if action == "amp-plugin" || action == "opencode-plugin" {
+    if action == "amp-plugin" || action == "opencode-plugin" || action == "opencode-v1-plugin" {
         let source = include_str!("plugins.mjs").replace("export function", "function");
         let binary = serde_json::to_string(&env::current_exe()?)?;
         println!("const WARPAI_BINARY = {binary};\n{source}");
         if action == "amp-plugin" {
             println!("export default function register(amp) {{ if (process.env.WARPAI_JOURNAL_PROVIDER === 'amp') ampJournal(amp); }}");
+        } else if action == "opencode-plugin" {
+            println!("export default {{ id: 'warpai-journal', setup: ctx => process.env.WARPAI_JOURNAL_PROVIDER === 'opencode' ? openCodeV2Journal(ctx) : undefined }};");
         } else {
             println!("export const WarpaiJournal = async ctx => process.env.WARPAI_JOURNAL_PROVIDER === 'opencode' ? openCodeJournal(ctx) : {{}};");
         }

@@ -65,3 +65,57 @@ export function openCodeJournal({ client }, send = publish) {
     },
   };
 }
+
+// V2 streams text and reasoning separately. Wait for the execution result after the final step.
+export async function openCodeV2Journal(ctx, send = publish) {
+  const controller = new AbortController();
+  const pending = new Map();
+  await ctx.session.hook("prompt", async ({ sessionID, messageID, prompt }) => {
+    pending.delete(sessionID);
+    if (!messageID || !prompt.text?.trim()) return;
+    try {
+      const session = await ctx.session.get({sessionID});
+      if (session.id === sessionID && !session.parentID) {
+        pending.set(sessionID, { id: messageID, prompt: prompt.text });
+      }
+    } catch {
+      console.error("Warpai Journal could not verify this session.");
+    }
+  });
+  const consume = async () => {
+    for await (const { type, data } of ctx.event.subscribe({ signal: controller.signal })) {
+      const id = data?.sessionID;
+      const turn = pending.get(id);
+      if (!turn) continue;
+      if (type === "session.inbox.delivered") {
+        if (data.inboxID !== turn.id) pending.delete(id);
+        else turn.live = true;
+      } else if (["session.inbox.cancelled", "session.execution.interrupted", "session.execution.failed", "session.deleted"].includes(type)) {
+        pending.delete(id);
+      } else if (!turn.live) {
+        continue;
+      } else if (type === "session.step.started") {
+        turn.step = data.assistantMessageID;
+        turn.text = new Map();
+        turn.complete = false;
+      } else if (type === "session.execution.succeeded") {
+        pending.delete(id);
+        if (!turn.complete) continue;
+        const answer = [...turn.text].sort(([a], [b]) => a - b).map(([, value]) => value).join("\n");
+        if (answer.trim()) send(id, turn.id, turn.prompt, answer);
+      } else if (turn.step && turn.step === data.assistantMessageID) {
+        if (type === "session.text.ended" && typeof data.text === "string") {
+          turn.text.set(data.ordinal, data.text);
+        } else if (type === "session.step.ended") {
+          turn.complete = data.finish === "stop";
+        } else if (type === "session.step.failed") {
+          turn.complete = false;
+        }
+      }
+    }
+  };
+  void consume().catch(() => {
+    if (!controller.signal.aborted) console.error("Warpai Journal subscription stopped.");
+  });
+  return () => controller.abort();
+}
