@@ -1666,7 +1666,7 @@ impl Terminals {
             }
             let executable = std::env::current_exe().map_err(path_error)?;
             let mut arguments = vec![
-                "--bound-agent".into(),
+                (if tasks.wsl_scope { "--bound-agent-wsl" } else { "--bound-agent" }).into(),
                 program.clone(),
                 request.executable.clone(),
             ];

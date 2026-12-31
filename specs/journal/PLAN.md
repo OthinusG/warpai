@@ -204,3 +204,24 @@ of process IDs and reattachment generations.
 - oh-my-pi uses the active UI prompt and final agent_end branch cursor.
 - Keep ordinary commands without a bundled source native. The explicit run
   command remains available for cooperating adapters under the same switch.
+
+## 2026-12-31 delivery contract
+
+1. Share projection, consent, event filters, queue and launch overlays in the
+   existing native Agent Bus library. Verify desktop aliases against the shared
+   provider registry. No guest parsing of desktop paths or settings.
+2. Companion exposes journal_v1. An authenticated owner runs
+   `journal enable` in the guest and can revoke with `journal disable`.
+   Keep SSH and WSL storage below separate owner-private library roots. Bind
+   managed capture only after the existing broker fence and bridge succeed.
+   Preserve vendor executable, cwd, argv, relay and exit status. Never copy
+   guest content to the desktop implicitly. Test isolation and revocation.
+3. Explicit `journal diary claude` consent authorizes sending only bounded
+   redacted prior-day material to that installed CLI. Use isolated working
+   directory, no tools or MCP, no nested journal capture. Trigger on startup
+   and completed turns. Lock per account/route, checkpoint input digest, retry
+   failed days and preserve manual edits. `journal diary off` revokes the grant.
+   Test failure, replay, late arrivals, limits, cancellation and output hygiene.
+4. Verify the remaining native providers against structured completion sources.
+   Never synthesize a completed pair from terminal state or tool output.
+   Exercise adapter fixtures, both native build modes, SSH and WSL on CI.

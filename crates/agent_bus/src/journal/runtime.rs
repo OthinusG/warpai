@@ -1,14 +1,18 @@
+use super::claude_journal::HookRun;
 use super::*;
-use crate::terminal::cli_agent::CLIAgent;
-use crate::terminal::cli_agent_sessions::claude_journal::HookRun;
 use anyhow::{ensure, Context, Result};
 use regex::Regex;
 use std::env;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::LazyLock;
+
+#[path = "diary.rs"]
+mod diary;
+pub use diary::{diary_enabled, set_diary};
 
 #[path = "antigravity.rs"]
 mod antigravity;
@@ -186,8 +190,7 @@ fn publish_turn(root: &Path, state: &Path, path: &Path) -> Result<()> {
     let target = day.journal.days.entry(date).or_default();
     for (provider, sessions) in sources {
         ensure!(
-            enum_iterator::all::<CLIAgent>()
-                .any(|a| a != CLIAgent::Unknown && a.command_prefix() == provider),
+            PROGRAMS.iter().any(|aliases| aliases[0] == provider),
             "Invalid provider"
         );
         let dest = target.entry(provider).or_default();
@@ -403,13 +406,13 @@ fn hook_settings(provider: &str) -> Result<serde_json::Value> {
     Ok(serde_json::json!({"hooks":{"UserPromptSubmit":hooks, "Stop":hooks}}))
 }
 
-pub(crate) fn library() -> Result<PathBuf> {
+pub fn library() -> Result<PathBuf> {
     let home = dirs::home_dir().context("Missing home directory")?;
     let config = directory(&directory(&home, ".config")?, "warpai")?;
     directory(&config, "library")
 }
 
-pub(crate) fn generation() -> Option<String> {
+pub fn generation() -> Option<String> {
     current_generation(&dirs::home_dir()?.join(".config/warpai/library/.journal"))
 }
 
@@ -419,7 +422,7 @@ fn current_generation(state: &Path) -> Option<String> {
     uuid::Uuid::parse_str(&id).ok().map(|id| id.to_string())
 }
 
-pub(crate) fn set_enabled(enabled: bool) -> Result<()> {
+pub fn set_enabled(enabled: bool) -> Result<()> {
     let state = directory(&library()?, ".journal")?;
     change_consent(&state, enabled)
 }
@@ -462,7 +465,33 @@ fn discard_staged(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn run() -> Result<()> {
+pub fn run() -> Result<()> {
+    run_at(None)
+}
+
+pub fn guest_run() -> Result<()> {
+    let wsl = match env::var("WARPAI_JOURNAL_GUEST").as_deref() {
+        Ok("ssh") => false,
+        Ok("wsl") => true,
+        Ok(_) => anyhow::bail!("Unrecognized journal route"),
+        Err(_) => {
+            env::var_os("SSH_CONNECTION").is_none()
+                && (cfg!(feature = "wsl_companion") || env::var_os("WSL_DISTRO_NAME").is_some())
+        }
+    };
+    run_at(Some(if wsl { "wsl" } else { "ssh" }))
+}
+
+fn scope_root(scope: Option<&str>) -> Result<PathBuf> {
+    let root = library()?;
+    match scope {
+        None => Ok(root),
+        Some("ssh" | "wsl") => directory(&root, scope.unwrap()),
+        _ => anyhow::bail!("Invalid journal scope"),
+    }
+}
+
+fn run_at(scope: Option<&str>) -> Result<()> {
     let mut args = env::args_os().skip(2);
     let action = args
         .next()
@@ -478,41 +507,78 @@ pub(crate) fn run() -> Result<()> {
         );
         return Ok(());
     }
-    if action == "hook" && (env::var_os(RUN).is_none() || generation().is_none()) {
+    if action == "hook" && env::var_os(RUN).is_none() {
+        return Ok(());
+    }
+    let root = scope_root(scope)?;
+    let state = directory(&root, ".journal")?;
+    if action == "diary-worker" {
+        return diary::run(&root, &state);
+    }
+    if action == "diary" {
+        match args.next().and_then(|a| a.into_string().ok()).as_deref() {
+            Some("claude") => {
+                diary::configure(&state, true)?;
+                diary::trigger(&state, scope);
+                return Ok(());
+            }
+            Some("off") => return diary::configure(&state, false),
+            Some("retry") => return diary::run(&root, &state),
+            _ => anyhow::bail!("Use diary claude, diary off or diary retry"),
+        }
+    }
+    if action == "status" {
+        println!(
+            "journal_v1 {} {}",
+            scope.unwrap_or("local"),
+            if current_generation(&state).is_some() {
+                "enabled"
+            } else {
+                "disabled"
+            }
+        );
+        return Ok(());
+    }
+    if action == "enable" || action == "disable" {
+        return change_consent(&state, action == "enable");
+    }
+    if action == "hook" && current_generation(&state).is_none() {
         return Ok(());
     }
     ensure!(
         action == "retry" || action == "hook" || action == "run" || action == "launch",
         "Unknown journal action"
     );
-    if action == "run" || action == "launch" {
+    if scope.is_none() && (action == "run" || action == "launch") {
         ensure!(
             env::var("WARP_IS_LOCAL_SHELL_SESSION").as_deref() == Ok("1")
                 && env::var_os("WARP_IS_SSH").is_none(),
             "Launch from a local Warpai terminal"
         );
     }
-    let generation = generation().context("Enable Agent Journal in Settings first")?;
+    let generation = current_generation(&state)
+        .context("Enable Agent Journal on this account and route first")?;
     if action == "launch" {
         ensure!(
             args.next().as_deref() == Some(std::ffi::OsStr::new(&generation)),
             "Journal consent changed"
         );
     }
-    let root = library()?;
-    let state = directory(&root, ".journal")?;
     if action == "hook" {
         let mut bytes = Vec::new();
         io::stdin().take(LIMIT + 1).read_to_end(&mut bytes)?;
         ensure!(bytes.len() as u64 <= LIMIT, "Oversized journal event");
         let _writer = lock(&state)?;
-        return hook(&root, &state, &env::var(RUN)?, &bytes)
-            .map_err(|_| anyhow::anyhow!("Journal hook failed"));
+        hook(&root, &state, &env::var(RUN)?, &bytes)
+            .map_err(|_| anyhow::anyhow!("Journal hook failed"))?;
+        drop(_writer);
+        diary::trigger(&state, scope);
+        return Ok(());
     }
     {
         let _writer = lock(&state)?;
         ensure!(
-            self::generation().as_ref() == Some(&generation),
+            current_generation(&state).as_ref() == Some(&generation),
             "Journal consent changed"
         );
         if let Err(err) = reconcile(&root, &state) {
@@ -524,40 +590,109 @@ pub(crate) fn run() -> Result<()> {
             );
         }
     }
+    diary::trigger(&state, scope);
     if action == "retry" {
         return Ok(());
     }
 
     let program = args.next().context("Missing agent")?;
-    let agent = enum_iterator::all::<CLIAgent>()
-        .find(|a| {
-            a.command_prefixes()
-                .iter()
-                .any(|alias| alias.eq_ignore_ascii_case(program.to_str().unwrap_or_default()))
-        })
-        .context("Unrecognized agent")?;
+    let agent = provider(&program).context("Unrecognized agent")?;
+    let (mut child, _lease) = prepare(&state, generation, agent, &program, &program, args)?;
+    if let Some(route) = scope {
+        child.env("WARPAI_JOURNAL_GUEST", route);
+    }
+    eprintln!("Journal stores visible turns as plaintext on this account.");
+    let status = child.status()?;
+    ensure!(status.success(), "Agent exited with {status}");
+    Ok(())
+}
+
+fn provider(program: &OsStr) -> Option<&'static str> {
+    let value = program.to_str()?;
+    PROGRAMS
+        .iter()
+        .find(|names| names.iter().any(|n| n.eq_ignore_ascii_case(value)))
+        .map(|names| names[0])
+}
+
+pub(crate) struct Lease {
+    _active: File,
+    _run: tempfile::TempDir,
+}
+
+pub(crate) fn prepare_guest(
+    route: &str,
+    name: &str,
+    exe: &Path,
+    args: &[OsString],
+) -> Result<Option<(Command, Lease)>> {
+    let Some(agent) = provider(OsStr::new(name)) else {
+        return Ok(None);
+    };
+    let home = dirs::home_dir().context("Missing guest home")?;
+    if !matches!(route, "ssh" | "wsl")
+        || !home
+            .join(".config/warpai/library")
+            .join(route)
+            .join(".journal/enabled")
+            .is_file()
+    {
+        return Ok(None);
+    }
+    let root = scope_root(Some(route))?;
+    let state = directory(&root, ".journal")?;
+    let Some(generation) = current_generation(&state) else {
+        return Ok(None);
+    };
+    {
+        let _writer = lock(&state)?;
+        if current_generation(&state).as_ref() != Some(&generation) {
+            return Ok(None);
+        }
+        if reconcile(&root, &state).is_err() {
+            eprintln!("Guest journal has pending work");
+        }
+    }
+    diary::trigger(&state, Some(route));
+    let (mut child, lease) = prepare(
+        &state,
+        generation,
+        agent,
+        OsStr::new(name),
+        exe.as_os_str(),
+        args.iter().cloned(),
+    )?;
+    child.env("WARPAI_JOURNAL_GUEST", route);
+    Ok(Some((child, lease)))
+}
+
+fn prepare(
+    state: &Path,
+    generation: String,
+    agent: &str,
+    program: &OsStr,
+    executable: &OsStr,
+    args: impl Iterator<Item = OsString>,
+) -> Result<(Command, Lease)> {
     let project = env::current_dir()?;
     let launch = Launch {
         generation,
-        provider: agent.command_prefix().into(),
+        provider: agent.into(),
         project: project
             .to_str()
             .context("Unsupported project path")?
             .to_owned(),
     };
     ensure!(!sensitive(&launch.project), "Sensitive project path");
-    let run = tempfile::Builder::new().prefix("run-").tempdir_in(&state)?;
+    let run = tempfile::Builder::new().prefix("run-").tempdir_in(state)?;
     let active = File::create(run.path().join("active"))?;
     active.lock()?;
     save(&run.path().join("launch"), &launch)?;
-    let mut child = Command::new(&program);
+    let mut child = Command::new(executable);
     child
         .env(RUN, run.path().file_name().context("Missing launch name")?)
         .env("WARPAI_JOURNAL_BIN", env::current_exe()?);
-    if matches!(
-        agent,
-        CLIAgent::Claude | CLIAgent::Qoder | CLIAgent::QoderCN
-    ) {
+    if matches!(agent, "claude" | "qoder" | "qoder-cn") {
         let args: Vec<_> = args.collect();
         if args
             .iter()
@@ -565,20 +700,20 @@ pub(crate) fn run() -> Result<()> {
         {
             eprintln!("Journal skipped to preserve existing agent settings.");
         } else {
-            let mut settings = hook_settings(agent.command_prefix())?;
-            if agent != CLIAgent::Claude {
+            let mut settings = hook_settings(agent)?;
+            if agent != "claude" {
                 let end = settings["hooks"]["Stop"].clone();
                 settings["hooks"]["QueryEnd"] = end;
             }
             child.arg("--settings").arg(settings.to_string());
         }
         child.args(args);
-    } else if matches!(agent, CLIAgent::Pi | CLIAgent::OhMyPi) {
-        child.env("WARPAI_JOURNAL_PROVIDER", agent.command_prefix());
+    } else if matches!(agent, "pi" | "omp") {
+        child.env("WARPAI_JOURNAL_PROVIDER", agent);
         let extension = run.path().join("journal.mjs");
         fs::write(&extension, include_str!("adapter.mjs"))?;
         child.arg("--extension").arg(extension).args(args);
-    } else if agent == CLIAgent::DeepSeekHarness {
+    } else if agent == "dsh" {
         let args: Vec<_> = args.collect();
         let prefix = match args.first().and_then(|s| s.to_str()) {
             Some("--profile") if args.get(1).is_some_and(|v| v == "tui") => Some(2),
@@ -605,20 +740,17 @@ pub(crate) fn run() -> Result<()> {
         } else {
             child.args(args);
         }
-    } else if matches!(
-        agent,
-        CLIAgent::CursorCli | CLIAgent::Gemini | CLIAgent::Antigravity
-    ) {
-        let command = if agent == CLIAgent::Antigravity {
+    } else if matches!(agent, "agent" | "gemini" | "agy") {
+        let command = if agent == "agy" {
             "agy-hooks"
-        } else if agent == CLIAgent::CursorCli {
+        } else if agent == "agent" {
             "cursor-hooks"
         } else {
             "gemini-hooks"
         };
         eprintln!("Requires reviewed hooks from warpai journal {command}.");
         child.args(args);
-    } else if agent == CLIAgent::Codex {
+    } else if agent == "codex" {
         eprintln!(
             "Requires trusted UserPromptSubmit and Stop hooks from warpai journal codex-hooks."
         );
@@ -627,12 +759,13 @@ pub(crate) fn run() -> Result<()> {
         eprintln!("Recording requires an agent adapter that invokes the Warpai journal hook.");
         child.args(args);
     }
-    eprintln!("Journal stores visible turns as local plaintext in ~/.config/warpai/library.");
-    let status = child.status()?;
-    drop(active);
-    run.close()?;
-    ensure!(status.success(), "Agent exited with {status}");
-    Ok(())
+    Ok((
+        child,
+        Lease {
+            _active: active,
+            _run: run,
+        },
+    ))
 }
 
 #[cfg(test)]

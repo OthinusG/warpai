@@ -77,7 +77,14 @@ pub(crate) async fn run() {
             }
             return;
         }
-        Some("--bound-agent") => {
+        Some("journal") => {
+            if warp_agent_bus::journal::guest_run().is_err() {
+                eprintln!("Guest journal command failed");
+                std::process::exit(1);
+            }
+            return;
+        }
+        Some(mode @ ("--bound-agent" | "--bound-agent-wsl")) => {
             let result = async {
                 let mut arguments = std::env::args_os().skip(2);
                 let program = arguments
@@ -114,7 +121,8 @@ pub(crate) async fn run() {
                 } else {
                     Default::default()
                 };
-                warp_agent_bus::session::launch(
+                warp_agent_bus::session::launch_guest(
+                    if mode == "--bound-agent-wsl" { "wsl" } else { "ssh" },
                     &warp_agent_bus::session::NativeLaunch {
                         program,
                         executable,

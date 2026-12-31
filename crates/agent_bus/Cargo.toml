@@ -25,6 +25,7 @@ rmcp = { workspace = true, features = ["server", "transport-io"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
+shell-words = "1.1.0"
 subtle = "=2.6.1"
 schemars.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util", "io-std", "process", "signal"] }

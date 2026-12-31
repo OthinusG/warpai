@@ -2,8 +2,37 @@
 //! OSC notifications must never be converted directly into these records.
 #[cfg(not(target_family = "wasm"))]
 mod runtime;
+pub(crate) use runtime::prepare_guest;
 #[cfg(not(target_family = "wasm"))]
-pub(crate) use runtime::{generation, library, run, set_enabled};
+pub use runtime::{diary_enabled, generation, guest_run, library, run, set_diary, set_enabled};
+mod claude_journal;
+
+pub const PROGRAMS: &[&[&str]] = &[
+    &["claude"],
+    &["gemini"],
+    &["codex"],
+    &["amp"],
+    &["droid"],
+    &["opencode"],
+    &["copilot"],
+    &["pi"],
+    &["omp"],
+    &["auggie"],
+    &["agent", "cursor-agent"],
+    &["goose"],
+    &["hermes", "hermes-agent"],
+    &["vibe", "vibe-acp"],
+    &["agy"],
+    &["grok"],
+    &["dsh", "dsh-tui"],
+    #[cfg(windows)]
+    &["commandcode"],
+    #[cfg(not(windows))]
+    &["commandcode", "cmd"],
+    &["qoder", "qodercli", "qoder-cli"],
+    &["qoder-cn", "qodercn", "qoderclicn"],
+    &["trae", "traecn", "trae-cli", "traecn-cli", "traecli"],
+];
 
 use chrono::{DateTime, FixedOffset, NaiveDate};
 use serde::{Deserialize, Serialize};

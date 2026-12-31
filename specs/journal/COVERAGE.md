@@ -114,3 +114,12 @@ and coexistence with personal hooks remain open.
 Without a signed-in disposable profile, Claude reached submit but not Stop.
 Codex exec and QoderCN print exited before a completed turn. The DSH tui
 profile was unavailable. No personal credentials or transcripts were used.
+
+### Guest command contract
+
+The Companion advertises journal_v1 for guest-side capture. Guest consent
+belongs to the account running the verified Companion and its SSH or WSL
+route. The command set is journal enable, disable, status, retry, run and
+diary. Use the matching installed guest binary. No new network endpoint,
+desktop transfer, or remote permission inherited from a desktop is implied.
+Unconfirmed routes and older binaries have no automatic capture entitlement.

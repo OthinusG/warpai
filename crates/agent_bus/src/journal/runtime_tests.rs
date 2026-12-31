@@ -17,10 +17,10 @@ fn registry_turns_recover_and_deduplicate_across_dates() -> Result<()> {
     let state = directory(root, ".journal")?;
     let at = super::super::tests::pair("turn").at;
     let mut count = 0;
-    for agent in enum_iterator::all::<CLIAgent>().filter(|a| *a != CLIAgent::Unknown) {
+    for aliases in PROGRAMS {
         let launch = Launch {
             generation: "fixture".into(),
-            provider: agent.command_prefix().into(),
+            provider: aliases[0].into(),
             project: "project".into(),
         };
         enqueue(&state, &launch, turn("1"), at)?;
@@ -257,5 +257,41 @@ fn antigravity_reads_only_new_visible_content_and_rejects_path_escape() -> Resul
     let (turn, _) = antigravity::accept(home, &run, stop(true).as_bytes())?.unwrap();
     assert_eq!(turn.assistant, "answer");
     assert_eq!(turn.turn_id, "12");
+    Ok(())
+}
+
+#[test]
+fn guest_route_consent_and_outputs_are_independent() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let local = temp.path();
+    let ssh = directory(local, "ssh")?;
+    let wsl = directory(local, "wsl")?;
+    let ssh_state = directory(&ssh, ".journal")?;
+    let wsl_state = directory(&wsl, ".journal")?;
+    change_consent(&ssh_state, true)?;
+    assert!(current_generation(&wsl_state).is_none());
+    assert!(current_generation(&local.join(".journal")).is_none());
+    change_consent(&wsl_state, true)?;
+    assert_ne!(
+        current_generation(&ssh_state),
+        current_generation(&wsl_state)
+    );
+    for (root, state) in [(&ssh, &ssh_state), (&wsl, &wsl_state)] {
+        let launch = Launch {
+            generation: current_generation(state).unwrap(),
+            provider: "codex".into(),
+            project: "workspace".into(),
+        };
+        enqueue(
+            state,
+            &launch,
+            turn("same"),
+            super::super::tests::pair("t").at,
+        )?;
+        reconcile(root, state)?;
+        assert!(root.join("Journal/2026/12/codex_2026-12-28.md").is_file());
+    }
+    change_consent(&ssh_state, false)?;
+    assert!(current_generation(&wsl_state).is_some());
     Ok(())
 }

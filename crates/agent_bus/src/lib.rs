@@ -1,5 +1,6 @@
 //! Local coordination for third-party CLI agents; no model or cloud client lives here.
 pub mod setup;
+pub mod journal;
 pub mod context;
 pub mod handoff;
 pub mod project_memory;

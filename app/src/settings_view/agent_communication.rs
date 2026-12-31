@@ -28,6 +28,7 @@ use warpui::{
 #[derive(Debug, Clone)]
 pub enum Action {
     ToggleJournal,
+    ToggleDiary,
     OpenJournal,
     Enable,
     SshEnable,
@@ -68,6 +69,7 @@ pub enum MemoryBackupAction {
 
 pub struct CommunicationSettingsView {
     journal_switch: SwitchStateHandle,
+    diary_switch: SwitchStateHandle,
     journal_folder: MouseStateHandle,
     journal_error: bool,
     switch: SwitchStateHandle,
@@ -134,6 +136,7 @@ impl CommunicationSettingsView {
         }
         let view = Self {
             journal_switch: Default::default(),
+            diary_switch: Default::default(),
             journal_folder: Default::default(),
             journal_error: false,
             switch: Default::default(),
@@ -339,9 +342,11 @@ impl Entity for CommunicationSettingsView {
 impl TypedActionView for CommunicationSettingsView {
     type Action = Action;
     fn handle_action(&mut self, action: &Action, ctx: &mut ViewContext<Self>) {
-        if matches!(action, Action::ToggleJournal | Action::OpenJournal) {
+        if matches!(action, Action::ToggleJournal | Action::ToggleDiary | Action::OpenJournal) {
             self.journal_error = if matches!(action, Action::ToggleJournal) {
                 journal::set_enabled(journal::generation().is_none()).is_err()
+            } else if matches!(action, Action::ToggleDiary) {
+                journal::set_diary(!journal::diary_enabled()).is_err()
             } else if let Some(url) = journal::library().ok().and_then(|path| url::Url::from_directory_path(path).ok()) {
                 ctx.open_url(url.as_str());
                 false
@@ -356,7 +361,7 @@ impl TypedActionView for CommunicationSettingsView {
             return;
         }
         AgentCommunication::handle(ctx).update(ctx, |model, ctx| match action {
-            Action::ToggleJournal | Action::OpenJournal | Action::MemoryBackup(_) => unreachable!(),
+            Action::ToggleJournal | Action::ToggleDiary | Action::OpenJournal | Action::MemoryBackup(_) => unreachable!(),
             Action::SshEnable => model.configure_ssh(warp_agent_bus::wsl_setup::Action::Enable(!model.ssh.preferences.enabled), ctx),
             Action::SshSelect(key) => model.select_ssh_target(key.clone(), ctx),
             Action::SshAgent(key, command) if model.ssh.preferences.selected.as_ref() == Some(key) =>
@@ -431,6 +436,13 @@ impl View for CommunicationSettingsView {
             Some(text("Saves visible conversations as local plaintext across projects. Restart agents to record. Disabling discards pending turns.").into()),
         ));
         if journal_enabled {
+            body.add_child(render_body_item::<Action>(
+                text("Write Diary with Claude Code").into(), None,
+                LocalOnlyIconState::Hidden, ToggleState::Enabled, appearance,
+                builder.switch(self.diary_switch.clone()).check(journal::diary_enabled())
+                    .build().on_click(|ctx, _, _| ctx.dispatch_typed_action(Action::ToggleDiary)).finish(),
+                Some(text("Send redacted excerpts from previous days across local projects to your Claude provider. Requires Claude Code with bare mode authentication. Usage charges may apply.").into()),
+            ));
             body.add_child(secondary_text(appearance, text("Experimental launch adapters: Claude, DSH TUI, Qoder, QoderCN, Pi and oh-my-pi. Codex, Gemini, Cursor and Antigravity require reviewed hooks.").to_owned(), None));
             body.add_child(secondary_text(appearance, text("No automatic final reply source for Amp, Droid, OpenCode, Copilot, Auggie, Goose, Hermes, Vibe, Grok, Command Code or Trae.").to_owned(), Some(appearance.theme().ui_warning_color())));
         }
@@ -438,7 +450,7 @@ impl View for CommunicationSettingsView {
             .with_text_label(text("Open Journal").to_owned()).build()
             .on_click(|ctx, _, _| ctx.dispatch_typed_action(Action::OpenJournal)).finish());
         if self.journal_error {
-            body.add_child(secondary_text(appearance, text("Check Journal folder permissions.").to_owned(), Some(appearance.theme().ui_warning_color())));
+            body.add_child(secondary_text(appearance, text("Check Journal folder permissions and the Claude Code installation.").to_owned(), Some(appearance.theme().ui_warning_color())));
         }
         body.add_child(separator());
         body.add_child(render_sub_header(appearance, text("Agent communication"), None));

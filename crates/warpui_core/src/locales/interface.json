@@ -1103,9 +1103,17 @@
     "打开日志目录",
     "開啟日誌目錄"
   ],
-  "Check Journal folder permissions.": [
-    "请检查日志目录权限。",
-    "請檢查日誌目錄權限。"
+  "Check Journal folder permissions and the Claude Code installation.": [
+    "请检查日志目录权限和 Claude Code 安装状态。",
+    "請檢查日誌目錄權限與 Claude Code 安裝狀態。"
+  ],
+  "Write Diary with Claude Code": [
+    "使用 Claude Code 自动撰写日记",
+    "使用 Claude Code 自動撰寫日記"
+  ],
+  "Send redacted excerpts from previous days across local projects to your Claude provider. Requires Claude Code with bare mode authentication. Usage charges may apply.": [
+    "将本地各项目过往日期的脱敏摘要发送给 Claude 服务商。需要已配置裸模式认证的 Claude Code，可能产生费用。",
+    "將本機各專案過往日期的去識別摘要傳送給 Claude 服務商。需要已設定裸模式驗證的 Claude Code，可能產生費用。"
   ],
   "Saves visible conversations as local plaintext across projects. Restart agents to record. Disabling discards pending turns.": [
     "跨项目在本地以明文保存可见对话。重启智能体后生效。关闭后丢弃未归档对话。",

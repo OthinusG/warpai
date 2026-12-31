@@ -1,0 +1,66 @@
+use super::*;
+
+#[test]
+fn only_authorized_prior_days_publish_once_and_retry_without_losing_the_overview() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let state = directory(root, ".journal")?;
+    change_consent(&state, true)?;
+    let generation = current_generation(&state).unwrap();
+    let launch = Launch {
+        generation: generation.clone(),
+        provider: "pi".into(),
+        project: "excluded-project".into(),
+    };
+    let at: DateTime<FixedOffset> = "2026-12-01T19:45:00+08:00".parse()?;
+    let today = at.date_naive().succ_opt().unwrap();
+    for (id, date) in [("first", at), ("second", at + chrono::Duration::days(1))] {
+        enqueue(
+            &state,
+            &launch,
+            Turn {
+                session_id: "session".into(),
+                turn_id: id.into(),
+                user: id.into(),
+                assistant: "answer".into(),
+            },
+            date,
+        )?;
+    }
+    reconcile(root, &state)?;
+    let diary = root.join("Diary/2026/12/2026-12-01.md");
+    let offline = fs::read(&diary)?;
+    assert!(generate(root, &state, today, |_, _| unreachable!()).is_err());
+    let allow = || {
+        save(
+            &state.join("diary-grant"),
+            &Grant {
+                generation: generation.clone(),
+                id: uuid::Uuid::new_v4(),
+                executable: "fixture".into(),
+            },
+        )
+    };
+    allow()?;
+    assert!(generate(root, &state, today, |_, _| anyhow::bail!("unavailable")).is_err());
+    assert!(generate(root, &state, today, |_, _| {
+        configure(&state, false)?;
+        Ok("revoked".into())
+    })
+    .is_err());
+    assert_eq!(fs::read(&diary)?, offline);
+    allow()?;
+    generate(root, &state, today, |_, prompt| {
+        assert!(prompt.contains("first"));
+        assert!(
+            !prompt.contains("second")
+                && !prompt.contains("excluded-project")
+                && !prompt.contains("session_id")
+        );
+        Ok("Summary of work".into())
+    })?;
+    let result = fs::read_to_string(&diary)?;
+    assert!(result.contains("Summary of work") && result.contains("pi_2026-12-01.md"));
+    generate(root, &state, today, |_, _| unreachable!())?;
+    Ok(())
+}

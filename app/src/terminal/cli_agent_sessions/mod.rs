@@ -1,8 +1,6 @@
-#[cfg(any(test, not(target_family = "wasm")))]
-mod claude_journal;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use warp_agent_bus::journal;
 pub mod event;
-#[cfg(any(test, not(target_family = "wasm")))]
-pub(crate) mod journal;
 pub mod listener;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod plugin_manager;

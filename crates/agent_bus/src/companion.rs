@@ -169,7 +169,7 @@ impl Companion {
     }
 
     fn capabilities(&self) -> Vec<String> {
-        let mut capabilities = vec!["project_open".into(), "managed_agent".into()];
+        let mut capabilities = vec!["project_open".into(), "managed_agent".into(), "journal_v1".into()];
         // Only the account guardian admits retained runs and the account catalog.
         if self.account_guardian.is_some() {
             capabilities.push("account_catalog".into());

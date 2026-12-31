@@ -420,7 +420,11 @@ pub fn codex_mcp_prefix_named(command: &Path, args: &[String], env_vars: &[&str]
 }
 
 /// Explicit remote launches execute the installed client with its documented MCP options.
-pub async fn launch(binding: &NativeLaunch, mut args: Vec<OsString>) -> Result<i32> {
+pub async fn launch(binding: &NativeLaunch, args: Vec<OsString>) -> Result<i32> {
+    launch_guest("", binding, args).await
+}
+
+pub async fn launch_guest(route: &str, binding: &NativeLaunch, mut args: Vec<OsString>) -> Result<i32> {
     let executable = &binding.executable;
     let name = binding.program.as_str();
     let companion = std::env::var_os("WARP_AGENT_BIN").map(PathBuf::from);
@@ -467,7 +471,19 @@ pub async fn launch(binding: &NativeLaunch, mut args: Vec<OsString>) -> Result<i
         args = native;
     }
     // Inherit the launcher's actual project directory; never force a repository or daemon frontend.
-    let mut command = Command::new(executable);
+    let prepared = if bound && !route.is_empty() {
+        crate::journal::prepare_guest(route, name, executable, &args).unwrap_or_else(|_| {
+            eprintln!("Journal unavailable. Starting the native agent without capture.");
+            None
+        })
+    } else { None };
+    let (mut command, _journal_lease) = if let Some((child, lease)) = prepared {
+        (Command::from(child), Some(lease))
+    } else {
+        let mut command = Command::new(executable);
+        command.args(args);
+        (command, None)
+    };
     if relay.is_some() {
         // The forwarder uses its private endpoint, so vendor children need no terminal binding.
         without_terminal_binding(&mut command);
@@ -482,7 +498,7 @@ pub async fn launch(binding: &NativeLaunch, mut args: Vec<OsString>) -> Result<i
         crate::setup::vibe_environment(&installed, &mut environment, Some(&std::env::current_dir()?))?;
         command.envs(environment);
     }
-    let result = command.args(args)
+    let result = command
         .kill_on_drop(true)
         .status()
         .await?;
