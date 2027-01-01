@@ -281,6 +281,13 @@ fn edit(home: &Path, agent: &str, fragment: &Value, on: bool) -> Result<()> {
     }
     merge(&mut root, &hooks, on)?;
     let next = if yaml {
+        if on {
+            // The YAML insertion point is the list header, ahead of existing entries.
+            root["hooks"]["post_llm_call"]
+                .as_array_mut()
+                .context("Missing hook list")?
+                .rotate_right(1);
+        }
         yaml_edit(text, &hooks, &root, on)?
     } else {
         serde_json::to_string_pretty(&root)?
@@ -363,6 +370,12 @@ fn yaml_edit(text: &str, hooks: &Value, expected: &Value, on: bool) -> Result<St
     candidates
         .into_iter()
         .find(|next| {
+            if next
+                .lines()
+                .all(|line| line.trim().is_empty() || line.trim_start().starts_with('#'))
+            {
+                return expected == &json!({});
+            }
             serde_yaml::from_str::<Value>(next).is_ok_and(|value| {
                 value == *expected || (value.is_null() && expected == &json!({}))
             })
@@ -383,13 +396,14 @@ mod tests {
         for names in PROGRAMS {
             let agent = names[0];
             assert!(selected_generation(&state, agent).is_none());
-            select(home, &state, agent, true)?;
+            select(home, &state, agent, true).with_context(|| format!("Enable {agent}"))?;
             let before = selected_generation(&state, agent).unwrap();
-            select(home, &state, agent, true)?;
+            select(home, &state, agent, true).with_context(|| format!("Enable {agent}"))?;
             assert_eq!(selected_generation(&state, agent).unwrap(), before);
-            select(home, &state, names.last().unwrap(), false)?;
+            select(home, &state, names.last().unwrap(), false)
+                .with_context(|| format!("Disable {agent}"))?;
             assert!(selected_generation(&state, agent).is_none());
-            select(home, &state, agent, true)?;
+            select(home, &state, agent, true).with_context(|| format!("Enable {agent}"))?;
             assert_ne!(selected_generation(&state, agent).unwrap(), before);
         }
         master(home, &state, false)?;
