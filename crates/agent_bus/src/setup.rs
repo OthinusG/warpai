@@ -1366,6 +1366,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn observer_is_local_and_never_replaces_custom_extensions() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("mcp.json");
+        let extension = home.path().join("extensions/warpai-communication.js");
+        let mut entry = Installed {
+            active:true, program:"pi".into(), executable:"pi".into(),
+            adapter: Adapter::Json {path, key:"mcpServers".into(), value:Value::Null},
+            bridge:home.path().join("bridge with spaces"), server_name:SSH_SERVER.into(),
+            search_paths:vec![], launch_options:Default::default(),
+        };
+        configure_observer(&entry,true).unwrap();
+        assert!(!extension.exists());
+        entry.server_name=LOCAL_SERVER.into();
+        configure_observer(&entry,true).unwrap();
+        assert!(extension.exists());
+        configure_observer(&entry,false).unwrap();
+        assert!(!extension.exists());
+        std::fs::write(&extension,"custom").unwrap();
+        configure_observer(&entry,true).unwrap();
+        configure_observer(&entry,false).unwrap();
+        assert_eq!(std::fs::read_to_string(extension).unwrap(),"custom");
+    }
+
+    #[test]
     fn opencode_guest_uses_one_command_array_with_the_agent_identity() {
         let home = tempfile::tempdir().unwrap();
         let bridge = Path::new("/bin/warpai-companion");

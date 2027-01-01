@@ -1,4 +1,8 @@
 {
+  "Force cancel task": ["强制取消任务", "強制取消任務"],
+  "Force cancel message": ["强制取消消息", "強制取消訊息"],
+  "Cancelled by operator": ["已由用户取消", "已由使用者取消"],
+  "Cancel message {} and stop reminders. Work already started may continue.": ["取消消息 {} 并停止提醒。已开始的工作可能仍在继续。", "取消訊息 {} 並停止提醒。已開始的工作可能仍在繼續。"],
   "Pending deliveries": ["待处理投递", "待處理投遞"],
   "Review superseded instruction": ["查看已过期指令", "查看已過期指令"],
   "Reply needs a decision": ["回复需要决策", "回覆需要決策"],

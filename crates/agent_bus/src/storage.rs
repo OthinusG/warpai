@@ -2573,6 +2573,7 @@ impl Store {
                 text(body)?;
                 let parent = self.visible_message(actor, reply_to)?;
                 ensure!(parent.to == actor.id, unauthorized("Only the recipient can return a result"));
+                ensure!(!self.cancelled_message(&actor.project,reply_to)?,invalid_state("Instruction was cancelled by the operator"));
                 ensure!(matches!(parent.kind.as_str(), "message" | "request"),
                     invalid_state("Only peer instructions can receive processing results"));
                 if let Some(task_id) = &parent.task_id {
@@ -2647,6 +2648,7 @@ impl Store {
                 let (thread, reply, linked_task) = match reply_to {
                     Some(reply_id) => {
                         let parent = self.visible_message(actor, reply_id)?;
+                        ensure!(!self.cancelled_message(&actor.project,reply_id)?,invalid_state("Instruction was cancelled by the operator"));
                         let inherited = parent.thread_id.clone().or_else(|| Some(parent.id.clone()));
                         if let Some(explicit) = thread_id {
                             ensure!(
@@ -4601,6 +4603,8 @@ impl Store {
                 verified,
                 ..
             } => self.evidence_verify(project, actor, evidence_id, *verified),
+            ControllerOperation::MessageForceCancel { message_id, reason, .. } =>
+                self.force_cancel_message(actor, message_id, reason),
             ControllerOperation::TaskForceCancel {
                 task_id,
                 reason,
@@ -6392,6 +6396,66 @@ mod tests {
             task_id: None,
             request_id: request_id.into(),
         }
+    }
+
+    #[test]
+    fn force_cancel_is_scoped_idempotent_and_rejects_late_results() {
+        let store = Store::open(":memory:").unwrap();
+        let lead = actor(&store, "lead");
+        let worker = actor(&store, "worker");
+        let mut request = send(&lead, &worker.id, "Process once", &Uuid::new_v4().to_string());
+        if let Operation::AgentSend { expects_result, .. } = &mut request { *expects_result = true; }
+        let sent = store.execute(&lead, "lead-run", &request).unwrap();
+        let id = sent["id"].as_str().unwrap();
+        let cancel = ControllerOperation::MessageForceCancel {
+            message_id: id.into(), reason: "Scope changed".into(), request_id: Uuid::new_v4().to_string(),
+        };
+        assert!(store.execute_controller("/other", &cancel).is_err());
+        assert_eq!(store.outstanding_count("/project").unwrap(), 1);
+        store.observe_native_delivery(&worker, "worker-run", id, None, None, "submitted").unwrap();
+        for _ in 0..2 {
+            assert_eq!(store.execute_controller("/project", &cancel).unwrap()["delivery"], "force_cancelled");
+        }
+        assert!(store.pending(&worker).unwrap().is_empty());
+        assert!(store.execute(&worker,"worker-run",&reply(id,crate::ReplyOutcome::Succeeded,&Uuid::new_v4().to_string())).is_err());
+        let status = store.execute(&lead,"lead-run",&Operation::AgentMessageGet { message_id: id.into() }).unwrap();
+        assert_eq!(status["delivery"], "force_cancelled");
+        assert_eq!(status["execution"], "unknown");
+        assert_eq!(store.outstanding_count("/project").unwrap(), 0);
+    }
+
+    #[test]
+    fn reminder_budget_is_bound_to_the_delivered_run() {
+        let store = Store::open(":memory:").unwrap();
+        let lead = actor(&store,"lead");
+        let worker = actor(&store,"worker");
+        let mut request = send(&lead,&worker.id,"Check progress",&Uuid::new_v4().to_string());
+        if let Operation::AgentSend { expects_result, .. } = &mut request { *expects_result = true; }
+        let sent = store.execute(&lead,"lead-run",&request).unwrap();
+        let id = sent["id"].as_str().unwrap();
+        store.observe_native_delivery(&worker,"worker-run",id,None,None,"mcp_wait").unwrap();
+        assert!(store.reminder(&worker,"worker-run",None).unwrap().is_none());
+        for n in 0..3 {
+            diesel::sql_query("UPDATE events SET observed_at=1 WHERE kind='native_delivery_observed'")
+                .execute(&mut *store.connection.borrow_mut()).unwrap();
+            assert!(store.reminder(&worker,"other-run",None).unwrap().is_none());
+            assert_eq!(store.reminder(&worker,"worker-run",None).unwrap().is_some(),n<2);
+        }
+    }
+
+    #[test]
+    fn linked_sends_stop_at_the_chain_budget_but_a_new_instruction_can_start() {
+        let store=Store::open(":memory:").unwrap();
+        let lead=actor(&store,"lead");
+        let worker=actor(&store,"worker");
+        let new_send=||send(&lead,&worker.id,"Follow up",&Uuid::new_v4().to_string());
+        let root=store.execute(&lead,"lead-run",&new_send()).unwrap();
+        for hop in 2..=9 {
+            let mut next=new_send();
+            if let Operation::AgentSend { reply_to, .. }=&mut next { *reply_to=Some(root["id"].as_str().unwrap().into()); }
+            assert_eq!(store.execute(&lead,"lead-run",&next).is_ok(),hop<=8);
+        }
+        assert!(store.execute(&lead,"lead-run",&new_send()).is_ok());
     }
 
     #[test]

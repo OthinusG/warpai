@@ -695,3 +695,12 @@ operator instruction (WARPAI_AGENT_MAX_HOPS, 1–64, default 8). Results stay av
 Pi observer traffic is private to a registered run. Presence expires after 10 seconds.
 WARPAI_AGENT_STEER=1 permits active Pi reminders and messages. WARPAI_AGENT_FOLLOW_UP=0
 disables request reminders. Other clients retain MCP wait and guarded PTY notices.
+
+### Operator cancellation
+
+Only a trusted project controller may issue MessageForceCancel(message_id, reason,
+request_id). Atomically retire an outstanding standalone instruction and open questions,
+record message_force_cancelled and reject late results. A repeated request_id is
+idempotent. No process termination or rollback is implied. Task notifications route
+to versioned task controls. Verify stale action, cross-project rejection, claimed
+wake invalidation, reminder suppression, history and the pending panel entry.

@@ -716,6 +716,7 @@ pub enum ControllerOperation {
         verified: bool,
         request_id: String,
     },
+    MessageForceCancel { message_id: String, reason: String, request_id: String },
     TaskForceCancel {
         task_id: String,
         reason: String,
@@ -808,6 +809,7 @@ impl ControllerOperation {
             | Self::WorktreeJoin { request_id, .. }
             | Self::WorktreeLeave { request_id, .. }
             | Self::EvidenceVerify { request_id, .. }
+            | Self::MessageForceCancel { request_id, .. }
             | Self::TaskForceCancel { request_id, .. }
             | Self::TaskArchive { request_id, .. }
             | Self::TaskDelete { request_id, .. }

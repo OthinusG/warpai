@@ -412,6 +412,7 @@ impl std::ops::Deref for PanelMessage {
 impl PanelMessage {
     fn observation(&self) -> &str {
         use warpui::localization::text;
+        if self.status["delivery"] == "force_cancelled" { return text("Cancelled by operator"); }
         if self.status["stale"] == true { return text("Review superseded instruction"); }
         match self.status["reply"].as_str() {
             Some("blocked") => return text("Reply needs a decision"),
@@ -477,6 +478,7 @@ struct Snapshot {
     space_cursor: Option<String>,
     reservations: Vec<Reservation>,
     reservation_cursor: Option<u64>,
+    outstanding_count: Option<u64>,
     messages: Vec<PanelMessage>,
     message_cursor: Option<u64>,
     history: Option<HistoryPage>,
@@ -572,6 +574,7 @@ pub(crate) struct CollaborationPanel {
     scope_buttons: [MouseStateHandle; 5],
     agent_task_buttons: HashMap<String, MouseStateHandle>,
     show_messages: bool,
+    message_actions: HashMap<String, MouseStateHandle>,
     thread_buttons: HashMap<String, MouseStateHandle>,
     message_page_buttons: [MouseStateHandle; 3],
     evidence_buttons: HashMap<String, MouseStateHandle>,
@@ -707,6 +710,7 @@ impl CollaborationPanel {
             scope_buttons: Default::default(),
             agent_task_buttons: Default::default(),
             show_messages: false,
+            message_actions: Default::default(),
             thread_buttons: Default::default(),
             message_page_buttons: Default::default(),
             evidence_buttons: Default::default(),
@@ -1066,6 +1070,8 @@ impl CollaborationPanel {
                     }
                     panel.evidence_buttons.retain(|id, _| snapshot.task.as_ref().is_some_and(|task| task.evidence_records.iter().any(|evidence| &evidence.id == id)));
                     if let Some(task) = &snapshot.task { for evidence in &task.evidence_records { panel.evidence_buttons.entry(evidence.id.clone()).or_default(); } }
+                    panel.message_actions.retain(|id, _| snapshot.messages.iter().any(|message| &message.id == id));
+                    for message in &snapshot.messages { panel.message_actions.entry(message.id.clone()).or_default(); }
                     panel.thread_buttons.retain(|id, _| snapshot.messages.iter().any(|message| message.thread_id.as_ref().unwrap_or(&message.id) == id));
                     for message in &snapshot.messages { panel.thread_buttons.entry(message.thread_id.as_ref().unwrap_or(&message.id).clone()).or_default(); }
                     panel.agent_task_buttons.retain(|id, _| snapshot.agents.iter().any(|row| &row.agent.id == id));
@@ -1266,7 +1272,7 @@ impl CollaborationPanel {
                 title: if self.query.selected_thread.is_some() { "Conversation".into() } else if self.query.message_query.as_deref() == Some("") { warpui::localization::text("Pending deliveries").into() } else { "Messages".into() },
                 rows: if snapshot.messages.is_empty() { vec![warpui::localization::text("No messages on this page. Search another literal phrase or return to the first page. Original messages remain immutable; corrections are new replies.").into()] }
                     else { snapshot.messages.iter().flat_map(|message| [
-                        format!("{} → {} · {} · {}", snapshot.participant_label(&message.from), snapshot.participant_label(&message.to), message.subject.as_deref().unwrap_or(warpui::localization::text("Message")), message.observation()),
+                        format!("{} · {} → {} · {} · {}", message.id.chars().take(8).collect::<String>(), snapshot.participant_label(&message.from), snapshot.participant_label(&message.to), message.subject.as_deref().unwrap_or(warpui::localization::text("Message")), if self.connected { message.observation() } else { warpui::localization::text("disconnected") }),
                         message.display_body(),
                     ]).collect() },
             });
@@ -1895,6 +1901,11 @@ impl TypedActionView for CollaborationPanel {
                     self.query.message_after = None;
                 }
                 Action::OutstandingMessages => {
+                    self.query.history = false;
+                    self.show_messages = true;
+                    self.show_spaces = false;
+                    self.query.spaces = false;
+                    self.query.selected_task = None;
                     self.query.selected_thread = None;
                     self.query.message_query = Some(String::new());
                     self.query.message_after = None;
@@ -2011,6 +2022,9 @@ impl TypedActionView for CollaborationPanel {
                 Action::LoadHandoffEvidence(id) => { self.load_handoff_evidence(id, ctx); return; }
                 Action::LoadHandoffHistory(cursor) => { self.load_handoff_history(*cursor, ctx); return; }
                 Action::SelectTask(id) => {
+                    self.show_messages = false;
+                    self.query.message_query = None;
+                    self.query.selected_thread = None;
                     self.handoff = None;
                     self.handoff_history = None;
                     self.handoff_buttons.borrow_mut().clear();
@@ -2383,6 +2397,11 @@ impl View for CollaborationPanel {
                         );
                     }
                 } else {
+                    if let Some(count) = snapshot.outstanding_count.filter(|_| self.form.is_none() && self.connected) {
+                        navigation.add_child(builder.button(ButtonVariant::Secondary, self.message_page_buttons[2].clone())
+                            .with_text_label(format!("{} · {}", warpui::localization::text("Pending deliveries"), count))
+                            .build().on_click(|ctx, _, _| ctx.dispatch_typed_action(Action::OutstandingMessages)).finish());
+                    }
                     if let Some(page) = snapshot.followups.as_ref().filter(|_| self.query.followup_task.is_some()) {
                         body.add_child(heading(appearance, warpui::localization::text("Unresolved follow-ups")));
                         {
@@ -2861,7 +2880,7 @@ impl View for CollaborationPanel {
             if let Some(snapshot) = &self.snapshot {
                 let mut buttons = Vec::new();
                 for (index, label, action) in [
-                    (2, "Pending deliveries", Some(Action::OutstandingMessages)),
+                    (2, "Pending deliveries", snapshot.outstanding_count.map(|_| Action::OutstandingMessages)),
                     (0, "First message page", Some(Action::FirstMessages)),
                     (
                         1,
@@ -2890,6 +2909,19 @@ impl View for CollaborationPanel {
                 }
                 let mut seen = std::collections::HashSet::new();
                 for message in &snapshot.messages {
+                    if self.form.is_none() && self.connected && !message.acknowledged && snapshot.outstanding_count.is_some() {
+                        let action = if let Some(task) = &message.task_id {
+                            Some((warpui::localization::text("Open task"), Action::SelectTask(task.clone())))
+                        } else if matches!(message.kind.as_str(), "message" | "request") {
+                            uuid::Uuid::parse_str(&message.id).ok().map(|id| (warpui::localization::text("Force cancel message"),
+                                Action::OpenControl(controls::Kind::CancelMessage(id))))
+                        } else { None };
+                        if let Some((label, action)) = action {
+                            body.add_child(builder.button(ButtonVariant::Secondary, self.message_actions[&message.id].clone())
+                                .with_text_label(format!("{} · {}", label, message.id.chars().take(8).collect::<String>()))
+                                .build().on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone())).finish());
+                        }
+                    }
                     let id = message.thread_id.as_ref().unwrap_or(&message.id).clone();
                     if !seen.insert(id.clone()) {
                         continue;

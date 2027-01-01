@@ -73,17 +73,16 @@ impl Store {
             .as_ref()
             .map(|o| o.kind.trim_start_matches("result_"));
         let stale = self.stale_followup(message)?;
+        let cancelled = message.acknowledged && self.cancelled_message(project, &message.id)?;
         Ok(
             json!({"message_id":message.id, "chain_id":chain,"parent_message_id":message.reply_to,
             "hop_count":self.hops(project,chain,message.sequence)?, "channel":channel,
-            "delivery":if message.acknowledged {"acknowledged"} else {delivery},
+            "delivery":if cancelled {"force_cancelled"} else if message.acknowledged {"acknowledged"} else {delivery},
             "execution":reply.unwrap_or("unknown"),"reply":reply,"expects_result":message.kind=="request",
             "stale":stale,"retry_safe":if delivery=="uncertain" && !message.acknowledged && reply.is_none() {None} else {Some(false)}}),
         )
     }
-}
 
-impl Store {
     pub(crate) fn reminder(
         &self,
         actor: &Agent,
@@ -116,9 +115,7 @@ impl Store {
         }
         Ok(None)
     }
-}
 
-impl Store {
     pub(crate) fn outstanding_messages(&self, project: &str, after: Option<u64>) -> Result<Value> {
         let rows=diesel::sql_query("SELECT id,sender,recipient,body,subject,thread_id,reply_to,task_id,revision,kind,acknowledged,sequence
           FROM messages WHERE project=? AND acknowledged=0 AND sequence>? ORDER BY sequence LIMIT 51")
@@ -131,5 +128,52 @@ impl Store {
             50,
         )?;
         Ok(json!({"messages":messages,"cursor":cursor}))
+    }
+
+    pub(crate) fn outstanding_count(&self, project: &str) -> Result<i64> {
+        self.count(
+            "SELECT COUNT(*) AS count FROM messages WHERE project=? AND acknowledged=0",
+            &[project],
+        )
+    }
+
+    pub(super) fn cancelled_message(&self, project: &str, id: &str) -> Result<bool> {
+        Ok(self.count("SELECT COUNT(*) AS count FROM events WHERE project=? AND resource=? AND kind='message_force_cancelled'", &[project,id])?>0)
+    }
+
+    pub(super) fn force_cancel_message(
+        &self,
+        actor: &Agent,
+        id: &str,
+        reason: &str,
+    ) -> Result<Value> {
+        text(reason)?;
+        ensure!(
+            !reason.trim().is_empty(),
+            invalid_input("Provide a cancellation reason")
+        );
+        self.budget_available()?;
+        let changed = diesel::sql_query(
+            "UPDATE messages SET acknowledged=1 WHERE project=? AND id=?
+            AND acknowledged=0 AND task_id IS NULL AND kind IN ('message','request')",
+        )
+        .bind::<Text, _>(&actor.project)
+        .bind::<Text, _>(id)
+        .execute(&mut *self.connection.borrow_mut())?;
+        ensure!(
+            changed == 1,
+            invalid_state("Message is no longer pending in this project")
+        );
+        diesel::sql_query("UPDATE messages SET acknowledged=1 WHERE project=? AND reply_to=? AND kind='question' AND acknowledged=0")
+            .bind::<Text,_>(&actor.project).bind::<Text,_>(id).execute(&mut *self.connection.borrow_mut())?;
+        self.record(
+            &actor.project,
+            "message_force_cancelled",
+            &actor.id,
+            Some(id),
+            None,
+            json!({"reason":reason,"execution_stopped":null}),
+        )?;
+        Ok(json!({"message_id":id,"delivery":"force_cancelled","execution_stopped":null}))
     }
 }

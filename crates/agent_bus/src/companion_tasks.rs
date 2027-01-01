@@ -1060,6 +1060,7 @@ impl Projects {
                         | ControllerOperation::WorktreeJoin { .. }
                         | ControllerOperation::WorktreeLeave { .. }
                         | ControllerOperation::EvidenceVerify { .. }
+                        | ControllerOperation::MessageForceCancel { .. }
                         | ControllerOperation::TaskForceCancel { .. }
                         | ControllerOperation::TaskArchive { .. }
                         | ControllerOperation::TaskDelete { .. }

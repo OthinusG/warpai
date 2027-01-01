@@ -27,6 +27,7 @@ pub(crate) enum Kind {
     Reassign,
     ReassignOverride,
     ForceCancel,
+    CancelMessage(uuid::Uuid),
     Archive,
     Delete,
     ArchiveAged,
@@ -55,7 +56,8 @@ impl Kind {
             Self::RetryOverride => "Retry with override",
             Self::Reassign => "Reassign",
             Self::ReassignOverride => "Reassign with override",
-            Self::ForceCancel => "Override cancellation",
+            Self::ForceCancel => "Force cancel task",
+            Self::CancelMessage(_) => "Force cancel message",
             Self::Archive => "Archive",
             Self::Delete => "Delete",
             Self::ArchiveAged => "Archive older completed work",
@@ -93,6 +95,7 @@ impl Kind {
             ],
             Self::Reassign => &["New recipient agent name", "Reason"],
             Self::ReassignOverride => &["New recipient agent name", "Reason", "Type ALLOW OVERLAP"],
+            Self::CancelMessage(_) => &["Reason"],
             Self::ForceCancel | Self::RetryOverride => &["Reason", "Type ALLOW OVERLAP"],
             Self::Accept | Self::Revise => &["Review feedback"],
             Self::Archive | Self::Delete => &[],
@@ -272,6 +275,11 @@ fn command(
         anyhow::ensure!(fields[0].len() <= 256, "Search text must fit 256 bytes");
         return Ok(Command::Search(fields[0].trim().to_owned()));
     }
+    if let Kind::CancelMessage(id) = kind {
+        return Ok(Command::Controller(ControllerOperation::MessageForceCancel {
+            message_id: id.to_string(), reason: fields[0].clone(), request_id,
+        }));
+    }
     if kind == Kind::Reconcile {
         let followup = followup.ok_or_else(|| anyhow::anyhow!(
             "Select an overtaken follow-up from the current attention page"))?;
@@ -431,6 +439,7 @@ fn command(
         | Kind::SelectCoordinator
         | Kind::JoinWorktree
         | Kind::LeaveWorktree
+        | Kind::CancelMessage(_)
         | Kind::Reconcile => {
             unreachable!()
         }
@@ -635,6 +644,7 @@ impl CollaborationPanel {
                 | Kind::SelectCoordinator
                 | Kind::JoinWorktree
                 | Kind::LeaveWorktree
+                | Kind::CancelMessage(_)
                 | Kind::Reconcile
         ) && snapshot
             .and_then(|snapshot| snapshot.task.as_ref())
@@ -1122,6 +1132,12 @@ impl CollaborationPanel {
                         )
                     },
                 ));
+            }
+            if let Kind::CancelMessage(id) = form.kind {
+                body.add_child(note(appearance, warpui::localization::format_text(
+                    "Cancel message {} and stop reminders. Work already started may continue.",
+                    &[("0", id.to_string().as_str())],
+                )));
             }
             if let Some(followup) = &form.followup {
                 let __warpai_locale_argument_0 = &(followup.task_id);

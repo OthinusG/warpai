@@ -435,3 +435,6 @@ replace superseded facts.
 - Agent communication shares CLI identity with Journal, never consent. Keep native
   observers scoped to an authenticated run. A claimed notification without a
   confirmed submission must stay uncertain. See specs/agent-communication-v2/API.md.
+- Force cancellation of standalone peer instructions belongs to the scoped human
+  controller. It retires delivery and reminders, never certifies stopped execution.
+  Linked task notifications use existing versioned task cancellation.

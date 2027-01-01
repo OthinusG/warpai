@@ -348,6 +348,10 @@ mod tests {
         }).unwrap();
         let query = PanelQuery { project:root.to_str().unwrap().into(), terminal:Some(issuer.terminal.clone()), history:true, ..Default::default() };
         assert!(broker.operator_panel(&query).unwrap()["tasks"].as_array().unwrap().is_empty());
+        let pending = PanelQuery { history: false, message_query: Some(String::new()), ..query.clone() };
+        let page = broker.operator_panel(&pending).unwrap();
+        assert_eq!(page["outstanding_count"], 1);
+        assert_eq!(page["messages"][0]["status"]["delivery"], "queued");
         let assignment = assign("worker");
         let task = call(broker, &issuer, assignment.clone()).unwrap();
         assert_eq!(call(broker, &issuer, assignment).unwrap()["id"], task["id"]);
@@ -396,6 +400,12 @@ mod tests {
         assert_eq!(observe(false,None)["id"],sent["id"]);
         assert!(observe(false,sent["id"].as_str().map(str::to_owned))["id"].is_null());
         assert!(broker.native_wake(&terminal).is_none());
+        let panel = broker.operator_panel(&PanelQuery { project:root.to_str().unwrap().into(),
+            terminal:Some(issuer.terminal.clone()), ..Default::default() }).unwrap();
+        broker.control(panel["project"].as_str().unwrap(), &ControllerOperation::MessageForceCancel {
+            message_id: sent["id"].as_str().unwrap().into(), reason: "Withdraw instruction".into(), request_id: id(),
+        }).unwrap();
+        assert!(broker.pending_work().is_empty());
     }
 
     #[test]

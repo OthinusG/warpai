@@ -1667,6 +1667,14 @@ impl Broker {
                 invalid_state("Select an active Coordinator first"));
         }
         let result = state.store.execute_controller(project, operation)?;
+        if let ControllerOperation::MessageForceCancel { message_id, .. } = operation {
+            for live in state.terminals.values_mut().filter_map(|binding| binding.live.as_mut()) {
+                if live.project == project && live.wake.as_ref().is_some_and(|wake| &wake.message_id == message_id) {
+                    live.wake = None;
+                    live.generation += 1;
+                }
+            }
+        }
         // Removing an admission is permanent for this capability, even if metadata is later restored.
         let revoked: Vec<_> = state.terminals.iter().filter_map(|(terminal, binding)| {
             let invalid_workspace = binding.workspace.as_ref().is_some_and(|workspace| state.store.authorize_workspace(workspace).is_err());
@@ -1846,6 +1854,7 @@ impl Broker {
                 "delivery_phase": delivery.map(|(_, phase, _)| *phase),
                 "delivery_retained": delivery.map(|(_, _, retained)| *retained)})
         });
+        let outstanding_count = state.store.outstanding_count(&project)?;
         let mut messages = if let Some(thread) = query.selected_thread.as_ref().filter(|_| same_scope) {
             state.store.execute(&Store::operator(&project), crate::storage::OPERATOR_EPOCH, &Operation::ThreadGet {
                 thread_id: thread.clone(), cursor: query.message_after, limit: Some(50),
@@ -1897,7 +1906,7 @@ impl Broker {
         }
         let candidates = if query.worktree { self.worktree_candidates(&query.project).unwrap_or_default() } else { vec![] };
         let worktrees = if query.worktree { crate::worktrees::list(&query.project).unwrap_or_default() } else { vec![] };
-        let mut panel = json!({"handoff_briefs_v1":true, "project": project, "worktree_mode":worktree_mode, "admission": admission, "agents": agents, "agent_cursor": agent_cursor, "participant_names":participant_names,
+        let mut panel = json!({"outstanding_count":outstanding_count,"handoff_briefs_v1":true, "project": project, "worktree_mode":worktree_mode, "admission": admission, "agents": agents, "agent_cursor": agent_cursor, "participant_names":participant_names,
             "roles": roles, "coordinator_online":coordinator_online, "candidates":candidates, "worktrees":worktrees,
             "worktree_joined": joined.is_some(), "worktree_root": query.project,
             "worktree_branch": worktree_branch,
