@@ -233,3 +233,15 @@ both exact capability fixtures and compile the WSL test connection only on
 Windows. Follow fix-errors for diagnostics. Verify on the cached desktop and
 Companion workflows, including bound SSH and WSL terminals and Diary stdin.
 Re-run cancelled macOS jobs separately if runner capacity is limited.
+
+### Local selection and hook ownership
+
+Reuse Communication's local switch, installed CLI discovery, icon, checkbox
+and description layout. Selection is per canonical CLI, independent of MCP,
+Diary and guest consent. Start empty, including upgrades. A check authorizes
+the indicated launch adapter or installation in the default user profile.
+Never accept vendor trust on the user's behalf. Uncheck revokes immediately
+and removes only the recorded contribution. A changed or unsupported config
+must fail closed with a retry path. Master off revokes every local selection.
+Test aliasing, stale sessions, partial failures, preserving existing hooks and
+edits, removal, and native screenshots using synthetic view data only.

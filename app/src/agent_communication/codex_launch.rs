@@ -82,7 +82,7 @@ impl TerminalView {
         if session.is_wsl() || session.has_command_override(program) {
             return None;
         }
-        let generation = journal::generation()?;
+        let generation = journal::generation_for(program)?;
         let shell = self.active_session_shell_type(ctx)?;
         let exe = std::env::current_exe().ok()?;
         let path = shell_quote_arg(exe.to_str()?, shell);

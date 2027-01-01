@@ -30,6 +30,9 @@ Updated 2026-12-27. Archives: docs/history/MEMORY-2026-10-{13,19-SSH-MCP,30}.md.
   consent on that account and keep their own library/{ssh,wsl} tree. Never
   transfer guest journals implicitly or authorize model access with capture
   consent. Claude Code Diary is a separate prior-day disclosure grant.
+  Local Journal uses an independent opt-in checklist, empty on first enable.
+  Unchecking revokes the selected CLI's live grants and removes owned hooks.
+  MCP selection and vendor trust must remain independent of Journal.
   The local Journal launch adapters are experimental. OSC and registry fixtures
   cannot qualify native capture. See specs/journal/COVERAGE.md for gates.
 - Maximized Code Review occupies the terminal center slot. Appending it

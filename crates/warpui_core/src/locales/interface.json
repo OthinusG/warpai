@@ -1103,9 +1103,9 @@
     "打开日志目录",
     "開啟日誌目錄"
   ],
-  "Check Journal folder permissions and the Claude Code installation.": [
-    "请检查日志目录权限和 Claude Code 安装状态。",
-    "請檢查日誌目錄權限與 Claude Code 安裝狀態。"
+  "Could not update Journal. Check the agent configuration, file permissions and Claude Code installation.": [
+    "无法更新日志。请检查智能体配置、文件权限和 Claude Code 安装状态。",
+    "無法更新日誌。請檢查智慧體設定、檔案權限與 Claude Code 安裝狀態。"
   ],
   "Write Diary with Claude Code": [
     "使用 Claude Code 自动撰写日记",
@@ -1115,17 +1115,21 @@
     "将本地各项目过往日期的脱敏摘要发送给 Claude 服务商。需要已配置裸模式认证的 Claude Code，可能产生费用。",
     "將本機各專案過往日期的去識別摘要傳送給 Claude 服務商。需要已設定裸模式驗證的 Claude Code，可能產生費用。"
   ],
-  "Saves visible conversations as local plaintext across projects. Restart agents to record. Disabling discards pending turns.": [
-    "跨项目在本地以明文保存可见对话。重启智能体后生效。关闭后丢弃未归档对话。",
-    "跨專案在本機以純文字儲存可見對話。重新啟動智慧體後生效。關閉後捨棄未歸檔對話。"
+  "Select agents to configure recording. Visible conversations are saved locally as plaintext. Restart selected agents to begin.": [
+    "勾选要记录的智能体，重启后生效。可见对话将以明文保存在本地。",
+    "勾選要記錄的智慧體，重新啟動後生效。可見對話將以純文字儲存在本機。"
   ],
-  "Experimental launch adapters: Claude, DSH TUI, Qoder, QoderCN, Pi and oh-my-pi. Codex, Gemini, Cursor and Antigravity require reviewed hooks.": [
-    "实验性启动适配器支持 Claude、DSH TUI、Qoder、QoderCN、Pi 和 oh-my-pi。Codex、Gemini、Cursor 和 Antigravity 需要审核并配置钩子。",
-    "實驗性啟動轉接器支援 Claude、DSH TUI、Qoder、QoderCN、Pi 和 oh-my-pi。Codex、Gemini、Cursor 和 Antigravity 需要審核並設定掛鉤。"
+  "Manage Codex hooks. Approve them in /hooks before recording.": [
+    "自动配置 Codex 钩子。请在 /hooks 中批准后再开始记录。",
+    "自動設定 Codex 掛鉤。請在 /hooks 中核准後再開始記錄。"
   ],
-  "Auggie and Copilot use launch extensions. Review plugins for Amp and OpenCode, or hooks for Droid, Goose, Hermes, Vibe, Grok, Command Code and Trae. SSH and WSL require separate guest consent.": [
-    "Auggie 和 Copilot 使用启动时扩展。请审核 Amp 和 OpenCode 插件，或 Droid、Goose、Hermes、Vibe、Grok、Command Code 和 Trae 的钩子。SSH 和 WSL 需要在各自的远端环境中单独授权。",
-    "Auggie 和 Copilot 使用啟動時擴充功能。請審核 Amp 和 OpenCode 外掛程式，或 Droid、Goose、Hermes、Vibe、Grok、Command Code 和 Trae 的掛鉤。SSH 和 WSL 需要在各自的遠端環境中單獨授權。"
+  "Load recording only for launches in Warpai.": [
+    "仅在 Warpai 启动智能体时加载日志功能。",
+    "僅在 Warpai 啟動智慧體時載入日誌功能。"
+  ],
+  "Manage a recording hook or plugin in the default user profile.": [
+    "在默认用户配置中添加或移除日志钩子或插件。",
+    "在預設使用者設定中新增或移除日誌掛鉤或外掛程式。"
   ],
   "Agent communication": [
     "智能体通信",

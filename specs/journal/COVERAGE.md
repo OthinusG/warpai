@@ -38,7 +38,17 @@ this module. MCP readiness alone is insufficient.
 
 ## Experimental local launch · 2026-12-31
 
-Enable Agent Journal in Features. The local command dispatch path passes the
+Enable Agent Journal in Features and select installed agents. The initial
+selection is empty, including upgrades. Selection applies across aliases
+and does not require MCP. Rescan after installing another CLI. The eight
+temporary adapters below are attached at launch. The other rows use
+per-user hook or plugin configuration on selection. Default profiles only,
+including OpenCode v2. Review trust prompts in the vendor client. Uncheck
+to revoke live recording and remove owned entries. Disabling the master
+clears local selections. Configuration conflicts require manual review.
+The fragment commands below support inspection and separate guest setup.
+Do not also install the same fragment manually on a managed desktop.
+ The local command dispatch path passes the
 consent generation for recognized interactive agent commands. It excludes
 shell overrides, shared viewers, SSH and WSL. Other launch paths still need
 verification. The CLI also accepts `warpai journal run <agent> [args...]`
@@ -77,8 +87,7 @@ storage, interrupted multi-prompt intervals and incomplete records may skip
 capture. No fallback reads of other sessions are permitted.
 
 Existing --settings arguments skip the overlay. Generated hook fragments are
-for review and merging without replacing unrelated entries. No persistent
-vendor files or trust changes are installed. Outside a launch, the hook exits
+for review and merging without replacing unrelated entries. Generating a fragment alone does not install it or change trust. Outside a launch, the hook exits
 without reading stdin. Descendants inherit the launch binding. The lifetime
 lock cannot authenticate a vendor against a malicious child. The default local
 profile is assumed. Replaying a full sequence on a client without immutable

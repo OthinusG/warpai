@@ -255,6 +255,36 @@ impl AgentCommunication {
     pub(crate) fn uninstall_all(&mut self, ctx: &mut ModelContext<Self>) {
         self.configure_inner(Some(false), None, true, ctx);
     }
+    pub(crate) fn local_search_paths(ctx: &warpui::AppContext) -> Vec<PathBuf> {
+        VIEWS
+            .get()
+            .and_then(|views| views.lock().ok())
+            .map(|views| {
+                views
+                    .values()
+                    .filter_map(|(_, view)| view.upgrade(ctx))
+                    .flat_map(|view| {
+                        let view = view.as_ref(ctx);
+                        let Some(session) = view.active_block_session_id() else {
+                            return vec![];
+                        };
+                        if !view.session_is_local(session, ctx) {
+                            return vec![];
+                        }
+                        let sessions = view.sessions_model().as_ref(ctx);
+                        let shell = sessions.get(session);
+                        sessions
+                            .env_var_for_session(session, "PATH")
+                            .into_iter()
+                            .chain(shell.as_ref().and_then(|session| session.path().as_deref()))
+                            .flat_map(|path| std::env::split_paths(std::ffi::OsStr::new(path)))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     fn configure_inner(
         &mut self,
         enabled: Option<bool>,
@@ -329,33 +359,7 @@ impl AgentCommunication {
                 }
             }
         }
-        let search_paths: Vec<PathBuf> = VIEWS
-            .get()
-            .and_then(|views| views.lock().ok())
-            .map(|views| {
-                views
-                    .values()
-                    .filter_map(|(_, view)| view.upgrade(ctx))
-                    .flat_map(|view| {
-                        let view = view.as_ref(ctx);
-                        let Some(session) = view.active_block_session_id() else {
-                            return vec![];
-                        };
-                        if !view.session_is_local(session, ctx) {
-                            return vec![];
-                        }
-                        let sessions = view.sessions_model().as_ref(ctx);
-                        let shell = sessions.get(session);
-                        sessions
-                            .env_var_for_session(session, "PATH")
-                            .into_iter()
-                            .chain(shell.as_ref().and_then(|session| session.path().as_deref()))
-                            .flat_map(|path| std::env::split_paths(std::ffi::OsStr::new(path)))
-                            .collect::<Vec<_>>()
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let search_paths = Self::local_search_paths(ctx);
         let (sender, receiver) = std::sync::mpsc::channel();
         commands.sort_by_key(|(_, command)| !preferences.selected.contains_key(command));
         self.pending = Some(receiver);

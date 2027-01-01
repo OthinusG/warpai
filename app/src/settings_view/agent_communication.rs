@@ -28,6 +28,8 @@ use warpui::{
 #[derive(Debug, Clone)]
 pub enum Action {
     ToggleJournal,
+    JournalAgent(String, bool),
+    RefreshJournal,
     ToggleDiary,
     OpenJournal,
     Enable,
@@ -68,6 +70,11 @@ pub enum MemoryBackupAction {
 }
 
 pub struct CommunicationSettingsView {
+    journal_busy: bool,
+    journal_agents: Vec<(String, String)>,
+    journal_refresh: MouseStateHandle,
+    #[cfg(debug_assertions)]
+    journal_fixture: bool,
     journal_switch: SwitchStateHandle,
     diary_switch: SwitchStateHandle,
     journal_folder: MouseStateHandle,
@@ -134,7 +141,12 @@ impl CommunicationSettingsView {
                 if model.wsl.preferences.enabled { model.configure_wsl(None, None, ctx); }
             });
         }
-        let view = Self {
+        let mut view = Self {
+            journal_busy: false,
+            journal_agents: vec![],
+            journal_refresh: Default::default(),
+            #[cfg(debug_assertions)]
+            journal_fixture: false,
             journal_switch: Default::default(),
             diary_switch: Default::default(),
             journal_folder: Default::default(),
@@ -166,7 +178,41 @@ impl CommunicationSettingsView {
         #[cfg(windows)]
         view.update_wsl_dropdown(ctx);
         view.update_ssh_dropdown(ctx);
+        if journal::generation().is_some() {
+            view.configure_journal(Action::RefreshJournal, ctx);
+        }
         view
+    }
+
+    fn configure_journal(&mut self, action: Action, ctx: &mut ViewContext<Self>) {
+        if self.journal_busy { return; }
+        self.journal_busy = true;
+        let paths = AgentCommunication::local_search_paths(ctx);
+        ctx.spawn(async move {
+            tokio::task::spawn_blocking(move || {
+                let result = match action {
+                    Action::ToggleJournal => journal::set_enabled(journal::generation().is_none()),
+                    Action::JournalAgent(command, on) => journal::select_agent(&command, on),
+                    Action::ToggleDiary => journal::set_diary(!journal::diary_enabled()),
+                    Action::RefreshJournal => Ok(()),
+                    _ => unreachable!(),
+                };
+                (result.is_err(), journal::installed_agents(&paths))
+            }).await
+        }, |view, result, ctx| {
+            view.journal_busy = false;
+            let (failed, agents) = result.unwrap_or((true, vec![]));
+            view.journal_error = failed;
+            view.journal_agents = agents;
+            ctx.notify();
+        });
+        ctx.notify();
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn journal_for_capture(&mut self, enabled: bool, ctx: &mut ViewContext<Self>) {
+        self.journal_fixture = enabled;
+        ctx.notify();
     }
 
     #[cfg(debug_assertions)]
@@ -342,12 +388,12 @@ impl Entity for CommunicationSettingsView {
 impl TypedActionView for CommunicationSettingsView {
     type Action = Action;
     fn handle_action(&mut self, action: &Action, ctx: &mut ViewContext<Self>) {
-        if matches!(action, Action::ToggleJournal | Action::ToggleDiary | Action::OpenJournal) {
-            self.journal_error = if matches!(action, Action::ToggleJournal) {
-                journal::set_enabled(journal::generation().is_none()).is_err()
-            } else if matches!(action, Action::ToggleDiary) {
-                journal::set_diary(!journal::diary_enabled()).is_err()
-            } else if let Some(url) = journal::library().ok().and_then(|path| url::Url::from_directory_path(path).ok()) {
+        if matches!(action, Action::ToggleJournal | Action::JournalAgent(..) | Action::RefreshJournal | Action::ToggleDiary) {
+            self.configure_journal(action.clone(), ctx);
+            return;
+        }
+        if matches!(action, Action::OpenJournal) {
+            self.journal_error = if let Some(url) = journal::library().ok().and_then(|path| url::Url::from_directory_path(path).ok()) {
                 ctx.open_url(url.as_str());
                 false
             } else {
@@ -361,7 +407,7 @@ impl TypedActionView for CommunicationSettingsView {
             return;
         }
         AgentCommunication::handle(ctx).update(ctx, |model, ctx| match action {
-            Action::ToggleJournal | Action::ToggleDiary | Action::OpenJournal | Action::MemoryBackup(_) => unreachable!(),
+            Action::ToggleJournal | Action::JournalAgent(..) | Action::RefreshJournal | Action::ToggleDiary | Action::OpenJournal | Action::MemoryBackup(_) => unreachable!(),
             Action::SshEnable => model.configure_ssh(warp_agent_bus::wsl_setup::Action::Enable(!model.ssh.preferences.enabled), ctx),
             Action::SshSelect(key) => model.select_ssh_target(key.clone(), ctx),
             Action::SshAgent(key, command) if model.ssh.preferences.selected.as_ref() == Some(key) =>
@@ -423,34 +469,86 @@ impl View for CommunicationSettingsView {
                 .finish()
         };
         let mut body = Flex::column();
-        let journal_enabled = journal::generation().is_some();
+        let agent_row = |command: String, program: &str, checked: bool, disabled: bool, action: Action, status: String| {
+            let key = if matches!(action, Action::JournalAgent(..)) { format!("journal:{program}") } else { command.clone() };
+            let state = self.checkboxes.borrow_mut().entry(key).or_default().clone();
+            let checkbox = builder.checkbox(state, None).check(checked);
+            let checkbox = if disabled { checkbox.disabled() } else { checkbox };
+            build_toggle_element(
+                render_body_item_label_with_icon::<Action>(
+                    command, crate::agent_usage::agent_icon(program), None, None, LocalOnlyIconState::Hidden,
+                    if disabled { ToggleState::Disabled } else { ToggleState::Enabled }, appearance,
+                ),
+                checkbox.build().on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone())).finish(),
+                appearance, Some(status),
+            )
+        };
+        #[cfg(debug_assertions)]
+        let fixture = self.journal_fixture;
+        #[cfg(not(debug_assertions))]
+        let fixture = false;
+        let journal_enabled = fixture || journal::generation().is_some();
+        let selected = if fixture {
+            std::collections::BTreeMap::from([("claude".to_owned(), true)])
+        } else { journal::selections() };
+        let busy = self.journal_busy;
+        let toggle = builder.switch(self.journal_switch.clone()).check(journal_enabled);
+        let toggle = if busy { toggle.disable() } else { toggle };
         body.add_child(render_sub_header(appearance, text("Agent Journal"), None));
         body.add_child(render_body_item::<Action>(
-            text("Record local conversations").into(),
-            None,
-            LocalOnlyIconState::Hidden,
-            ToggleState::Enabled,
-            appearance,
-            builder.switch(self.journal_switch.clone()).check(journal_enabled)
-                .build().on_click(|ctx, _, _| ctx.dispatch_typed_action(Action::ToggleJournal)).finish(),
-            Some(text("Saves visible conversations as local plaintext across projects. Restart agents to record. Disabling discards pending turns.").into()),
+            text("Record local conversations").into(), None, LocalOnlyIconState::Hidden,
+            if busy { ToggleState::Disabled } else { ToggleState::Enabled }, appearance,
+            toggle.build().on_click(|ctx, _, _| ctx.dispatch_typed_action(Action::ToggleJournal)).finish(),
+            Some(text("Select agents to configure recording. Visible conversations are saved locally as plaintext. Restart selected agents to begin.").into()),
         ));
+        if journal_enabled || !selected.is_empty() {
+            body.add_child(render_sub_header(appearance, text("Agents"), None));
+            let mut rows = if fixture {
+                vec![("claude".to_owned(), "claude".to_owned()), ("codex".to_owned(), "codex".to_owned())]
+            } else if journal_enabled { self.journal_agents.clone() } else { vec![] };
+            for name in selected.keys() {
+                if !rows.iter().any(|(program, _)| program == name) {
+                    rows.push((name.clone(), name.clone()));
+                }
+            }
+            if rows.is_empty() && !busy {
+                body.add_child(builder.paragraph(text("No installed managed CLI agents were found.").to_owned()).build().finish());
+            }
+            for (program, command) in rows {
+                let checked = selected.get(&program) == Some(&true);
+                let status = if selected.get(&program) == Some(&false) {
+                    text("Disabled — select to retry configuration cleanup")
+                } else if program == "codex" {
+                    text("Manage Codex hooks. Approve them in /hooks before recording.")
+                } else if matches!(program.as_str(), "claude" | "pi" | "omp" | "auggie" | "copilot" | "dsh" | "qoder" | "qoder-cn") {
+                    text("Load recording only for launches in Warpai.")
+                } else {
+                    text("Manage a recording hook or plugin in the default user profile.")
+                };
+                body.add_child(agent_row(command.clone(), &program, checked, busy,
+                    Action::JournalAgent(command, !selected.contains_key(&program)), status.to_owned()));
+            }
+        }
         if journal_enabled {
+            let refresh = builder.button(ButtonVariant::Secondary, self.journal_refresh.clone())
+                .with_text_label(text("Rescan agents").to_owned());
+            let refresh = if busy { refresh.disabled() } else { refresh };
+            body.add_child(Container::new(refresh.build().on_click(|ctx, _, _| ctx.dispatch_typed_action(Action::RefreshJournal)).finish())
+                .with_margin_top(12.).finish());
+            let diary = builder.switch(self.diary_switch.clone()).check(!fixture && journal::diary_enabled());
+            let diary = if busy { diary.disable() } else { diary };
             body.add_child(render_body_item::<Action>(
                 text("Write Diary with Claude Code").into(), None,
-                LocalOnlyIconState::Hidden, ToggleState::Enabled, appearance,
-                builder.switch(self.diary_switch.clone()).check(journal::diary_enabled())
-                    .build().on_click(|ctx, _, _| ctx.dispatch_typed_action(Action::ToggleDiary)).finish(),
+                LocalOnlyIconState::Hidden, if busy { ToggleState::Disabled } else { ToggleState::Enabled }, appearance,
+                diary.build().on_click(|ctx, _, _| ctx.dispatch_typed_action(Action::ToggleDiary)).finish(),
                 Some(text("Send redacted excerpts from previous days across local projects to your Claude provider. Requires Claude Code with bare mode authentication. Usage charges may apply.").into()),
             ));
-            body.add_child(secondary_text(appearance, text("Experimental launch adapters: Claude, DSH TUI, Qoder, QoderCN, Pi and oh-my-pi. Codex, Gemini, Cursor and Antigravity require reviewed hooks.").to_owned(), None));
-            body.add_child(secondary_text(appearance, text("Auggie and Copilot use launch extensions. Review plugins for Amp and OpenCode, or hooks for Droid, Goose, Hermes, Vibe, Grok, Command Code and Trae. SSH and WSL require separate guest consent.").to_owned(), Some(appearance.theme().ui_warning_color())));
         }
         body.add_child(builder.button(ButtonVariant::Secondary, self.journal_folder.clone())
             .with_text_label(text("Open Journal").to_owned()).build()
             .on_click(|ctx, _, _| ctx.dispatch_typed_action(Action::OpenJournal)).finish());
         if self.journal_error {
-            body.add_child(secondary_text(appearance, text("Check Journal folder permissions and the Claude Code installation.").to_owned(), Some(appearance.theme().ui_warning_color())));
+            body.add_child(secondary_text(appearance, text("Could not update Journal. Check the agent configuration, file permissions and Claude Code installation.").to_owned(), Some(appearance.theme().ui_warning_color())));
         }
         body.add_child(separator());
         body.add_child(render_sub_header(appearance, text("Agent communication"), None));
@@ -493,40 +591,9 @@ impl View for CommunicationSettingsView {
                 );
             }
             for row in rows {
-                let state = self
-                    .checkboxes
-                    .borrow_mut()
-                    .entry(row.command.clone())
-                    .or_default()
-                    .clone();
-                let checkbox = builder.checkbox(state, None).check(
-                    model
-                        .preferences
-                        .selected
-                        .get(&row.command)
-                        .is_some_and(|entry| entry.active),
-                );
-                let checkbox = if model.busy || row.installed.is_none() {
-                    checkbox.disabled()
-                } else {
-                    checkbox
-                };
-                let command = row.command.clone();
-                body.add_child(build_toggle_element(
-                    render_body_item_label_with_icon::<Action>(
-                        row.command, crate::agent_usage::agent_icon(&row.program), None, None,
-                        LocalOnlyIconState::Hidden,
-                        if model.busy || row.installed.is_none() { ToggleState::Disabled } else { ToggleState::Enabled },
-                        appearance,
-                    ),
-                    checkbox
-                        .build()
-                        .on_click(move |ctx, _, _| {
-                            ctx.dispatch_typed_action(Action::Select(command.clone()))
-                        })
-                        .finish(),
-                    appearance, Some(warpui::localization::text(&row.status).to_owned()),
-                ));
+                let checked = model.preferences.selected.get(&row.command).is_some_and(|entry| entry.active);
+                body.add_child(agent_row(row.command.clone(), &row.program, checked, model.busy || row.installed.is_none(),
+                    Action::Select(row.command), text(&row.status).to_owned()));
             }
         }
         body.add_child(secondary_text(appearance, warpui::localization::text(&model.status).to_owned(), None));

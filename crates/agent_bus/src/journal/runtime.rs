@@ -18,6 +18,9 @@ pub use diary::{diary_enabled, set_diary};
 mod antigravity;
 #[path = "direct.rs"]
 mod direct;
+#[path = "selection.rs"]
+mod selection;
+pub use selection::{generation_for, installed_agents, select_agent, selections, set_enabled};
 #[path = "staged.rs"]
 mod staged;
 #[path = "suffix.rs"]
@@ -308,7 +311,12 @@ fn hook(root: &Path, state: &Path, name: &str, bytes: &[u8]) -> Result<()> {
         "Inactive journal run"
     );
     let launch: Launch = load(&run.join("launch"))?;
-    if current_generation(state).as_ref() != Some(&launch.generation) {
+    let expected = if state.parent().is_some_and(|p| p.ends_with("library")) {
+        selection::selected_generation(state, &launch.provider)
+    } else {
+        current_generation(state)
+    };
+    if expected.as_ref() != Some(&launch.generation) {
         return Ok(());
     }
     if matches!(
@@ -475,13 +483,12 @@ fn current_generation(state: &Path) -> Option<String> {
     uuid::Uuid::parse_str(&id).ok().map(|id| id.to_string())
 }
 
-pub fn set_enabled(enabled: bool) -> Result<()> {
-    let state = directory(&library()?, ".journal")?;
-    change_consent(&state, enabled)
-}
-
 fn change_consent(state: &Path, enabled: bool) -> Result<()> {
     let _writer = lock(state)?;
+    change_consent_locked(state, enabled)
+}
+
+fn change_consent_locked(state: &Path, enabled: bool) -> Result<()> {
     let path = state.join("enabled");
     if path.try_exists()? {
         if enabled {
@@ -550,38 +557,11 @@ fn run_at(scope: Option<&str>) -> Result<()> {
         .next()
         .context("Use journal run <agent> [args...] or journal retry")?;
     if action == "amp-plugin" || action == "opencode-plugin" || action == "opencode-v1-plugin" {
-        let source = include_str!("plugins.mjs").replace("export function", "function");
-        let binary = serde_json::to_string(&env::current_exe()?)?;
-        println!("const WARPAI_BINARY = {binary};\n{source}");
-        if action == "amp-plugin" {
-            println!("export default function register(amp) {{ if (process.env.WARPAI_JOURNAL_PROVIDER === 'amp') ampJournal(amp); }}");
-        } else if action == "opencode-plugin" {
-            println!("export default {{ id: 'warpai-journal', setup: ctx => process.env.WARPAI_JOURNAL_PROVIDER === 'opencode' ? openCodeV2Journal(ctx) : undefined }};");
-        } else {
-            println!("export const WarpaiJournal = async ctx => process.env.WARPAI_JOURNAL_PROVIDER === 'opencode' ? openCodeJournal(ctx) : {{}};");
-        }
+        println!("{}", plugin(&action.to_string_lossy())?);
         return Ok(());
     }
     if action == "grok-hooks" || action == "vibe-hooks" {
-        let config = hook_settings("trae-hooks")?;
-        let command = &config["hooks"]["Stop"][0]["hooks"][0]["command"];
-        if action == "grok-hooks" {
-            for event in ["UserPromptSubmit", "Stop"] {
-                println!(
-                    r#"[[hooks.{event}]]
-hooks = [{{ type = "command", command = {command} }}]"#
-                );
-            }
-        } else {
-            for event in ["pre_agent", "post_agent"] {
-                println!(
-                    r#"[[hooks]]
-name = "warpai-{event}"
-type = "{event}"
-command = {command}"#
-                );
-            }
-        }
+        print!("{}", toml_hooks(action == "grok-hooks")?);
         return Ok(());
     }
     if action == "commandcode-hooks"
@@ -634,7 +614,11 @@ command = {command}"#
         return Ok(());
     }
     if action == "enable" || action == "disable" {
-        return change_consent(&state, action == "enable");
+        return if scope.is_none() {
+            set_enabled(action == "enable")
+        } else {
+            change_consent(&state, action == "enable")
+        };
     }
     if action == "hook" && current_generation(&state).is_none() {
         return Ok(());
@@ -652,12 +636,11 @@ command = {command}"#
     }
     let generation = current_generation(&state)
         .context("Enable Agent Journal on this account and route first")?;
-    if action == "launch" {
-        ensure!(
-            args.next().as_deref() == Some(std::ffi::OsStr::new(&generation)),
-            "Journal consent changed"
-        );
-    }
+    let launch_id = if action == "launch" {
+        Some(args.next().context("Missing authorization")?)
+    } else {
+        None
+    };
     if action == "hook" {
         let mut bytes = Vec::new();
         io::stdin().take(LIMIT + 1).read_to_end(&mut bytes)?;
@@ -691,6 +674,16 @@ command = {command}"#
 
     let program = args.next().context("Missing agent")?;
     let agent = provider(&program).context("Unrecognized agent")?;
+    let generation = if scope.is_none() {
+        selection::selected_generation(&state, agent)
+            .context("Select this agent in Agent Journal first")?
+    } else {
+        generation
+    };
+    ensure!(
+        launch_id.is_none_or(|id| id == OsStr::new(&generation)),
+        "Journal consent changed"
+    );
     let (mut child, _lease) = prepare(&state, generation, agent, &program, &program, args)?;
     if let Some(route) = scope {
         child.env("WARPAI_JOURNAL_GUEST", route);
@@ -842,32 +835,15 @@ fn prepare(
         } else {
             child.args(args);
         }
-    } else if matches!(agent, "agent" | "gemini" | "agy") {
-        let command = if agent == "agy" {
-            "agy-hooks"
-        } else if agent == "agent" {
-            "cursor-hooks"
-        } else {
-            "gemini-hooks"
-        };
-        eprintln!("Requires reviewed hooks from warpai journal {command}.");
-        child.args(args);
-    } else if matches!(agent, "amp" | "opencode") {
-        eprintln!("Requires reviewed plugin from warpai journal {agent}-plugin.");
-        child.args(args);
-    } else if matches!(
-        agent,
-        "droid" | "commandcode" | "hermes" | "vibe" | "trae" | "grok" | "goose"
-    ) {
-        eprintln!("Requires reviewed hooks from warpai journal {agent}-hooks.");
-        child.args(args);
-    } else if agent == "codex" {
-        eprintln!(
-            "Requires trusted UserPromptSubmit and Stop hooks from warpai journal codex-hooks."
-        );
-        child.args(args);
     } else {
-        eprintln!("Recording requires an agent adapter that invokes the Warpai journal hook.");
+        if !state.parent().is_some_and(|p| p.ends_with("library")) {
+            let adapter = match agent {
+                "agent" => "cursor-hooks".to_owned(),
+                "amp" | "opencode" => format!("{agent}-plugin"),
+                _ => format!("{agent}-hooks"),
+            };
+            eprintln!("Guest recording requires reviewed configuration from journal {adapter}.");
+        }
         child.args(args);
     }
     Ok((
@@ -882,3 +858,44 @@ fn prepare(
 #[cfg(test)]
 #[path = "runtime_tests.rs"]
 mod tests;
+
+fn plugin(action: &str) -> Result<String> {
+    let source = include_str!("plugins.mjs")
+        .replace("export function", "function")
+        .replace("export async function", "async function");
+    let binary = serde_json::to_string(&env::current_exe()?)?;
+    let register=match action {
+        "amp-plugin"=>"export default function register(amp) { if (process.env.WARPAI_JOURNAL_PROVIDER === 'amp') ampJournal(amp); }",
+        "opencode-plugin"=>"export default { id: 'warpai-journal', setup: ctx => process.env.WARPAI_JOURNAL_PROVIDER === 'opencode' ? openCodeV2Journal(ctx) : undefined };",
+        _=>"export const WarpaiJournal = async ctx => process.env.WARPAI_JOURNAL_PROVIDER === 'opencode' ? openCodeJournal(ctx) : {};",
+    };
+    Ok(format!(
+        "const WARPAI_BINARY = {binary};\n{source}\n{register}\n"
+    ))
+}
+
+fn toml_hooks(grok: bool) -> Result<String> {
+    let config = hook_settings("trae-hooks")?;
+    let command = &config["hooks"]["Stop"][0]["hooks"][0]["command"];
+    let mut result = String::new();
+    if grok {
+        for event in ["UserPromptSubmit", "Stop"] {
+            writeln!(
+                result,
+                r#"[[hooks.{event}]]
+hooks = [{{ type = "command", command = {command} }}]"#
+            )?;
+        }
+    } else {
+        for event in ["pre_agent", "post_agent"] {
+            writeln!(
+                result,
+                r#"[[hooks]]
+name = "warpai-{event}"
+type = "{event}"
+command = {command}"#
+            )?;
+        }
+    }
+    Ok(result)
+}

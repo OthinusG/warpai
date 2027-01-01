@@ -4,7 +4,10 @@
 mod runtime;
 pub(crate) use runtime::prepare_guest;
 #[cfg(not(target_family = "wasm"))]
-pub use runtime::{diary_enabled, generation, guest_run, library, run, set_diary, set_enabled};
+pub use runtime::{
+    diary_enabled, generation, generation_for, guest_run, installed_agents, library, run,
+    select_agent, selections, set_diary, set_enabled,
+};
 mod claude_journal;
 
 pub const PROGRAMS: &[&[&str]] = &[

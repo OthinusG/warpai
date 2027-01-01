@@ -6857,6 +6857,10 @@ pub(crate) fn capture_checkpoint(directory: std::path::PathBuf) -> anyhow::Resul
             driver = driver.with_step(
                 TestStep::new(&format!("native communication settings {theme_name} at {zoom}"))
                     .with_action(move |app, window, _| {
+                        if let Some(view) = app.views_of_type::<crate::settings_view::agent_communication::CommunicationSettingsView>(window)
+                            .and_then(|views| views.first().cloned()) {
+                            view.update(app, |view, ctx| view.journal_for_capture(zoom == 1., ctx));
+                        }
                         app.update(|ctx| {
                             let theme = Settings::theme_for_theme_kind(&theme_kind, ctx);
                             Appearance::handle(ctx).update(ctx, |appearance, ctx| {
