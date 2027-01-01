@@ -431,3 +431,7 @@ replace superseded facts.
   model until a native child bootstraps. Rendered command lines and shell
   preexec hooks can be lost during bootstrap. Guarded WSL launches use the
   explicit account and pass the Linux project path without WSL path conversion.
+
+- Agent communication shares CLI identity with Journal, never consent. Keep native
+  observers scoped to an authenticated run. A claimed notification without a
+  confirmed submission must stay uncertain. See specs/agent-communication-v2/API.md.

@@ -212,6 +212,8 @@ struct Section {
 
 #[derive(Deserialize)]
 struct PanelAgent {
+    #[serde(default)]
+    observer_online: bool,
     agent: Agent,
     #[serde(default)]
     kept: bool,
@@ -394,6 +396,41 @@ struct HistoryPage {
     cursor: Option<u64>,
 }
 
+#[derive(Deserialize)]
+struct PanelMessage {
+    #[serde(flatten)]
+    message: Message,
+    #[serde(default)]
+    status: serde_json::Value,
+}
+
+impl std::ops::Deref for PanelMessage {
+    type Target = Message;
+    fn deref(&self) -> &Message { &self.message }
+}
+
+impl PanelMessage {
+    fn observation(&self) -> &str {
+        use warpui::localization::text;
+        if self.status["stale"] == true { return text("Review superseded instruction"); }
+        match self.status["reply"].as_str() {
+            Some("blocked") => return text("Reply needs a decision"),
+            Some("succeeded") => return text("Success reported"),
+            Some("failed") => return text("Failure reported"),
+            _ => {}
+        }
+        match self.status["delivery"].as_str() {
+            Some("uncertain") => text("Delivery uncertain · inspect thread before acting"),
+            Some("submitted") => text("Notice submitted · awaiting receipt"),
+            Some("returned") => text("Returned by MCP wait"),
+            Some("queued") if self.status["online"] == false => text("Queued · recipient offline"),
+            Some("queued" | "cancelled") => text("Awaiting delivery"),
+            _ if self.acknowledged => text("read"),
+            _ => text("unread"),
+        }
+    }
+}
+
 #[derive(Default, Deserialize)]
 struct Snapshot {
     #[serde(default)]
@@ -440,7 +477,7 @@ struct Snapshot {
     space_cursor: Option<String>,
     reservations: Vec<Reservation>,
     reservation_cursor: Option<u64>,
-    messages: Vec<Message>,
+    messages: Vec<PanelMessage>,
     message_cursor: Option<u64>,
     history: Option<HistoryPage>,
 }
@@ -601,6 +638,7 @@ pub(crate) enum Action {
     CopyHistory,
     OpenEvidence(String),
     OpenThread(String),
+    OutstandingMessages,
     FirstMessages,
     NextMessages,
     FilterTaskState,
@@ -1225,10 +1263,10 @@ impl CollaborationPanel {
             }
             .into();
             fixture.sections.push(Section {
-                title: if self.query.selected_thread.is_some() { "Conversation".into() } else { "Messages".into() },
+                title: if self.query.selected_thread.is_some() { "Conversation".into() } else if self.query.message_query.as_deref() == Some("") { warpui::localization::text("Pending deliveries").into() } else { "Messages".into() },
                 rows: if snapshot.messages.is_empty() { vec![warpui::localization::text("No messages on this page. Search another literal phrase or return to the first page. Original messages remain immutable; corrections are new replies.").into()] }
                     else { snapshot.messages.iter().flat_map(|message| [
-                        format!("{} → {} · {} · {}", snapshot.participant_label(&message.from), snapshot.participant_label(&message.to), message.subject.as_deref().unwrap_or(warpui::localization::text("Message")), if message.acknowledged { warpui::localization::text("read") } else { warpui::localization::text("unread") }),
+                        format!("{} → {} · {} · {}", snapshot.participant_label(&message.from), snapshot.participant_label(&message.to), message.subject.as_deref().unwrap_or(warpui::localization::text("Message")), message.observation()),
                         message.display_body(),
                     ]).collect() },
             });
@@ -1557,7 +1595,8 @@ impl CollaborationPanel {
                                 warp_agent_bus::readiness::Activity::Error => warpui::localization::text("error"),
                             })
                             .unwrap_or(warpui::localization::text("unknown activity"));
-                        format!("{} · {}{}{}", row.agent.name,
+                        format!("{} · {}{}{}{}", row.agent.name,
+                            if row.observer_online && self.connected { warpui::localization::text("Native observer online · ") } else { "" },
                             if row.kept { format!("{} · ", warpui::localization::text("Kept alive")) } else { String::new() },
                             if self.remote.is_some() && !self.connected { warpui::localization::text("disconnected") } else { activity },
                             if row.blocked { warpui::localization::text(" · approval required") } else if row.paused { warpui::localization::text(" · paused") } else { "" })
@@ -1853,6 +1892,11 @@ impl TypedActionView for CollaborationPanel {
                     self.show_spaces = false;
                     self.query.selected_task = None;
                     self.query.selected_thread = Some(id.clone());
+                    self.query.message_after = None;
+                }
+                Action::OutstandingMessages => {
+                    self.query.selected_thread = None;
+                    self.query.message_query = Some(String::new());
                     self.query.message_after = None;
                 }
                 Action::FirstMessages => {
@@ -2817,6 +2861,7 @@ impl View for CollaborationPanel {
             if let Some(snapshot) = &self.snapshot {
                 let mut buttons = Vec::new();
                 for (index, label, action) in [
+                    (2, "Pending deliveries", Some(Action::OutstandingMessages)),
                     (0, "First message page", Some(Action::FirstMessages)),
                     (
                         1,

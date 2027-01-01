@@ -5,6 +5,7 @@ use warp_agent_bus::mcp::{Bridge, INSTRUCTIONS};
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     match std::env::args().nth(1).as_deref() {
+        Some("observe") => Bridge::from_env()?.observe()?,
         Some("mcp") => {
             let bridge = Bridge::from_env()?;
             let bridge = if std::env::args().nth(2).as_deref() == Some("--native-directory") {

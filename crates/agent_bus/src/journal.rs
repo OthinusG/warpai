@@ -10,32 +10,7 @@ pub use runtime::{
 };
 mod claude_journal;
 
-pub const PROGRAMS: &[&[&str]] = &[
-    &["claude"],
-    &["gemini"],
-    &["codex"],
-    &["amp"],
-    &["droid"],
-    &["opencode"],
-    &["copilot"],
-    &["pi"],
-    &["omp"],
-    &["auggie"],
-    &["agent", "cursor-agent"],
-    &["goose"],
-    &["hermes", "hermes-agent"],
-    &["vibe", "vibe-acp"],
-    &["agy"],
-    &["grok"],
-    &["dsh", "dsh-tui"],
-    #[cfg(windows)]
-    &["commandcode"],
-    #[cfg(not(windows))]
-    &["commandcode", "cmd"],
-    &["qoder", "qodercli", "qoder-cli"],
-    &["qoder-cn", "qodercn", "qoderclicn"],
-    &["trae", "traecn", "trae-cli", "traecn-cli", "traecli"],
-];
+pub use crate::adapters::PROGRAMS;
 
 use chrono::{DateTime, FixedOffset, NaiveDate};
 use serde::{Deserialize, Serialize};

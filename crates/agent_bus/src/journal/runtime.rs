@@ -695,11 +695,7 @@ fn run_at(scope: Option<&str>) -> Result<()> {
 }
 
 fn provider(program: &OsStr) -> Option<&'static str> {
-    let value = program.to_str()?;
-    PROGRAMS
-        .iter()
-        .find(|names| names.iter().any(|n| n.eq_ignore_ascii_case(value)))
-        .map(|names| names[0])
+    crate::adapters::canonical(program.to_str()?)
 }
 
 pub(crate) struct Lease {

@@ -364,6 +364,41 @@ mod tests {
     }
 
     #[test]
+    fn native_observer_excludes_duplicate_pty_claims_and_respects_drafts() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let owner = RunningBroker::start(&root.join("observer.sqlite")).unwrap();
+        let broker = &owner.broker;
+        let issuer = client(broker, &root, "issuer");
+        let terminal = id();
+        let capability = broker.prepare(&terminal).unwrap();
+        broker.activate_project(&terminal, "pi", root.to_str().unwrap(), false).unwrap();
+        let mut worker = Request { protocol_major: PROTOCOL_MAJOR, terminal: terminal.clone(), capability,
+            run: None, directory: Some(root.to_str().unwrap().into()), defer_initial_ready: true, native_activity: None,
+            operation: Operation::AgentRegister { name: "receiver".into() } };
+        let registration = call(broker, &worker, worker.operation.clone()).unwrap();
+        worker.run = registration["run"].as_str().map(str::to_owned);
+        let sent = call(broker, &issuer, Operation::AgentSend { to: "receiver".into(),
+            body: "Private contents".into(), expects_result: true, content: None, subject: None,
+            thread_id: None, reply_to: None, task_id: None, request_id: id() }).unwrap();
+        {
+            let mut state = broker.store().unwrap();
+            let live = state.terminals.get_mut(&terminal).unwrap().live.as_mut().unwrap();
+            live.last_input = Instant::now() - Duration::from_secs(2);
+            live.last_output = live.last_input;
+            live.ready = Some(live.last_input);
+            live.activity = Activity::Idle;
+        }
+        let wake = broker.native_wake(&terminal).unwrap();
+        let observe = |draft, submitted| call(broker, &worker, Operation::AgentObserve { busy:false, draft, submitted }).unwrap();
+        assert!(observe(true,None)["id"].is_null());
+        assert!(!broker.claim_wake(&wake));
+        assert_eq!(observe(false,None)["id"],sent["id"]);
+        assert!(observe(false,sent["id"].as_str().map(str::to_owned))["id"].is_null());
+        assert!(broker.native_wake(&terminal).is_none());
+    }
+
+    #[test]
     fn older_unacknowledged_mail_cannot_hide_a_claimed_pool_wake() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();

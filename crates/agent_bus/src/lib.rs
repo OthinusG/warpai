@@ -1,5 +1,6 @@
 //! Local coordination for third-party CLI agents; no model or cloud client lives here.
 pub mod setup;
+pub mod adapters;
 pub mod journal;
 pub mod context;
 pub mod handoff;
@@ -349,6 +350,9 @@ pub enum Operation {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
     },
+    AgentMessageGet { message_id: String },
+    #[schemars(skip)]
+    AgentObserve { busy: bool, draft: bool, submitted: Option<String> },
     AgentInbox {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<u64>,

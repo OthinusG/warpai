@@ -684,3 +684,14 @@ Any rejection rolls back archival. Keep audit events and the original replay
 receipt; retries return that receipt even after the task is gone. Old Companions
 may reject the new operation and must never fall back to a broad history purge.
 Repeated Archive of an already archived task leaves its version unchanged.
+
+### Message observations and native notification policy
+
+`warp_agent_message_get(message_id)` is participant-only. Return delivery, channel,
+execution, reply, retry_safe, chain_id, parent_message_id and hop_count. A claim is
+uncertain, a submitted notice is not execution, and only a correlated result reports an
+outcome. Do not replay a send. Linked sends share a thread budget since the latest
+operator instruction (WARPAI_AGENT_MAX_HOPS, 1–64, default 8). Results stay available.
+Pi observer traffic is private to a registered run. Presence expires after 10 seconds.
+WARPAI_AGENT_STEER=1 permits active Pi reminders and messages. WARPAI_AGENT_FOLLOW_UP=0
+disables request reminders. Other clients retain MCP wait and guarded PTY notices.

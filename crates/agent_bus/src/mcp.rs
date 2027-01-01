@@ -149,6 +149,21 @@ impl Bridge {
         }
         Ok(())
     }
+    pub fn observe(&self) -> Result<()> {
+        use std::io::{BufRead, Read, Write};
+        let mut input = std::io::stdin().lock();
+        let mut output = std::io::stdout().lock();
+        loop {
+            let mut line = String::new();
+            if input.by_ref().take(512).read_line(&mut line)? == 0 { return Ok(()); }
+            anyhow::ensure!(line.ends_with('\n'), "Invalid observer frame");
+            let operation: Operation = serde_json::from_str(&line)?;
+            anyhow::ensure!(matches!(operation, Operation::AgentObserve { .. }), "Invalid observer operation");
+            writeln!(output, "{}", self.execute(operation)?)?;
+            output.flush()?;
+        }
+    }
+
     fn execute(&self, operation: Operation) -> Result<Value> {
         self.request(operation, false)
     }
@@ -255,6 +270,7 @@ pub fn tools() -> Vec<Tool> {
             "agent_questions" => "List open questions in arrival order with cursor pagination. Project peers see project questions; Worktree peers see their own questions and the Coordinator sees task decisions. Answer with warp_agent_answer rather than ordinary messages.",
             "agent_reply" => "Return a succeeded, failed or blocked result for an inbox instruction. reply_to identifies the original message; its sender is the automatic destination. Success requires answering its open questions; failure retires them. A final result consumes the request atomically; blocked leaves it outstanding. Do not reply to results.",
             "agent_send" => "Messaging only: this does not create a Tasks panel entry. For delegated execution or an explicit user task, use warp_task_assign instead; expects_result=true requests a reply but does not create a task. Send a structured content.objective plus pinned content.context_refs to a project peer; body is a legacy text field and may be omitted. Set expects_result=true for work instructions and add the message ID to your dynamic supervision set. Continue sending or assigning other authorized work while its correlated result is pending. Pass context references rather than duplicate indexes/code/analysis. Informational notifications default to false.",
+            "agent_message_get" => "Inspect your sent or received message by message_id. A notice is not execution. Preserve reply_to on linked sends. Never replay an uncertain delivery.",
             "agent_inbox" => "Read pending instructions, results and task supervision observations without acknowledging them. Handle observations by reading warp_task_get and coordinating the required decision; then warp_agent_ack the observation. Tab/desktop notification read state does not acknowledge MCP work.",
             "agent_ack" => "Acknowledge an ordinary message addressed to this agent.",
             "agent_ready" => "Yield the current turn when no immediate action remains and you own no executing work. Retain outstanding supervision; this does not mean delegated work is complete. Call as your final action before returning to the input prompt; Warp automatically submits an inbox notification when work arrives.",
@@ -439,6 +455,7 @@ impl ServerHandler for Bridge {
             .name
             .strip_prefix("warp_")
             .ok_or_else(|| ErrorData::invalid_params("Unknown tool", None))?;
+        if op == "agent_observe" { return Err(ErrorData::invalid_params("Unknown tool", None)); }
         arguments.insert("op".into(), json!(op));
         let operation: Operation = serde_json::from_value(Value::Object(arguments))
             .map_err(|_| ErrorData::invalid_params("Invalid tool arguments", None))?;

@@ -151,6 +151,8 @@ enum Cancellation {
     Override,
 }
 
+mod delivery;
+
 impl Store {
     pub fn open(path: &str) -> Result<Self> {
         #[cfg(unix)]
@@ -706,7 +708,7 @@ impl Store {
     /// A native prompt observation is never an acknowledgement, task transition or execution proof.
     pub(crate) fn observe_native_delivery(&self, actor: &Agent, run: &str, message: &str,
         task: Option<&str>, revision: Option<u32>, phase: &str) -> Result<()> {
-        ensure!(matches!(phase, "claimed" | "submitted" | "cancelled"), invalid_input("Invalid native delivery phase"));
+        ensure!(matches!(phase, "claimed" | "submitted" | "cancelled" | "mcp_wait" | "observer_claimed" | "observer_submitted" | "steer_claimed" | "steer_submitted" | "reminder"), invalid_input("Invalid native delivery phase"));
         self.transaction(|| {
             self.authorize(actor)?;
             self.authorize_orchestration(actor, run, &Operation::AgentReady)?;
@@ -2233,6 +2235,7 @@ impl Store {
                     }).collect::<Result<Vec<_>>>()?;
                 return Ok(json!(agents));
             }
+            Operation::AgentMessageGet { message_id } => return self.delivery_status(&actor.project, &self.visible_message(actor, message_id)?),
             Operation::AgentInbox { cursor, limit } => return self.inbox(actor, *cursor, *limit),
             Operation::TaskList {
                 state,
@@ -2309,7 +2312,7 @@ impl Store {
                     *include_expired,
                 )
             }
-            Operation::AgentRegister { .. } | Operation::AgentWait | Operation::AgentReady => {
+            Operation::AgentObserve { .. } | Operation::AgentRegister { .. } | Operation::AgentWait | Operation::AgentReady => {
                 return Err(invalid_state("Operation requires live session handling"))
             }
             _ => {}
@@ -2665,6 +2668,9 @@ impl Store {
                         (thread_id.clone(), None, task_id.clone())
                     }
                 };
+                if let Some(chain) = &thread {
+                    self.check_chain(actor, chain)?;
+                }
                 let revision = match &linked_task {
                     Some(task_id) => Some(self.actor_task(actor, task_id)?.revision),
                     None => None,
@@ -6401,6 +6407,14 @@ mod tests {
         };
         let original = store.execute(&lead, "lead-run", &request(&worker)).unwrap();
         let message = original["id"].as_str().unwrap().to_owned();
+        let status = Operation::AgentMessageGet { message_id: message.clone() };
+        assert_eq!(store.execute(&lead, "lead-run", &status).unwrap()["hop_count"], 1);
+        assert!(store.execute(&helper, "helper-run", &status).is_err());
+        store.observe_native_delivery(&worker, "worker-run", &message, None, None, "observer_claimed").unwrap();
+        let claimed = store.execute(&lead, "lead-run", &status).unwrap();
+        assert_eq!(claimed["delivery"], "uncertain");
+        assert!(claimed["retry_safe"].is_null());
+        assert_eq!(claimed["execution"], "unknown");
         let ack = Operation::AgentAck { message_id: message.clone() };
         assert!(store.execute(&worker, "worker-run", &ack).is_err());
         assert!(store.execute(&lead, "lead-run", &ack).is_err());
@@ -6410,6 +6424,7 @@ mod tests {
         };
         assert!(store.execute(&helper, "helper-run", &blocked).is_err());
         assert_eq!(store.execute(&worker, "worker-run", &blocked).unwrap()["kind"], "result_blocked");
+        assert_eq!(store.execute(&lead, "lead-run", &status).unwrap()["reply"], "blocked");
         assert_eq!(store.pending(&worker).unwrap().len(), 1);
         let child = store.execute(&worker, "worker-run", &request(&helper)).unwrap();
         let child_reply = Operation::AgentReply { handoff_ref: None,

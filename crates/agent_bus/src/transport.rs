@@ -31,6 +31,7 @@ use subtle::ConstantTimeEq;
 use crate::readiness::{Activity, Draft};
 #[path = "transport_orchestration.rs"]
 mod orchestration;
+mod observer;
 
 pub const ENDPOINT: &str = "WARP_AGENT_ENDPOINT";
 pub const CAPABILITY: &str = "WARP_AGENT_CAPABILITY";
@@ -113,6 +114,7 @@ struct Live {
     readiness_source: &'static str,
     generation: u64,
     wake: Option<Wake>,
+    observer: observer::Observer,
     delivered: HashSet<String>,
     delivery: Option<(Wake, &'static str, bool)>,
     initial_prompt: bool,
@@ -174,6 +176,7 @@ impl State {
         }
         let actor = live.agent.as_ref()?;
         let message = self.store.next_wake_notice(actor, &live.run, &live.delivered).ok()??;
+        if live.observing() && message.task_id.is_none() && matches!(message.kind.as_str(), "message" | "request") { return None; }
         let pool = (message.kind == "available").then(|| message.task_id.clone()).flatten();
         Some((message.sequence as u64, pool, Wake {
             terminal: terminal.to_owned(),
@@ -577,6 +580,7 @@ impl Broker {
             readiness_source: "startup",
             generation: 0,
             wake: None,
+            observer: Default::default(),
             delivered: HashSet::new(),
             delivery: None,
             initial_prompt,
@@ -1038,7 +1042,8 @@ impl Broker {
         let Ok(Some(message)) = state.store.next_wake_notice(actor, &live.run, &live.delivered) else {
             return false;
         };
-        if message.id != wake.message_id
+        if (live.observing() && message.task_id.is_none() && matches!(message.kind.as_str(), "message" | "request"))
+            || message.id != wake.message_id
             || message.task_id != wake.task_id || message.revision.map(|revision| revision as u32) != wake.revision
             || (message.kind == "available" && message.task_id.as_ref()
                 .is_some_and(|task| dispatched_pools(&state).contains(task)))
@@ -1304,6 +1309,9 @@ impl Broker {
             .clone()
             .ok_or_else(|| invalid_state("Register before using communication tools"))?;
         state.store.authorize_orchestration(&actor, &run, &request.operation)?;
+        if let Operation::AgentObserve { busy, draft, submitted } = &request.operation {
+            return state.observe(&request.terminal, &actor, *busy, *draft, submitted.as_deref());
+        }
         // A discovered ID is bound to the observed run. Explicit named queues keep their semantics.
         if let Operation::TaskAssign { to, request_id, .. } = &request.operation {
             if let Some(peers) = &live.idle_peers {
@@ -1405,10 +1413,17 @@ impl Broker {
                 authenticate(&state, request, false)?;
                 let live = state.terminals[&request.terminal].live.as_ref().unwrap();
                 if let Some(message) = state.store.next_unnotified(&actor, &run, &live.delivered)? {
+                    state.store.observe_native_delivery(&actor,&run,&message.id,message.task_id.as_deref(),message.revision,"mcp_wait")?;
                     let live = state.terminals.get_mut(&request.terminal).unwrap().live.as_mut().unwrap();
                     live.waiting = false;
                     live.delivered.insert(message.id.clone());
                     return Ok(json!({"message": message, "idle": false}));
+                }
+                if !live.paused && !live.blocked && !live.expired && live.started.elapsed()<MUTATION_EPOCH {
+                    if let Some(id) = state.store.reminder(&actor,&run,None)? {
+                        state.terminals.get_mut(&request.terminal).unwrap().live.as_mut().unwrap().waiting=false;
+                        return Ok(json!({"idle":false,"message":null,"reminder":id,"instruction":"Check the outstanding request in your inbox. Report progress or a result. Do not restart work."}));
+                    }
                 }
                 if Instant::now() >= deadline {
                     state
@@ -1514,6 +1529,8 @@ impl Broker {
                 if let Some(live) = online {
                     agent["ready"] = json!(live.ready.is_some());
                     agent["activity"] = json!(live.activity);
+                    agent["observer_online"] = json!(live.observing());
+                    agent["observer_supported"] = json!(crate::adapters::native_observer(&live.program));
                     agent["native_activity"] = json!(live.native_activity);
                     agent["readiness_source"] = json!(live.readiness_source);
                     agent["last_observed_ms"] = json!(live.observed.elapsed().as_millis() as u64);
@@ -1796,6 +1813,7 @@ impl Broker {
                 "activity": live.map(|live| live.activity),
                 "draft": live.map(|live| if live.rich_draft { "present" } else { live.draft.state() }),
                 "blocked": live.is_some_and(|live| live.blocked),
+                "observer_online": live.is_some_and(Live::observing),
                 "paused": live.is_some_and(|live| live.paused),
                 "ready": live.is_some_and(|live| live.ready.is_some()),
                 "readiness_source": live.map(|live| live.readiness_source)})
@@ -1828,16 +1846,27 @@ impl Broker {
                 "delivery_phase": delivery.map(|(_, phase, _)| *phase),
                 "delivery_retained": delivery.map(|(_, _, retained)| *retained)})
         });
-        let messages = if let Some(thread) = query.selected_thread.as_ref().filter(|_| same_scope) {
+        let mut messages = if let Some(thread) = query.selected_thread.as_ref().filter(|_| same_scope) {
             state.store.execute(&Store::operator(&project), crate::storage::OPERATOR_EPOCH, &Operation::ThreadGet {
                 thread_id: thread.clone(), cursor: query.message_after, limit: Some(50),
             })?
+        } else if query.message_query.as_deref() == Some("") {
+            state.store.outstanding_messages(&project, same_scope.then_some(query.message_after).flatten())?
         } else if let Some(query_text) = &query.message_query {
             state.store.execute(&Store::operator(&project), crate::storage::OPERATOR_EPOCH, &Operation::MessageSearch {
                 query: query_text.clone(), task_id: None, thread_id: None,
                 cursor: same_scope.then_some(query.message_after).flatten(), limit: Some(50),
             })?
         } else { json!({"messages": [], "cursor": null}) };
+        if let Some(rows) = messages["messages"].as_array_mut() {
+            for row in rows {
+                let message: crate::Message = serde_json::from_value(row.clone())?;
+                row["status"] = state.store.delivery_status(&project, &message)?;
+                row["status"]["online"] = json!(state.terminals.values().filter(|binding| !binding.revoked)
+                    .filter_map(|binding| binding.live.as_ref()).any(|live| live.agent.as_ref().is_some_and(|peer|
+                        peer.project == project && peer.id == message.to)));
+            }
+        }
         let reservations = state.store.operator_reservations(&project, &query.project, None,
             same_scope.then_some(query.reservation_after).flatten(), Some(50), true)?;
         let spaces = if query.spaces {

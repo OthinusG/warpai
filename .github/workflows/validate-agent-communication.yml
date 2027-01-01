@@ -101,7 +101,7 @@ jobs:
         run: |
           cargo check -p warpai --bin warpai --locked
           cargo check -p warpai --bin warpai --features warp_platform --locked
-          node --test crates/agent_bus/src/journal/adapter.test.mjs
+          node --test crates/agent_bus/src/journal/adapter.test.mjs crates/agent_bus/src/observer.test.mjs
           cargo test -p warp-agent-bus --lib journal:: --locked
           cargo check -p warp-agent-bus --bin warpai-companion --locked
           if [ "$RUNNER_OS" = Linux ]; then cargo check -p warp-agent-bus --features wsl_companion --bin warpai-wsl-companion --locked; fi

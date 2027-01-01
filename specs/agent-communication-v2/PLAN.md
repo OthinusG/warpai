@@ -101,3 +101,11 @@ engineering behavior; paid vendor validation is reported separately when needed.
 The previous R0–R7 plan is archived in https://github.com/OthinusG/warpai/blob/47a2a5a/specs/agent-communication-v2/legacy-ssh-project-manager/PLAN.md.
 Historical PROGRESS/ACCEPTANCE remains evidence, not a requirement to finish the
 archived product. The earlier full-product time estimate does not apply here.
+
+### Delivery evidence acceptance
+
+Share CLI identities without sharing consent. Verify participant isolation, chain exhaustion,
+result correlation and native claim exclusion with Broker tests. Exercise idle, busy,
+draft and stale observer paths and bounded reminders. Show outstanding messages with
+thread inspection in the existing panel. Validate translations, native captures and
+both application builds in cloud CI. Preserve transport fences and fail closed on ambiguity.

@@ -821,17 +821,43 @@ pub fn vibe_environment(
     );
     Ok(())
 }
+fn configure_observer(installed: &Installed, enable: bool) -> Result<()> {
+    if installed.server_name != LOCAL_SERVER || !crate::adapters::native_observer(&installed.program) { return Ok(()); }
+    let Adapter::Json { path, .. } = &installed.adapter else { return Ok(()); };
+    let directory = path.with_file_name("extensions");
+    let target = directory.join("warpai-communication.js");
+    let source = include_str!("observer.mjs").replace("WARPAI_BRIDGE", &serde_json::to_string(&installed.bridge)?);
+    if directory.is_symlink() || target.is_symlink() { return Ok(()); }
+    if enable && !target.try_exists()? {
+        std::fs::create_dir_all(&directory)?;
+        let mut file = tempfile::NamedTempFile::new_in(&directory)?;
+        file.write_all(source.as_bytes())?;
+        file.persist_noclobber(target)?;
+    } else if !enable && target.is_file() && std::fs::read(&target)? == source.as_bytes() {
+        std::fs::remove_file(target)?;
+    }
+    Ok(())
+}
+
 pub fn configure(installed: &Installed, enable: bool, owned: bool) -> Result<()> {
     let mut installed = installed.clone();
     migrate_server_name(&mut installed);
     remove_legacy_entries(&installed, false)?;
-    configure_inner(&installed, enable, owned, false)
+    configure_inner(&installed, enable, owned, false)?;
+    if configure_observer(&installed, enable).is_err() {
+        eprintln!("Warpai: optional Pi observer configuration unavailable");
+    }
+    Ok(())
 }
 pub fn uninstall(installed: &Installed) -> Result<()> {
     let mut installed = installed.clone();
     migrate_server_name(&mut installed);
     remove_legacy_entries(&installed, false)?;
-    configure_inner(&installed, false, true, true)
+    configure_inner(&installed, false, true, true)?;
+    if configure_observer(&installed, false).is_err() {
+        eprintln!("Warpai: optional Pi observer configuration unavailable");
+    }
+    Ok(())
 }
 
 fn remove_legacy_entries(installed: &Installed, native_codex: bool) -> Result<()> {

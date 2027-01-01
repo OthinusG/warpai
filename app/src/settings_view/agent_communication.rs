@@ -520,7 +520,7 @@ impl View for CommunicationSettingsView {
                     text("Disabled — select to retry configuration cleanup")
                 } else if program == "codex" {
                     text("Manage Codex hooks. Approve them in /hooks before recording.")
-                } else if matches!(program.as_str(), "claude" | "pi" | "omp" | "auggie" | "copilot" | "dsh" | "qoder" | "qoder-cn") {
+                } else if warp_agent_bus::adapters::launch_plugin(program.as_str()) {
                     text("Load recording only for launches in Warpai.")
                 } else {
                     text("Manage a recording hook or plugin in the default user profile.")
